@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, apiGet } from '../../api'
 import { TASK_ROW_LIMIT, TimelineEvidenceView } from './TimelineEvidenceView'
@@ -243,37 +243,71 @@ describe('TimelineEvidenceView', () => {
     expect(heading).toHaveFocus()
   })
 
-  it('上の欄の読み込みで見出しが画面の外へ流れたら戻し、利用者が操作した後は戻さない', () => {
-    let resized: () => void = () => {}
-    const disconnect = vi.fn()
-    vi.stubGlobal('ResizeObserver', class {
-      constructor(callback: () => void) { resized = callback }
-      observe() {}
-      disconnect = disconnect
-    })
-    try {
+  describe('通知履歴から開いた見出しの位置', () => {
+    let resized: () => void
+    let disconnect: ReturnType<typeof vi.fn>
+    beforeEach(() => {
+      disconnect = vi.fn()
+      vi.stubGlobal('ResizeObserver', class {
+        constructor(callback: () => void) { resized = callback }
+        observe() {}
+        disconnect = disconnect
+      })
       vi.mocked(apiGet).mockReturnValue(new Promise(() => {}))
-      show({ fromAlertHistory: true, opened: 1 })
-      const heading = screen.getByRole('heading', { name: /発火時の材料/ })
+    })
+    afterEach(() => {
+      vi.unstubAllGlobals()
+      vi.restoreAllMocks()
+    })
+
+    const open = () => {
       const scroll = vi.fn()
-      heading.scrollIntoView = scroll
-      const rect = vi.spyOn(heading, 'getBoundingClientRect')
-      rect.mockReturnValue({ top: 100, bottom: 120 } as DOMRect)
+      Element.prototype.scrollIntoView = scroll
+      const rect = vi.spyOn(HTMLHeadingElement.prototype, 'getBoundingClientRect')
+      const at = (top: number) => rect.mockReturnValue({ top, bottom: top + 20 } as DOMRect)
+      at(847)
+      const view = show({ fromAlertHistory: true, opened: 1 })
+      const heading = screen.getByRole('heading', { name: /発火時の材料/ })
+      heading.style.scrollMarginTop = '105px'
+      return { ...view, scroll, at, heading }
+    }
+
+    it('開いたら、見えていても画面の上へ出し、上の欄の読み込みで動いたら（固定の見出しの裏も）その位置へ戻す', () => {
+      const { scroll, at } = open()
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: 'start' })
+      at(105)
+      resized()
+      expect(scroll).toHaveBeenCalledTimes(1)
+      for (const top of [5000, 600, 60]) {
+        scroll.mockClear()
+        at(top)
+        resized()
+        expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: 'start' })
+      }
+    })
+
+    it.each(['wheel', 'touchmove', 'pointerdown', 'keydown'])('利用者が操作したら（%s）、後は戻さない', (type) => {
+      open()
+      expect(disconnect).not.toHaveBeenCalled()
+      fireEvent(document.body, new Event(type, { bubbles: true }))
+      expect(disconnect).toHaveBeenCalled()
+    })
+
+    it('フォーカスが見出しから離れていたら、戻さずにやめる', () => {
+      const { scroll, at } = open()
+      scroll.mockClear()
+      act(() => screen.getByRole('button', { name: '読み込み中…' }).focus())
+      at(5000)
       resized()
       expect(scroll).not.toHaveBeenCalled()
-      rect.mockReturnValue({ top: 5000, bottom: 5020 } as DOMRect)
-      resized()
-      expect(scroll).toHaveBeenCalledOnce()
-      // 固定の見出しの裏に隠れたときも戻す
-      heading.style.scrollMarginTop = '105px'
-      rect.mockReturnValue({ top: 60, bottom: 80 } as DOMRect)
-      resized()
-      expect(scroll).toHaveBeenCalledTimes(2)
-      fireEvent.wheel(document.body)
       expect(disconnect).toHaveBeenCalled()
-    } finally {
-      vi.unstubAllGlobals()
-    }
+    })
+
+    it('区画を外したらやめる', () => {
+      const { unmount } = open()
+      unmount()
+      expect(disconnect).toHaveBeenCalled()
+    })
   })
 
   it('通知履歴から開いたときは、材料の行が無い（404・一覧で無いと分かっている）こともそうと書く', async () => {

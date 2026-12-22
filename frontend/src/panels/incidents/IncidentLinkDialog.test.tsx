@@ -408,6 +408,26 @@ describe('通知と発火時の材料をまとめて紐付ける（Issue #577 �
     expect(onLinked).toHaveBeenCalledOnce()
   })
 
+  it('送信中にダイアログだけが閉じられても（Esc の二度押し）、材料まで送って結果を見せる', async () => {
+    let finish: (value: unknown) => void = () => {}
+    api.addIncidentLinks.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+      .mockResolvedValueOnce(snapshotResult('added'))
+    const { dialog } = open()
+    await submitLink(dialog, false)
+    // 取り消せない cancel の後の close を真似る
+    const closeByBrowser = () => {
+      const element = screen.getByRole<HTMLDialogElement>('dialog')
+      element.close()
+      fireEvent(element, new Event('close'))
+    }
+    closeByBrowser()
+    await act(async () => { finish(alertResult('added')) })
+    expect(api.addIncidentLinks).toHaveBeenCalledTimes(2)
+    expect(within(screen.getByRole('dialog')).getByRole('status')).toHaveTextContent('通知: 1 件を追加しました。発火時の材料: 追加しました')
+    closeByBrowser()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('材料が残っていない（no_result）ときは、材料に合った文で書く', async () => {
     api.addIncidentLinks.mockResolvedValueOnce(alertResult('added')).mockResolvedValueOnce(snapshotResult('no_result'))
     const { dialog } = open()

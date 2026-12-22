@@ -289,7 +289,11 @@ function IncidentLinkDialog({
       className="dialog incident-dialog"
       aria-labelledby={headingId}
       aria-describedby={selectionSummary || (batch && batch.length > 0) ? summaryId : undefined}
-      onClose={onClose}
+      onClose={(event) => {
+        // ブラウザは 2 回目の Esc を取り消させずに閉じる。送信中なら出し直し、送り終えた結果を見せる（DiagnosticRunDialog と同じ）
+        if (busy) event.currentTarget.showModal()
+        else onClose()
+      }}
       onCancel={(event) => { if (busy) event.preventDefault() }}
     >
       <form onSubmit={(event) => void submit(event)}>

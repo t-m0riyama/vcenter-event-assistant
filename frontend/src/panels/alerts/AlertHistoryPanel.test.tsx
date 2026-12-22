@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AlertHistoryPanel } from './AlertHistoryPanel'
 import { TimeZoneContext } from '../../datetime/timeZoneContext'
 import { answerConfirm } from '../../test/confirmDialog'
-import { AT, INCIDENT_DETAIL, SNAPSHOT_ID } from '../../test/incidentFixtures'
+import { AT, INCIDENT_DETAIL, INCIDENT_ID, INCIDENT_LIST, INCIDENT_TITLE, SNAPSHOT_ID } from '../../test/incidentFixtures'
 import type { Role } from '../../api/schemas'
 import { AUTH_DISABLED_ME, AuthContext } from '../../auth/authContext'
 import { roleAtLeast } from '../../auth/roles'
@@ -677,7 +677,8 @@ describe('発火時の材料（Issue #577 の PR F2b-2）', () => {
     ...row, evidence_snapshot_id: SNAPSHOT_ID, evidence_status: 'complete', evidence_reason: null,
     evidence_saved: true, evidence_linkable: true, ...extra,
   })
-  const respond = (...items: unknown[]) => vi.mocked(apiGet).mockResolvedValue({ total: items.length, items })
+  // 実際の応答と同じく、取り直すたびに新しい配列を返す
+  const respond = (...items: unknown[]) => vi.mocked(apiGet).mockImplementation(async () => ({ total: items.length, items: [...items] }))
   const button = () => screen.findByRole('button', { name: /^発火時の材料/ })
 
   type Props = Partial<Parameters<typeof AlertHistoryPanel>[0]>
@@ -754,6 +755,42 @@ describe('発火時の材料（Issue #577 の PR F2b-2）', () => {
     expect(apiPost).toHaveBeenCalledWith('/api/incidents', { title: 'CPU — demo-esxi', alerts: [{ id: 42, occurred_at: AT }], ...sent })
   })
 
+  it('「インシデントに追加」は通知と材料の 2 本を送り、材料だけ失敗しても、同じ行からもう一度追加すると材料が付く', async () => {
+    vi.mocked(apiGet).mockImplementation(async (url) => (
+      url.startsWith('/api/incidents') ? INCIDENT_LIST : { total: 1, items: [evidenceRow()] }
+    ))
+    let attempt = 0
+    vi.mocked(apiPost).mockImplementation(async (url) => {
+      if (url.endsWith('/alerts')) return { added: 1, results: [{ id: 42, result: attempt === 0 ? 'added' : 'already_linked', link_id: 1 }] }
+      attempt += 1
+      if (attempt === 1) throw new Error('混み合っています')
+      return { added: 1, results: [{ id: SNAPSHOT_ID, result: 'added', link_id: 2 }] }
+    })
+    render(panel())
+    const add = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'インシデントに追加' }))
+      const dialog = within(screen.getByRole('dialog', { name: 'インシデントに追加' }))
+      await dialog.findByRole('option', { name: INCIDENT_TITLE })
+      fireEvent.change(dialog.getByRole('combobox', { name: '未解決のインシデント' }), { target: { value: INCIDENT_ID } })
+      fireEvent.click(dialog.getByRole('button', { name: '追加' }))
+      return { dialog, status: await dialog.findByRole('status') }
+    }
+    const first = await add()
+    expect(first.status).toHaveTextContent('通知: 1 件を追加しました。発火時の材料: 送信に失敗しました。混み合っています')
+    const sent = [
+      [`/api/incidents/${INCIDENT_ID}/alerts`, { items: [{ id: 42, occurred_at: AT }] }],
+      [`/api/incidents/${INCIDENT_ID}/snapshots`, { snapshot_ids: [SNAPSHOT_ID] }],
+    ]
+    expect(vi.mocked(apiPost).mock.calls).toEqual(sent)
+    const element = screen.getByRole<HTMLDialogElement>('dialog', { name: 'インシデントに追加' })
+    element.close()
+    fireEvent(element, new Event('close'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    const second = await add()
+    expect(second.status).toHaveTextContent('通知: 1 件はすでに紐付いています。発火時の材料: 追加しました')
+    expect(vi.mocked(apiPost).mock.calls).toEqual([...sent, ...sent])
+  })
+
   describe('区画から戻る', () => {
     /** 一覧を読み終えてタブを離れ、材料の区画から戻る。 */
     const comeBack = async (whileAway?: () => void) => {
@@ -784,6 +821,27 @@ describe('発火時の材料（Issue #577 の PR F2b-2）', () => {
       await comeBack(() => respond(evidenceRow({ id: 41 })))
       await waitFor(() => expect(screen.getAllByRole('button', { name: /^発火時の材料/ })).toHaveLength(1))
       expect(screen.getByRole('table', { name: '通知履歴' })).toHaveFocus()
+    })
+
+    it('戻った後に利用者がほかへ移っていたら、取り直しで行が消えてもフォーカスを奪わない', async () => {
+      respond(evidenceRow({ id: 41 }), evidenceRow())
+      let finish: (value: unknown) => void = () => {}
+      await comeBack(() => vi.mocked(apiGet).mockImplementation(() => new Promise((resolve) => { finish = resolve })))
+      const refresh = screen.getByRole('button', { name: '再読み込み' })
+      act(() => refresh.focus())
+      await act(async () => { finish({ total: 1, items: [evidenceRow({ id: 41 })] }) })
+      expect(screen.getAllByRole('button', { name: /^発火時の材料/ })).toHaveLength(1)
+      expect(refresh).toHaveFocus()
+    })
+
+    it('戻った直後の取り直しが済んだら、後の更新で行が消えても一覧へフォーカスを移さない', async () => {
+      respond(evidenceRow({ id: 41 }), evidenceRow())
+      await comeBack()
+      act(() => (document.activeElement as HTMLElement).blur())
+      respond(evidenceRow({ id: 41 }))
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: '再読み込み' })) })
+      expect(screen.getAllByRole('button', { name: /^発火時の材料/ })).toHaveLength(1)
+      expect(document.body).toHaveFocus()
     })
 
     it('戻った直後の取り直しで収集が終わり、理由が消えても、フォーカスはボタンに残る', async () => {

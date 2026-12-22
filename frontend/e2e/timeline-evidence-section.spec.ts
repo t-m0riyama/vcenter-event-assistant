@@ -156,6 +156,9 @@ test('通知履歴の「発火時の材料」から区画へ移り、「通知�
   // 固定の調査の見出しの裏に隠れていない
   const bar = (await page.locator('.timeline-investigation-header').boundingBox())!
   await expect.poll(async () => (await heading.boundingBox())!.y).toBeGreaterThanOrEqual(bar.y + bar.height)
+  // 見出しだけでなく、材料の最初の行と戻る操作も、何も操作しなくても見えている
+  await expect(evidence.getByRole('listitem').first()).toBeInViewport({ ratio: 1 })
+  await expect(evidence.getByRole('button', { name: '通知履歴に戻る' })).toBeInViewport({ ratio: 1 })
 
   await evidence.getByRole('button', { name: '通知履歴に戻る' }).click()
   await expect(page).toHaveURL(/#\/alerts$/)

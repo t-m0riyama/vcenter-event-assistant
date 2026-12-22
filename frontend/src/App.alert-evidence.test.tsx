@@ -55,4 +55,13 @@ it('通知履歴の「発火時の材料」からタイムラインの区画へ�
     await waitFor(() => expect(buttons[1]).toHaveFocus())
     expect(location.hash).toBe('#/alerts')
   }
+  // 戻り先は 1 回で消す。後でタブから通知履歴へ入っても、前の行へフォーカスを移さない
+  const tabs = within(document.querySelector<HTMLElement>('nav.tabs')!)
+  for (const name of [/^概要/, /^通知履歴/]) {
+    const tab = tabs.getByRole('button', { name })
+    tab.focus()
+    fireEvent.click(tab)
+  }
+  expect(location.hash).toBe('#/alerts')
+  expect(tabs.getByRole('button', { name: /^通知履歴/ })).toHaveFocus()
 }, 20_000)

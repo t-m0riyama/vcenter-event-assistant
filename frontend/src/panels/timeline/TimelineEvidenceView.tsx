@@ -104,7 +104,7 @@ export function TimelineEvidenceView({ snapshotId, item, label, timeZone, onClos
   const focusOpen = fromAlertHistory && snapshotId !== null ? opened : undefined
   useEffect(() => {
     if (focusOpen === undefined || !heading.current) return
-    return focusAndKeepInView(heading.current)
+    return focusAndKeepAtTop(heading.current)
   }, [focusOpen])
 
   const current = loaded !== null && loaded.key === key ? loaded : null
@@ -148,18 +148,21 @@ export function TimelineEvidenceView({ snapshotId, item, label, timeZone, onClos
 }
 
 /**
- * 見出しへフォーカスを移す。区画はタイムラインの下の方にあり、開いた後に上の欄が読み込まれて押し流されるので、利用者が
- * 何か操作するまでは、画面の外へ出たら見えるところへ戻す。
+ * 見出しへフォーカスを移し、下の材料の行と操作も見えるよう、画面の上（固定のタブと調査の見出しの下）へ出す。区画は
+ * タイムラインの下の方にあり、開いた後に上の欄が読み込まれて押し流されるので、利用者が何か操作するまではその位置を保つ。
  */
-function focusAndKeepInView(heading: HTMLElement): () => void {
-  heading.focus()
+function focusAndKeepAtTop(heading: HTMLElement): () => void {
+  const place = () => {
+    // 固定の見出しの高さは scroll-margin-top と同じ。端数のずれは見逃す
+    const covered = parseFloat(getComputedStyle(heading).scrollMarginTop) || 0
+    if (Math.abs(heading.getBoundingClientRect().top - covered) > 1) heading.scrollIntoView?.({ block: 'start' })
+  }
+  heading.focus({ preventScroll: true })
+  place()
   if (typeof ResizeObserver === 'undefined') return () => {}
   const observer = new ResizeObserver(() => {
     if (document.activeElement !== heading) return stop()
-    const { top, bottom } = heading.getBoundingClientRect()
-    // 上端は、固定のタブと調査の見出しの下まで（scroll-margin-top と同じ高さ）。端数のずれは見逃す
-    const covered = parseFloat(getComputedStyle(heading).scrollMarginTop) || 0
-    if (top < covered - 1 || bottom > window.innerHeight) heading.scrollIntoView({ block: 'start' })
+    place()
   })
   const events = ['wheel', 'touchmove', 'pointerdown', 'keydown'] as const
   const stop = () => {
