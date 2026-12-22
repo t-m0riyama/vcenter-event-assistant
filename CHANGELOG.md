@@ -8,13 +8,15 @@
 
 ### 更新の前に（互換性のない変更）
 
-- **この版に更新した時点から、operator 以上の操作で、インシデントの情報の一部を外部の LLM に送れるようになる**（Issue #555）。タイムラインの **LLM で要約** が既定で有効なため。使わせないときは、更新の前に `.env` に `INCIDENT_LLM_SUMMARY_ENABLED=false` を書く。
+- **この版に更新した時点から、operator 以上の操作で、インシデントの情報の一部と、その期間のタイムラインの手掛かりを、匿名化して外部の LLM に送れるようになる**（Issue #555）。タイムラインの **LLM で要約** が既定で有効なため。使わせないときは、更新の前に `.env` に `INCIDENT_LLM_SUMMARY_ENABLED=false` を書く。
+  - 更新した後に設定を変えたときは、アプリを再起動する。Docker Compose ではコンテナを作り直す（`docker compose up -d`。`docker compose restart` では反映されない）。`GET /api/config` の `incident_llm_summary_enabled` が `false` であることを確かめる。
+  - **手掛かりには、紐付けていないホスト・VM・利用者の記号や、イベントの種別も入る。** 既定の「対象を絞らない」では、紐付けた記録の多い順に vCenter 3 台までの、インシデントの期間の全体から集める。vCenter の分かる記録（イベント・通知・ログ）が 1 件も紐付いていないと、すべての vCenter から集める。
   - 送るのは、利用者が送る内容を画面で確かめて **LLM に送る** を押したときだけ。自動では送らない。
   - `INCIDENT_LLM_SUMMARY_ENABLED=false` にしても、保存済みの文は読めて、要約欄と経過に写せる。
   - **ダイジェスト用にだけ LLM を設定した環境（`LLM_DIGEST_API_KEY` だけを設定した環境）でも送れる。** `LLM_CHAT_*` に無い項目は、チャットと同じく `LLM_DIGEST_*` の値を使うため。
   - 名前（ホスト・VM・vCenter・データストア・人など）、moid、デバイス ID は記号に置き換えて送る。時刻・件数・状態・重大度・メトリクスの値と、イベントの種別（プラグインや他社の製品が入れた文字列も含む）は、そのまま送る。件名・要約・経過のメモの本文・経過に写した LLM の文の本文・イベントとログの本文・診断の出力・利用者が付けたルールの名前は送らない。`LLM_ANONYMIZATION_ENABLED=false` の環境では送れない。
-  - LangSmith のトレースを有効にした環境（`LANGSMITH_TRACING_ENABLED=true` と `LANGSMITH_API_KEY`）では、指示の文・匿名化した材料・LLM の応答が LangSmith にも送られる。
-  - 1 日の件数の上限と費用の上限は無い。あるのは、同じ利用者の同時の実行（プロセスごとに 1 件）、チャットと合わせた 1 分あたりの回数（既定 10 回）、1 回の材料の大きさ（既定で見積もり 32,000 トークン）、1 つのインシデントに保存する文（200 件）の制限である。
+  - LangSmith のトレースを有効にした環境（`LANGSMITH_TRACING_ENABLED=true` と `LANGSMITH_API_KEY`）では、指示の文・匿名化した材料・LLM の応答のほか、LLM の接続先の URL、失敗したときの提供元のエラーの本文・応答ヘッダー・トレースバックなども LangSmith に送られる。`LANGSMITH_TRACING_ENABLED=false` でも、プロセスの環境変数に `LANGSMITH_TRACING=true` など LangSmith の標準の変数があると送られる（[運用ガイドの 4.4](docs/operations/backend-operations.md#langsmith)）。
+  - 1 日の件数の上限と費用の上限は無い。失敗したときにライブラリが自動で送り直すので、1 回押しただけで提供元へ複数回送ることがある（最初の 1 回を含めて、OpenAI 互換は 3 回まで、Gemini は 6 回まで）。あるのは、同じ利用者の同時の実行（プロセスごとに 1 件）、チャットと合わせた 1 分あたりの回数（既定 10 回。クライアントの IP ごと、プロセスごと）、1 回の材料の大きさ（既定で見積もり 32,000 トークン）、1 つのインシデントに保存する文（200 件）の制限である。
   - 認証を無効にした環境（`VEA_AUTH_ENABLED=false`）では、画面を開ける人は誰でも送れる。
   - 送る情報の一覧は [インシデントのガイド](docs/userguide/incidents.md#llm-に送る情報送らない情報)、設定と制限は [バックエンド運用ガイドの 4.4](docs/operations/backend-operations.md#44-インシデントの-llm-の要約既定で有効)。前の版に戻すときの注意は、この節の「前の版に戻すときは、先に SQL を流す」の項にある。
 - **vCenter の接続テスト（`GET /api/vcenters/{id}/test`）の 502 の `detail` を日本語にした**（Issue #502）。`SSL certificate verification failed (…)` は `SSL 証明書を検証できませんでした（…）`、`Connection failed (…)` は `vCenter に接続できませんでした（…）` になる。応答に `X-VEA-Error-Code: vcenter_connection_failed` が付くので、判定にはそちらを使う。
@@ -57,7 +59,7 @@
 - **`POST /api/incident-timeline/view` は最小スコアに満たない構成変更も一覧に返すようになった。** 追加した行の枠は別に設けているため、`len(items)` が `item_limit` や `total_items` を超えることがある。
   - 影響するのは、応答のイベント行がすべて最小スコア以上だとみなす処理や、一覧の長さを `item_limit` や `total_items` と比較するスクリプト。
   - 対処は、構成変更の種類を `config_change_kind` で確認し、追加した行を見分ける場合は `score` と最小スコアを比較する。追加した行の表示件数は `config_change_items_shown` を使い、従来の行の表示件数は `len(items)` からこの値を引く。
-- **インシデントの経過へ LLM の文を写した後で前の版に戻すときは、先に SQL を流す**（Issue #555 の PR F1）。前の版は経過の種類 `llm` を読めず、写した行のあるインシデントの詳細・出力・編集が 500 になる。戻す前に `UPDATE incident_entries SET kind='note' WHERE kind='llm'` を流す（写しの印は失われる）。[バックエンド運用ガイドの 5.5](docs/operations/backend-operations.md#55-ロールバック手順最小)
+- **インシデントの経過へ LLM の文を写した後で前の版に戻すときは、先に SQL を流す**（Issue #555 の PR F1）。前の版は経過の種類 `llm` を読めず、写した行のあるインシデントの詳細・出力・編集が 500 になる。戻す前に `UPDATE incident_entries SET kind='note' WHERE kind='llm'` を流す（写しの印は失われる）。この SQL だけで戻せるのは、スキーマのリビジョンが同じ版までで、リリース済みの 0.2.0 に戻すには、更新の前のバックアップの復元か、スキーマのダウングレードも要る。[バックエンド運用ガイドの 5.5](docs/operations/backend-operations.md#55-ロールバック手順最小)
 
 ### 追加
 

@@ -35,7 +35,7 @@ cp .env.example .env
 - **OpenAI 互換**（`LLM_DIGEST_PROVIDER=openai_compatible`）は、**Ollama** や **LM Studio** など、Chat Completions 形式（`POST …/chat/completions`）のローカル API にも向けられる。
 - **Ollama の例:** `LLM_DIGEST_BASE_URL=http://127.0.0.1:11434/v1`、`LLM_DIGEST_MODEL` には `ollama pull` 済みのモデル名（例: `llama3.2`）。
 - **`LLM_DIGEST_API_KEY` が空のときはテンプレートのみ**でダイジェストを保存し、外部 LLM は呼ばない。ローカルでキー不要なサーバでも、現状は **非空のダミー値**（例: `ollama`）を入れないと LLM 呼び出しに進まない。チャットは任意で `LLM_CHAT_*` で上書き（詳細は `.env.example`）。
-- **`LLM_DIGEST_API_KEY` を設定すると、ダイジェストだけでなく、チャットとインシデントの LLM の要約も使えるようになる。** 要約は、operator 以上が画面で確かめて押したときに、インシデントの情報の一部を匿名化して送る。使わせないときは `INCIDENT_LLM_SUMMARY_ENABLED=false` にする（[運用ガイドの 4.4](backend-operations.md#44-インシデントの-llm-の要約既定で有効)）。
+- **`LLM_DIGEST_API_KEY` を設定すると、ダイジェストだけでなく、チャットとインシデントの LLM の要約も使えるようになる。** 要約は、operator 以上が画面で確かめて押したときに、インシデントの情報の一部と、その期間のタイムラインの手掛かりを匿名化して送る。使わせないときは `INCIDENT_LLM_SUMMARY_ENABLED=false` にする（[運用ガイドの 4.4](backend-operations.md#44-インシデントの-llm-の要約既定で有効)）。
 - **Docker Compose で app を動かし**、ホスト上の Ollama に繋ぐ場合は、`LLM_DIGEST_BASE_URL` を `http://host.docker.internal:11434/v1` にする（`localhost` はコンテナ自身を指す。Docker Desktop の macOS / Windows を想定した例）。
 
 ## 起動

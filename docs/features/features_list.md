@@ -342,7 +342,7 @@ LLM_DIGEST_API_KEY=ollama  # ダミー値
 | 機能 | 説明 | 設定 | デフォルト |
 |-----|------|------|---------|
 | **入力匿名化** | vCenter名・ホスト名・IP等をハッシュ化して LLM に送信 | `LLM_ANONYMIZATION_ENABLED` | `true` (オン) |
-| **インシデントの LLM の要約** | operator 以上が送る内容を確かめて押したときだけ、インシデントの情報の一部を匿名化して送る（[運用ガイドの 4.4](../operations/backend-operations.md#44-インシデントの-llm-の要約既定で有効)） | `INCIDENT_LLM_SUMMARY_ENABLED` | `true` (オン) |
+| **インシデントの LLM の要約** | operator 以上が送る内容を確かめて押したときだけ、インシデントの情報の一部と、その期間のタイムラインの手掛かりを匿名化して送る（[運用ガイドの 4.4](../operations/backend-operations.md#44-インシデントの-llm-の要約既定で有効)） | `INCIDENT_LLM_SUMMARY_ENABLED` | `true` (オン) |
 | **応答逆変換** | チャット応答・ダイジェスト LLM 要約は逆変換して実名に戻す | 自動（サーバ側処理） | 有効 |
 | **ツール権限拒否** | サーバAPI経由では LLM の外部ツール実行を許可しない | SDK 権限ハンドラ | 拒否 |
 | **暗号化保存** | vCenter 認証情報（username, password）を DB で暗号化保存 | 自動 | 有効 |
