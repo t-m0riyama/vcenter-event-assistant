@@ -1,6 +1,6 @@
 import './SavedLlmTexts.css'
 
-import { useEffect, useId, useRef, useState } from 'react'
+import { memo, useEffect, useId, useRef, useState } from 'react'
 
 import { ApiError } from '../../api'
 import {
@@ -139,9 +139,10 @@ const EMPTY: Loaded = { items: [], next: null, unsupported: false }
  * - 機能の設定（`incident_llm_summary_enabled`）と LLM の設定は見ない。保存済みの行があれば出し、0 件なら区画ごと出さない
  *   （計画書 7.2）。最初の応答までも出さない（0 件の環境で、読み込み中の表示が出てすぐ消えるのを避ける）。
  * - 一度出した区画は、読み直して 0 件になっても残して空の文を出す（押したボタンごと消して、フォーカスを失わせない）。
- * - 読み直しは、読み足した分と同じ件数まで先頭から取り直す（タブを往復しても、読み足した行と開いた文を失わない）。
+ * - 下書きを 1 文字打つたびに `ChatPanel` が描き直すので、`memo` で行の描き直しを止める。
+ * - 読み直しは、読み足した分と同じ件数まで先頭から取り直す（タブを往復しても、一覧に残っている行の開いた文を失わない）。
  */
-export function SavedLlmTexts({ active, timeZone }: { active: boolean; timeZone: string }) {
+export const SavedLlmTexts = memo(function SavedLlmTexts({ active, timeZone }: { active: boolean; timeZone: string }) {
   const baseId = useId()
   const headingId = `${baseId}-heading`
   const toggleId = (id: number) => `${baseId}-toggle-${id}`
@@ -273,4 +274,4 @@ export function SavedLlmTexts({ active, timeZone }: { active: boolean; timeZone:
       <p className="visually-hidden" role="status">{announce}</p>
     </section>
   )
-}
+})
