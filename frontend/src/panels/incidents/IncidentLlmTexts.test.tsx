@@ -492,6 +492,14 @@ describe('文を写す（計画書 5.5・6.3。operator 以上）', () => {
       .toEqual([{ revision: DETAIL.revision, summary: expected }]))
   })
 
+  it('編集をキャンセルしたら、要約の欄に入れた知らせも消す', async () => {
+    await start()
+    toSummary()
+    expect(screen.getByText(/^要約の欄に入れました/)).toBeInTheDocument()
+    fireEvent.click(button('キャンセル'))
+    expect(screen.queryByText(/^要約の欄に入れました/)).not.toBeInTheDocument()
+  })
+
   it('編集中の下書きを上書きせず末尾に足し、ほかの人が先に変えていたら（409）既存の案内を出す', async () => {
     await start()
     fireEvent.click(button('編集'))

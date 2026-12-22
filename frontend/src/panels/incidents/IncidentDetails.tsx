@@ -273,6 +273,7 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
     setStale(false)
     setShowLatest(false)
     setError(null)
+    setFeedback(null)
   }
 
   const remove = async (kind: 'entries' | keyof typeof UNLINK_TARGETS, id: number, options: ConfirmOptions) => {
