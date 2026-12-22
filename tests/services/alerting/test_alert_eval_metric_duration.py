@@ -17,7 +17,7 @@ import pytest
 from sqlalchemy import delete, event, select
 from sqlalchemy.engine import Engine
 
-from vcenter_event_assistant.db.models import AlertRule, AlertState, MetricSample, VCenter
+from vcenter_event_assistant.db.models import AlertHistory, AlertRule, AlertState, MetricSample, VCenter
 from vcenter_event_assistant.db.session import get_engine, session_scope
 from vcenter_event_assistant.services.alerting import alert_eval_metric
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
@@ -40,6 +40,9 @@ def every(minutes: float, count: int, value: float = HIGH, *, newest: float = 0)
 class Bench:
     """1 つのルールと、評価のたびに入れ替える点。評価のたびに評価器を作り直す（再起動の代わり）。"""
 
+    # 通知の登録まで本物を通し、履歴を残すか（既定は通知の内容だけを受け取る）。
+    records_history = False
+
     def __init__(self, vcenter_id: uuid.UUID, rule_id: int, settings: Settings) -> None:
         self.vcenter_id, self.rule_id, self.settings = vcenter_id, rule_id, settings
 
@@ -56,7 +59,8 @@ class Bench:
                 for moid, points in by_moid.items() for ago, value in points
             )
         evaluator = AlertEvaluator(self.settings)
-        with patch.object(evaluator, "_enqueue_notification", new_callable=AsyncMock) as enqueue:
+        enqueue = AsyncMock(wraps=evaluator._enqueue_notification if self.records_history else None)
+        with patch.object(evaluator, "_enqueue_notification", enqueue):
             await evaluator.evaluate_all()
         return [call.args[0] for call in enqueue.call_args_list]
 
@@ -150,6 +154,103 @@ async def test_every_cell_of_the_state_table(state, series, expected, notified) 
         assert row.resolved_at is None
     # 作り直した評価器でもう一度評価しても、通知は重ならない。
     assert await bench.evaluate(series) == []
+
+
+@pytest.mark.parametrize(
+    ("config", "state", "series", "notified"),
+    [
+        # 発火と解消で違う時間: それぞれの側の時間で決める。
+        ({"for_minutes": 5, "resolve_minutes": 60}, "firing", BELOW_ENOUGH, None),
+        ({"for_minutes": 60, "resolve_minutes": 5}, "firing", BELOW_SHORT, "resolved"),
+        ({"for_minutes": 60, "resolve_minutes": 5}, None, ABOVE_ENOUGH, None),
+        ({"for_minutes": 5, "resolve_minutes": 60}, None, ABOVE_SHORT, "firing"),
+        # 片方だけ: 指定した側は待ち、指定の無い側は 1 点で決まる。
+        ({"resolve_minutes": 10}, "firing", BELOW_SHORT, None),
+        ({"resolve_minutes": 10}, None, every(5, 1), "firing"),
+        ({"for_minutes": 10}, None, ABOVE_SHORT, None),
+        ({"for_minutes": 10}, "firing", every(5, 1, LOW), "resolved"),
+    ],
+)
+async def test_each_side_uses_its_own_minutes(config, state, series, notified) -> None:
+    bench = await make_bench(config)
+    await bench.set_state(state)
+    assert [n.state for n in await bench.evaluate(series)] == ([notified] if notified else [])
+    row = await bench.state()
+    assert (row.state if row else None) == (notified or state)
+
+
+def _at(minute: float, series: Series) -> Series:
+    """``minute`` 分の時点から見た点の列。``series`` は（何分の時点の点か, 値）。"""
+    return [(minute - at, value) for at, value in series if at <= minute]
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+@pytest.mark.parametrize(
+    ("window", "interval", "gone_after"),
+    [pytest.param(60, 5, 2, id="窓 60 秒・5 分おき"), pytest.param(None, 30, 20, id="既定の窓・30 分おき")],
+)
+async def test_waiting_to_resolve_notifies_stale_only_once(incident_db, window, interval, gone_after) -> None:
+    """点の間隔が鮮度の窓より長いと、解消を待つ間は点ごとに stale と firing を行き来する。知らせるのは 1 回だけ。"""
+    bench = await make_bench({"resolve_minutes": 60}, metric_staleness_window_seconds=window)
+    bench.records_history = True
+    series = [(-interval * n, HIGH) for n in range(1, 8)] + [(interval * n, LOW) for n in range(1 + 60 // interval)]
+    sent = [n.state for n in await bench.evaluate(_at(-interval, series))]
+    states = []
+    for n in range(1 + 60 // interval):
+        for minute in (interval * n, interval * n + gone_after):
+            sent += [p.state for p in await bench.evaluate(_at(minute, series))]
+            states.append((await bench.state()).state)
+    assert sent == ["firing", "stale", "resolved"]
+    # 状態は今までどおり動く（通知だけを省く）。
+    assert states == ["firing", "stale"] * (60 // interval) + ["resolved"] * 2
+
+
+async def test_stale_is_notified_again_after_firing_was_notified() -> None:
+    """間に発火を知らせたら、次の stale は知らせる。"""
+    bench = await make_bench({"resolve_minutes": 60})
+    bench.records_history = True
+    sent = []
+    for series in ([(0, HIGH)], NO_FRESH, BELOW_SHORT, NO_FRESH, [(0, HIGH)], NO_FRESH, BELOW_SHORT, NO_FRESH):
+        sent.append([n.state for n in await bench.evaluate(series)])
+    assert sent == [["firing"], ["stale"], [], [], ["firing"], ["stale"], [], []]
+
+
+async def test_deleted_firing_history_does_not_hide_the_next_stale() -> None:
+    """通知履歴から発火の行だけを消しても、その前の発火の stale を「知らせた」とは数えない。"""
+    bench = await make_bench({"resolve_minutes": 60})
+    bench.records_history = True
+    for series in ([(0, HIGH)], NO_FRESH, [(0, HIGH)]):
+        await bench.evaluate(series)
+    async with session_scope() as session:
+        await session.execute(delete(AlertHistory).where(AlertHistory.state == "firing"))
+    assert [n.state for n in await bench.evaluate(NO_FRESH)] == ["stale"]
+
+
+async def test_series_that_vanished_while_reading_is_left_alone(monkeypatch) -> None:
+    """最新の点を読んだ後に行が消えた系列は、その回は何もしない。同じルールのほかの対象は評価する。"""
+    read_points = alert_eval_metric._read_points
+
+    async def vanish_then_read(session, *args):
+        await session.execute(delete(MetricSample).where(MetricSample.entity_moid == "host-1"))
+        return await read_points(session, *args)
+
+    monkeypatch.setattr(alert_eval_metric, "_read_points", vanish_then_read)
+    bench = await make_bench({"for_minutes": 10, "resolve_minutes": 10})
+    for state, gone in ((None, ABOVE_ENOUGH), ("firing", BELOW_ENOUGH)):
+        await bench.set_state(state)
+        sent = await bench.evaluate({"host-1": gone, "host-2": ABOVE_ENOUGH})
+        assert [(n.state, n.context_key.split(":")[1]) for n in sent] == [("firing", "host-2")]
+        async with session_scope() as session:
+            rows = (await session.scalars(select(AlertState))).all()
+        assert {(r.context_key.split(":")[1], r.state) for r in rows} == {
+            ("host-2", "firing"), *([("host-1", state)] if state else []),
+        }
+
+
+@pytest.mark.parametrize(("seconds", "fires"), [(270, True), (269, False)])
+async def test_tolerance_is_a_tenth_of_the_collection_interval(seconds, fires) -> None:
+    bench = await make_bench({"for_minutes": 5})
+    assert len(await bench.evaluate(every(seconds / 60, 2))) == int(fires)
 
 
 async def test_flapping_around_the_threshold_notifies_once_each_way() -> None:

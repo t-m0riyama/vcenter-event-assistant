@@ -71,6 +71,14 @@ def test_width_follows_the_usual_gap(gaps, count) -> None:
     assert measure_run(points(gaps), 90.0, WINDOW).count == count
 
 
+@pytest.mark.parametrize(
+    ("gaps", "minutes"), [([5, 30, 30, 30], 15), ([5, 30, 30, 30, 30], 90), ([5, 5, *[30] * 6], 15)],
+)
+def test_usual_gap_is_the_lower_quartile_position(gaps, minutes) -> None:
+    """位置は ``(n - 1) // 4``。間隔が 4・8 個のときに ``n // 4`` と差が出る。"""
+    assert gap_limit([p.at for p in points(gaps)], WINDOW) == timedelta(minutes=minutes)
+
+
 def test_width_uses_only_the_newest_twenty_points() -> None:
     """さかのぼって足した点は幅を変えない（最初の 20 点で決めた幅のまま）。"""
     series = points([5] * 19 + [30] * 60)

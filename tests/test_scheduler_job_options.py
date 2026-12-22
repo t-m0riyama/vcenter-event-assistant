@@ -321,9 +321,9 @@ async def test_alert_evidence_job_logs_only_the_error_type(caplog, monkeypatch) 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("window", "warns"), [(None, False), (300, False), (299, True)])
-async def test_warns_when_the_staleness_window_is_shorter_than_the_interval(caplog, window, warns) -> None:
-    """鮮度の窓が収集の間隔より短いと、メトリクスのアラートが stale と発火を行き来する（Issue #576 の PR A1）。"""
+@pytest.mark.parametrize(("window", "warns"), [(None, False), (301, False), (300, True), (299, True)])
+async def test_warns_when_the_staleness_window_is_not_longer_than_the_interval(caplog, window, warns) -> None:
+    """鮮度の窓が収集の間隔以下だと、メトリクスのアラートが stale と発火を行き来する（Issue #576 の PR A1）。"""
     with caplog.at_level(logging.WARNING, logger="vcenter_event_assistant.jobs.scheduler"):
         scheduler = setup_scheduler(
             MagicMock(), Settings(scheduler_enabled=True, metric_staleness_window_seconds=window),
