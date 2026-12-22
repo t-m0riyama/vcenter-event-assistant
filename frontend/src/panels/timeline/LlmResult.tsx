@@ -1,3 +1,5 @@
+import './LlmResult.css'
+
 import { type Ref, useId } from 'react'
 
 import type { IncidentLlmText } from '../../api/schemas/incidentLlmTexts'

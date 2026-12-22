@@ -5,6 +5,7 @@ import { ChatContextBar } from './ChatContextBar'
 import { ChatInputBar } from './ChatInputBar'
 import { ChatMessagesList } from './ChatMessagesList'
 import { ChatPromptPreviewModal } from './ChatPromptPreviewModal'
+import { SavedLlmTexts } from './SavedLlmTexts'
 import type { ConfirmOptions } from '../../components/ConfirmDialog'
 import type { ChatHandoffInput } from '../../hooks/chatHandoff'
 import { explainPeriodText } from '../../hooks/explainInChat'
@@ -170,6 +171,9 @@ export function ChatPanel({
         onAddAttachments={c.addAttachmentFiles}
         onRemoveAttachment={c.removeAttachment}
       />
+
+      {/* LLM の設定や送信の可否では出し分けない（保存済みの文は LLM が未設定でも読める。計画書 7.2）。 */}
+      <SavedLlmTexts active={active} timeZone={c.timeZone} />
 
       {c.previewData && c.isPreviewModalOpen && (
         <ChatPromptPreviewModal preview={c.previewData} onClose={c.closePreviewModal} />

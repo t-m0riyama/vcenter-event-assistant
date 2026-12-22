@@ -46,8 +46,8 @@ const MATCHES_SHOWN = 10
 /** setTimeout が待てる最も長い時間（これを超えるとすぐに呼ばれる）。 */
 const MAX_TIMER_MS = 2 ** 31 - 1
 
-/** 保存した文の一覧の画面はまだ無い（計画書の PR F・G）。 */
-const SAVED_NOTE = 'この版では、画面を離れたり読み直したりすると、保存した文は画面から開けません（API でだけ読めます）。'
+/** 保存した文を後から読む場所（チャットのタブ。Issue #555 の PR G）。 */
+const SAVED_NOTE = '保存した文は、画面を離れたり読み直したりした後も、チャットのタブの「保存した要約」で読めます。'
 
 type Choice = { incidentId: string; kind: IncidentLlmKind; scope: IncidentLlmTargetScope }
 type Item = IncidentList['items'][number]

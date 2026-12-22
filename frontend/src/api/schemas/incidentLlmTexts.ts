@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import { isoUtcDateTimeSchema } from './base'
+import { incidentStatusSchema } from './incidents'
 
 /** 生成する文の種類（サーバーの ``IncidentLlmKind`` と同じ値）。 */
 export const INCIDENT_LLM_KINDS = ['investigation_summary', 'incident_summary_draft', 'report_draft'] as const
@@ -73,6 +74,21 @@ export const incidentLlmTextSummarySchema = z.object({
   input_sha256: z.string().regex(/^[0-9a-f]{64}$/),
 })
 export type IncidentLlmTextSummary = z.infer<typeof incidentLlmTextSummarySchema>
+
+/**
+ * インシデントをまたぐ一覧の 1 行（`GET /api/incident-llm-texts`。operator 以上）。モデルは 1 件の取得だけが返す（計画書 5.2）。
+ */
+export const incidentLlmTextAcrossItemSchema = incidentLlmTextSummarySchema.extend({
+  incident_title: z.string(),
+  incident_status: incidentStatusSchema,
+})
+export type IncidentLlmTextAcrossItem = z.infer<typeof incidentLlmTextAcrossItemSchema>
+
+export const incidentLlmTextAcrossPageSchema = z.object({
+  items: incidentLlmTextAcrossItemSchema.array(),
+  next_cursor: z.string().nullable(),
+})
+export type IncidentLlmTextAcrossPage = z.infer<typeof incidentLlmTextAcrossPageSchema>
 
 const sentence = z.object({ text: z.string(), refs: z.string().array(), truncated: z.boolean().default(false) })
 

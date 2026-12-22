@@ -1,3 +1,5 @@
+import { ZodError } from 'zod'
+
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError, NetworkError } from '../api'
@@ -6,7 +8,7 @@ import { GENERATED, PREVIEW } from '../test/incidentLlmFixtures'
 import { NETWORK_ERROR_MESSAGE } from '../utils/errors'
 import {
   generateIncidentLlmText, incidentLlmGenerateFailure, incidentLlmPreviewErrorMessage, incidentLlmSummarySettings,
-  listIncidentLlmTexts, previewIncidentLlmText,
+  listIncidentLlmTexts, listIncidentLlmTextsAcross, previewIncidentLlmText,
 } from './incidentLlmTexts'
 import { appConfigSchema } from './schemas'
 
@@ -109,6 +111,30 @@ describe('generateIncidentLlmText と listIncidentLlmTexts', () => {
     const [item] = await listIncidentLlmTexts(INCIDENT_ID)
     expect(item).toMatchObject({ id: GENERATED.id, kind: GENERATED.kind, generated_by: 'alice', input_sha256: PREVIEW.input_sha256 })
     expect(api.apiGet).toHaveBeenCalledWith(`/api/incidents/${INCIDENT_ID}/llm-texts`, undefined)
+  })
+})
+
+describe('listIncidentLlmTextsAcross', () => {
+  beforeEach(() => vi.clearAllMocks())
+  const item = { ...GENERATED, incident_title: '件名', incident_status: 'open' }
+
+  it('カーソルを符号化して GET で読み、モデルの無い行を受け取る', async () => {
+    api.apiGet.mockResolvedValue({ items: [{ ...item, provider: undefined, model: undefined }], next_cursor: 'n' })
+    const signal = new AbortController().signal
+    const page = await listIncidentLlmTextsAcross('a+/=', signal)
+    expect(page).toMatchObject({ items: [{ id: GENERATED.id, incident_title: '件名', incident_status: 'open' }], next_cursor: 'n' })
+    expect(api.apiGet).toHaveBeenCalledWith('/api/incident-llm-texts?cursor=a%2B%2F%3D', signal)
+    await listIncidentLlmTextsAcross(null)
+    expect(api.apiGet).toHaveBeenLastCalledWith('/api/incident-llm-texts', undefined)
+  })
+
+  it('経路の無い古いサーバー（404）は null。ほかの失敗と形の違いは投げる', async () => {
+    api.apiGet.mockRejectedValueOnce(new ApiError('Not Found', 404, null, null, 'Not Found'))
+    await expect(listIncidentLlmTextsAcross(null)).resolves.toBeNull()
+    api.apiGet.mockRejectedValueOnce(new ApiError('x', 500, null, null, null))
+    await expect(listIncidentLlmTextsAcross(null)).rejects.toThrow('x')
+    api.apiGet.mockResolvedValueOnce({ items: [{ ...item, input_sha256: undefined }], next_cursor: null })
+    await expect(listIncidentLlmTextsAcross(null)).rejects.toBeInstanceOf(ZodError)
   })
 })
 
