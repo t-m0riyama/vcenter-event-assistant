@@ -153,6 +153,9 @@ test('通知履歴の「発火時の材料」から区画へ移り、「通知�
   await expect(page.locator('.timeline-results')).toHaveAttribute('aria-busy', 'false')
   await expect(heading).toBeFocused()
   await expect(heading).toBeInViewport({ ratio: 1 })
+  // 固定の調査の見出しの裏に隠れていない
+  const bar = (await page.locator('.timeline-investigation-header').boundingBox())!
+  await expect.poll(async () => (await heading.boundingBox())!.y).toBeGreaterThanOrEqual(bar.y + bar.height)
 
   await evidence.getByRole('button', { name: '通知履歴に戻る' }).click()
   await expect(page).toHaveURL(/#\/alerts$/)

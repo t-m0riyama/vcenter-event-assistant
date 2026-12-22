@@ -186,8 +186,8 @@ export function AlertHistoryPanel({ onError, active = true, onOpenEvidence, evid
   useEffect(() => {
     if (!active || evidenceReturn === null) return
     const button = evidenceButton(listRef.current, evidenceReturn)
+    returnedRef.current = evidenceReturn
     if (button) {
-      returnedRef.current = evidenceReturn
       button.focus({ preventScroll: true })
       // 固定のタブの裏に隠れないよう、中央に出す
       button.scrollIntoView?.({ block: 'center' })

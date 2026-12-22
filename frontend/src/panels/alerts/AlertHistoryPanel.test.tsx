@@ -799,6 +799,13 @@ describe('発火時の材料（Issue #577 の PR F2b-2）', () => {
       expect(screen.getByRole('table', { name: '通知履歴' })).toHaveFocus()
     })
 
+    it('行が無く表へ移した後の取り直しで一覧が空になっても、一覧の容器へ移す', async () => {
+      respond(evidenceRow({ id: 41 }))
+      await comeBack(() => respond())
+      const empty = await screen.findByText('通知履歴はありません。')
+      expect(empty.parentElement).toHaveFocus()
+    })
+
     it('一覧が空になって表も無ければ、一覧の容器へ移す', async () => {
       respond(evidenceRow())
       await comeBack(() => respond())

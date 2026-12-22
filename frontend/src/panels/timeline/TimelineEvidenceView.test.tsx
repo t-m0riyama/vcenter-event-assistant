@@ -264,6 +264,11 @@ describe('TimelineEvidenceView', () => {
       rect.mockReturnValue({ top: 5000, bottom: 5020 } as DOMRect)
       resized()
       expect(scroll).toHaveBeenCalledOnce()
+      // 固定の見出しの裏に隠れたときも戻す
+      heading.style.scrollMarginTop = '105px'
+      rect.mockReturnValue({ top: 60, bottom: 80 } as DOMRect)
+      resized()
+      expect(scroll).toHaveBeenCalledTimes(2)
       fireEvent.wheel(document.body)
       expect(disconnect).toHaveBeenCalled()
     } finally {

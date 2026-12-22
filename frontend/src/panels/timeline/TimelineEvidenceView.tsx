@@ -157,7 +157,9 @@ function focusAndKeepInView(heading: HTMLElement): () => void {
   const observer = new ResizeObserver(() => {
     if (document.activeElement !== heading) return stop()
     const { top, bottom } = heading.getBoundingClientRect()
-    if (top < 0 || bottom > window.innerHeight) heading.scrollIntoView({ block: 'start' })
+    // 上端は、固定のタブと調査の見出しの下まで（scroll-margin-top と同じ高さ）。端数のずれは見逃す
+    const covered = parseFloat(getComputedStyle(heading).scrollMarginTop) || 0
+    if (top < covered - 1 || bottom > window.innerHeight) heading.scrollIntoView({ block: 'start' })
   })
   const events = ['wheel', 'touchmove', 'pointerdown', 'keydown'] as const
   const stop = () => {
