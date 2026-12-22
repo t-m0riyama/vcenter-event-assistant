@@ -5,15 +5,21 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Literal, NamedTuple
+from typing import Any, Literal, NamedTuple
 
+# 続いた時間の条件の項目（分）と、その上限。ルールの保存の検証と評価の両方で使う。
+METRIC_DURATION_KEYS = ("for_minutes", "resolve_minutes")
+MAX_DURATION_MINUTES = 1440
 # 切れ目の幅を決めるのに使う、系列ごとの新しい点の数。
 RECENT_POINTS = 20
 # 間隔がこれより少ない系列では、普段の間隔を決めずに鮮度の窓だけを使う。
 _MIN_GAPS = 3
+
+# 普段の間隔の何倍までの欠けを、続いているとみなすか。
+_GAP_FACTOR = 3
 
 MetricAction = Literal["fire", "resolve", "resume"]
 
@@ -50,6 +56,24 @@ class MetricRun:
         return self.count >= 2 and self.length + tolerance >= required
 
 
+def duration_minutes(config: Mapping[str, Any], key: str) -> int:
+    """ルールの ``config`` の続いた時間の条件。
+
+    省略と、保存の検証より前に DB に入った使えない値（前の版は知らない項目を断らなかった）は 0（条件なし）。
+    """
+    value = config.get(key)
+    return value if type(value) is int and 0 <= value <= MAX_DURATION_MINUTES else 0
+
+
+def expected_read_range(config: Mapping[str, Any], *, window: timedelta, interval: timedelta) -> timedelta:
+    """条件を確かめるのに要る点の範囲（計画書 2.1）。収集の間隔どおりに点が来たときの、切れ目の幅を足す。
+
+    条件が無ければ 0。系列ごとの実際の幅は点を読むまで分からないので、保存のときの検証はこの値で行う。
+    """
+    required = max(duration_minutes(config, key) for key in METRIC_DURATION_KEYS)
+    return timedelta(minutes=required) + max(window, _GAP_FACTOR * interval) if required else timedelta(0)
+
+
 def gap_limit(times: Sequence[datetime], window: timedelta) -> timedelta:
     """切れ目の幅。隣り合う点の間がこれを超えたら、連なりは切れる。
 
@@ -60,7 +84,7 @@ def gap_limit(times: Sequence[datetime], window: timedelta) -> timedelta:
     gaps = sorted(newer - older for newer, older in zip(recent, recent[1:], strict=False))
     if len(gaps) < _MIN_GAPS:
         return window
-    return max(window, 3 * gaps[(len(gaps) - 1) // 4])
+    return max(window, _GAP_FACTOR * gaps[(len(gaps) - 1) // 4])
 
 
 def measure_run(points: Sequence[MetricPoint], threshold: float, window: timedelta) -> MetricRun:

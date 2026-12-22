@@ -553,6 +553,13 @@ def setup_scheduler(app: "FastAPI", settings: Settings, *, registry=None) -> Asy
             kwargs={"settings": settings},
             **_job_options_for_interval(ROLLUP_INTERVAL_SECONDS),
         )
+    if settings.effective_metric_staleness_window_seconds < settings.perf_sample_interval_seconds:
+        logger.warning(
+            "metric_staleness_window_seconds=%s は収集の間隔（perf_sample_interval_seconds=%s）より短いです。"
+            "メトリクスのアラートが、次の点が届くまでのあいだ stale と発火を繰り返します",
+            settings.effective_metric_staleness_window_seconds,
+            settings.perf_sample_interval_seconds,
+        )
     scheduler.add_job(
         evaluate_alerts,
         "interval",
