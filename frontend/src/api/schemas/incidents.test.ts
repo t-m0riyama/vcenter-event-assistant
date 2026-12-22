@@ -39,6 +39,12 @@ describe('インシデント API のスキーマ', () => {
     expect(incidentCreateSchema.safeParse({ title: 'ログ', logs: [{ id: 55, occurred_at: AT }] }).success).toBe(true)
   })
 
+  it('LLM の文を写した経過（kind が llm）を読み、知らない種類は断る', () => {
+    const entry = { ...INCIDENT_DETAIL.entries[0], id: 9, kind: 'llm' }
+    expect(incidentDetailSchema.parse({ ...INCIDENT_DETAIL, entries: [entry] }).entries).toEqual([entry])
+    expect(incidentDetailSchema.safeParse({ ...INCIDENT_DETAIL, entries: [{ ...entry, kind: 'x' }] }).success).toBe(false)
+  })
+
   it('時刻を変換せず、時刻か範囲の両端を要求する', () => {
     expect(timedIncidentSourceSchema.parse({ id: 1, occurred_at: AT }).occurred_at).toBe(AT)
     expect(timedIncidentSourceSchema.safeParse({ id: 1, occurred_from: AT, occurred_to: AT }).success).toBe(true)

@@ -36,6 +36,8 @@ from vcenter_event_assistant.services.alert_history_read import resolve_alert_hi
 from vcenter_event_assistant.services.snapshot_links import snapshot_linkable
 from vcenter_event_assistant.services.sql_like import contains_case_insensitive
 
+# 利用者が保存する経過の種類（メモと、LLM が生成した文の写し）。上限はこの 2 つを合わせて数える。
+NOTE_KINDS = ("note", "llm")
 MAX_NOTES = 1000
 COPY_TEXT_LIMIT = 2000
 Link = IncidentEvent | IncidentAlert | IncidentSnapshot | IncidentLog

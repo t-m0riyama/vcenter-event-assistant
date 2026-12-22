@@ -289,6 +289,26 @@ def test_guarded_modules_do_not_reach_the_llm_texts():
     assert material_violations(entries, sources, LLM_TEXT_MODULES, LLM_TEXT_ENTRIES) == []
 
 
+# 経過（メモと、生成した文の写し）の表を名前で参照してよいモジュール（Issue #555 の PR F1）。チャットと
+# ダイジェストは経過を読まない。LLM の材料（incident_llm_material）は、本文を送らない分類で読む（計画書 2.2）。
+INCIDENT_ENTRIES = re.compile(r"\bIncidentEntry\b|\bincident_entries\b")
+INCIDENT_ENTRIES_ALLOWED = {
+    "api.routes.incidents",
+    "db.models",
+    "dev.diagnostics_seed",
+    "dev.screenshot_e2e_seed",
+    "services.diagnostics.runs",
+    "services.incident_llm_preview",
+    "services.incidents",
+    "services.llm.incident_llm_material",
+}
+
+
+def test_only_allowed_modules_reference_the_incident_entries():
+    referencing = {name for name, (_, text) in load_sources().items() if INCIDENT_ENTRIES.search(text)}
+    assert referencing == INCIDENT_ENTRIES_ALLOWED
+
+
 # 発火時の材料（Issue #577）を出力に入れる書式。LLM・チャット・ダイジェスト・通知から import で届かないことを
 # 固定する（材料は LLM に渡さない。PR E1b の決定）。届いてよいのは調査資料の出力の入口だけ。
 EVIDENCE_MODULES = frozenset({"services.alert_evidence_report"})

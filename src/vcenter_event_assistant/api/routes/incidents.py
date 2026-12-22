@@ -10,7 +10,7 @@ from functools import partial
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -45,6 +45,7 @@ from vcenter_event_assistant.api.schemas.incidents import (
     SnapshotLinksRequest,
     TimedLinksRequest,
 )
+from vcenter_event_assistant.auth.audit import audit
 from vcenter_event_assistant.auth.timeutil import utcnow
 from vcenter_event_assistant.db.models import (
     Incident,
@@ -62,9 +63,14 @@ from vcenter_event_assistant.services.incident_export import (
     generate_incident_export,
     read_incident_evidence,
 )
+from vcenter_event_assistant.services.incident_llm_texts import (
+    LLM_TEXT_NOT_FOUND_MESSAGE,
+    get_incident_llm_text,
+)
 from vcenter_event_assistant.services.incidents import (
     LINK_NAMES,
     MAX_NOTES,
+    NOTE_KINDS,
     LinkBatch,
     LinkModel,
     add_alert_links,
@@ -309,9 +315,25 @@ async def delete_incident(write: LockedIncident) -> None:
 
 
 @router.post("/{id}/entries", dependencies=[RequireOperator], status_code=201)
-async def add_entry(body: EntryCreate, write: LockedIncident) -> EntryRead:
+async def add_entry(
+    body: EntryCreate, write: LockedIncident, principal: CurrentPrincipal, request: Request,
+) -> EntryRead:
+    """経過に、メモか、LLM が生成した文の写し（``llm_text_id`` があるとき。Issue #555 の計画書 5.5）を足す。
+
+    写しの印（``kind="llm"``）は、同じインシデントの文があることを確かめてサーバーが付ける。本文は利用者が
+    編集した後の文をそのまま保存する。文の削除もインシデントの行をロックするので、確かめた後に消えない。
+    """
+    text = None
+    if body.llm_text_id is not None:
+        text = await get_incident_llm_text(write.session, write.id, body.llm_text_id)
+        if text is None:
+            raise HTTPException(
+                status_code=404,
+                detail=LLM_TEXT_NOT_FOUND_MESSAGE,
+                headers={"X-VEA-Error-Code": "incident_llm_text_not_found"},
+            )
     count = await write.session.scalar(select(func.count()).select_from(IncidentEntry).where(
-        IncidentEntry.incident_id == write.id, IncidentEntry.kind == "note",
+        IncidentEntry.incident_id == write.id, IncidentEntry.kind.in_(NOTE_KINDS),
     ))
     if count is not None and count >= MAX_NOTES:
         raise HTTPException(
@@ -320,11 +342,25 @@ async def add_entry(body: EntryCreate, write: LockedIncident) -> EntryRead:
             headers={"X-VEA-Error-Code": "incident_entry_limit"},
         )
     entry = IncidentEntry(
-        incident_id=write.id, kind="note", body=body.body, created_at=write.now, author=write.actor,
+        incident_id=write.id, kind="note" if text is None else "llm", body=body.body, created_at=write.now,
+        author=write.actor,
     )
     write.session.add(entry)
     await mark_incident_updated(write.session, write.id, write.now, write.actor)
     await write.session.flush()
+    if text is not None:
+        # 行には元の文の ID を残さないので、どの文から写したかは監査にだけ残す。確定してから、本文なしで記録する。
+        await write.session.commit()
+        audit(
+            "incident.llm_text.copy",
+            username=principal.username,
+            user_id=principal.user_id,
+            ip=request.client.host if request.client else None,
+            incident_id=write.id,
+            text_id=text.id,
+            entry_id=entry.id,
+            kind=text.kind,
+        )
     return EntryRead.model_validate(entry)
 
 

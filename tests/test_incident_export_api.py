@@ -162,7 +162,7 @@ async def test_incident_export_markdown_and_zip(incident_db, open_client):
             "（` test-operator `）",
             "- 出力した時刻: ",
             "上限付きの要約です。サポートバンドルの代わりにはなりません。",
-            "- 経過: 3 件（メモ 2 件、削除した行 1 件）",
+            "- 経過: 3 件（メモ 2 件、LLM の文の写し 0 件、削除した行 1 件）",
             "- 紐付けたイベント: 1 件",
             "- 紐付けた通知: 1 件",
             "- 紐付けたログ: 2 件",
@@ -401,6 +401,28 @@ async def test_incident_export_entries_alerts_and_diagnostic_details(client):
     alerts = _rows(files["alerts.csv"])
     assert len(alerts) == 150
     assert alerts[-1]["entity_name"] == "esx-149"
+
+
+async def test_incident_export_names_and_counts_llm_copies(client):
+    """生成した文の写しは、メモと分けて名前を出し、分けて数える（Issue #555 の PR F1）。"""
+    incident = await _create(client)
+    iid = UUID(incident["id"])
+    async with session_scope() as session:
+        session.add_all([
+            IncidentEntry(incident_id=iid, kind="note", body="手で書いたメモ", author="書いた人", created_at=EDT),
+            IncidentEntry(incident_id=iid, kind="llm", body="写した文 ```", author="写した人", created_at=EDT),
+            IncidentEntry(incident_id=iid, kind="llm", body="", author="写した人", created_at=EST,
+                          deleted_by="消した人", deleted_at=EST),
+        ])
+    path = f"{ROOT}/{incident['id']}/export"
+    report = (await client.get(path, params={"format": "md"})).text
+    assert "- 経過: 3 件（メモ 1 件、LLM の文の写し 2 件、削除した行 1 件）" in report
+    assert "/ メモ / ` 書いた人 `" in report
+    assert "/ LLM の文（写し） / ` 写した人 `\n\n````\n写した文 ```\n````" in report
+    assert "/ LLM の文（写し） / ` 写した人 `（` 消した人 ` が" in report
+    files = _files((await client.get(path, params={"format": "zip"})).content)
+    entries = json.loads(files["incident.json"])["incident"]["entries"]
+    assert [entry["kind"] for entry in entries] == ["note", "llm", "llm"]
 
 
 async def test_incident_export_returns_503_while_export_slots_are_full(client):

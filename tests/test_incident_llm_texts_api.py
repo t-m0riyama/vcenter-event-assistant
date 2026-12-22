@@ -18,6 +18,7 @@ from vcenter_event_assistant.db.models import (
     INCIDENT_LLM_KINDS,
     INCIDENT_LLM_TARGET_SCOPES,
     Incident,
+    IncidentEntry,
     IncidentLlmText,
 )
 from vcenter_event_assistant.services import incident_llm_texts as texts_service
@@ -617,3 +618,189 @@ async def test_concurrent_saves_do_not_exceed_the_limit(incident_db, monkeypatch
     assert sorted(results) == ["limit", "saved"]
     async with db.session_scope() as session:
         assert await count_llm_texts(session, incident_id) == MAX_LLM_TEXTS_PER_INCIDENT
+
+
+# --- 経過への写し（PR F1。計画書 5.5・9.5.1） ---
+
+CANARY_COPY = "CANARY-COPY-7f3a"
+
+
+def _entries_path(incident_id: UUID) -> str:
+    return f"/api/incidents/{incident_id}/entries"
+
+
+def _audits(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == "vcenter_event_assistant.audit"]
+
+
+async def _entries(incident_id: UUID) -> list[IncidentEntry]:
+    async with db.session_scope() as session:
+        return list(await session.scalars(
+            select(IncidentEntry).where(IncidentEntry.incident_id == incident_id).order_by(IncidentEntry.id)
+        ))
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_copy_to_entries_is_marked_by_the_server(incident_db, operator_client, caplog):
+    """写しは編集後の本文のまま ``kind="llm"`` で保存し、確定の後に本文なしの監査を残す。"""
+    incident_id = await _incident()
+    [text_id] = await _add(_text(incident_id))
+    path = _entries_path(incident_id)
+    body = f"  {CANARY_COPY}\n2 行目  "
+    with caplog.at_level(logging.INFO, logger="vcenter_event_assistant.audit"):
+        copied = await operator_client.post(path, json={"body": body, "llm_text_id": text_id})
+        first_audits = _audits(caplog)
+        # 省いても null でも、今までどおりのメモ。監査は残さない。
+        note = await operator_client.post(path, json={"body": "メモ"})
+        null = await operator_client.post(path, json={"body": "メモ", "llm_text_id": None})
+        assert _audits(caplog) == first_audits
+        # 同じ文をもう一度写せる（区画ごとに写すので、1 つの文から何行でも作れる）。
+        again = await operator_client.post(path, json={"body": body, "llm_text_id": text_id})
+    detail = (await operator_client.get(f"/api/incidents/{incident_id}")).json()
+    assert [r.status_code for r in (copied, note, null, again)] == [201] * 4
+    assert [r.json()["kind"] for r in (copied, note, null, again)] == ["llm", "note", "note", "llm"]
+    entry = copied.json()
+    assert set(entry) == {"id", "incident_id", "kind", "body", "author", "created_at", "deleted_by", "deleted_at"}
+    assert (entry["body"], entry["author"], entry["deleted_at"]) == (body, "test-operator", None)
+    assert detail["entries"][0] == entry
+    assert (detail["updated_at"], detail["updated_by"]) == (again.json()["created_at"], "test-operator")
+
+    [message] = first_audits
+    for part in (
+        "event=incident.llm_text.copy", "username=test-operator", f"incident_id={incident_id}",
+        f"text_id={text_id}", f"entry_id={entry['id']}", "kind=investigation_summary",
+    ):
+        assert part in message
+    for secret in (CANARY_COPY, CANARY_BODY, CANARY_EVIDENCE, CANARY_TITLE):
+        assert secret not in message
+
+
+@pytest.mark.parametrize(("role", "expected"), [(None, 401), ("viewer", 403), ("operator", 201), ("admin", 201)])
+async def test_copy_to_entries_by_role(open_client, role, expected):
+    incident_id = await _incident()
+    [text_id] = await _add(_text(incident_id))
+    async with open_client(role) as client:
+        response = await client.post(_entries_path(incident_id), json={"body": "写し", "llm_text_id": text_id})
+    assert response.status_code == expected
+    assert len(await _entries(incident_id)) == (1 if expected == 201 else 0)
+
+
+async def test_copy_body_keeps_the_note_length_limit(client):
+    incident_id = await _incident()
+    [text_id] = await _add(_text(incident_id))
+    for length, expected in ((4000, 201), (4001, 422)):
+        response = await client.post(
+            _entries_path(incident_id), json={"body": "あ" * length, "llm_text_id": text_id},
+        )
+        assert response.status_code == expected, length
+    # 本文の形は、文の有無より先に確かめる。
+    blank = await client.post(_entries_path(incident_id), json={"body": " \n", "llm_text_id": text_id + 1000})
+    assert blank.status_code == 422
+    # 自動では切らない。
+    assert [len(entry.body) for entry in await _entries(incident_id)] == [4000]
+
+
+@pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
+async def test_copy_of_other_incident_missing_or_deleted_text_is_404(incident_db, client, caplog):
+    incident_id, other = await _incident(), await _incident()
+    [others_text, deleted] = await _add(_text(other), _text(incident_id))
+    assert (await client.delete(_path(incident_id, deleted))).status_code == 204
+    before = (await client.get(f"/api/incidents/{incident_id}")).json()
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="vcenter_event_assistant.audit"):
+        for text_id in (others_text, deleted, others_text + 1000, 0, -1, 2**31, 2**63):
+            response = await client.post(
+                _entries_path(incident_id), json={"body": CANARY_COPY, "llm_text_id": text_id},
+            )
+            assert response.status_code == 404, text_id
+            assert response.json()["detail"] == "生成した文が見つかりません"
+            assert response.headers["X-VEA-Error-Code"] == "incident_llm_text_not_found"
+        # インシデントが無いときの 404 には、この符号を付けない（本文の形より先に確かめる）。
+        missing = await client.post(_entries_path(uuid4()), json={"body": "", "llm_text_id": others_text})
+        assert missing.status_code == 404 and "X-VEA-Error-Code" not in missing.headers
+        assert (await client.get(f"/api/incidents/{incident_id}")).json() == before
+        assert _audits(caplog) == []
+        # 監査の記録を捕まえられていること（空振りでないこと）。
+        kept = await client.post(_entries_path(other), json={"body": "写し", "llm_text_id": others_text})
+        assert kept.status_code == 201 and len(_audits(caplog)) == 1
+
+
+async def test_notes_and_copies_share_one_limit(client):
+    from vcenter_event_assistant.services.incidents import MAX_NOTES
+
+    incident_id = await _incident()
+    [text_id] = await _add(_text(incident_id))
+    async with db.session_scope() as session:
+        session.add_all([
+            # 自動の記録（change）は数えない。
+            IncidentEntry(incident_id=incident_id, kind=kind, body="x", author="t", created_at=_now())
+            for kind in ["note"] * 600 + ["llm"] * (MAX_NOTES - 601) + ["change"] * 5
+        ])
+    path = _entries_path(incident_id)
+    assert (await client.post(path, json={"body": "最後の 1 件", "llm_text_id": text_id})).status_code == 201
+    for extra in ({}, {"llm_text_id": text_id}):
+        response = await client.post(path, json={"body": "超過", **extra})
+        assert response.status_code == 409
+        assert response.headers["X-VEA-Error-Code"] == "incident_entry_limit"
+    assert len(await _entries(incident_id)) == MAX_NOTES + 5
+
+
+async def test_copy_remains_after_the_text_is_deleted_and_follows_the_incident(client):
+    """元の文を消しても写しは残る。写しは admin が本文を消せ、インシデントの削除で一緒に消える。"""
+    incident_id = await _incident()
+    [text_id] = await _add(_text(incident_id))
+    path = _entries_path(incident_id)
+    kept = (await client.post(path, json={"body": CANARY_COPY, "llm_text_id": text_id})).json()
+    erased = (await client.post(path, json={"body": CANARY_COPY, "llm_text_id": text_id})).json()
+    assert (await client.delete(_path(incident_id, text_id))).status_code == 204
+    assert (await client.delete(f"{path}/{erased['id']}")).status_code == 204
+    entries = (await client.get(f"/api/incidents/{incident_id}")).json()["entries"]
+    assert entries[0] == kept
+    assert (entries[1]["kind"], entries[1]["body"], entries[1]["deleted_by"]) == ("llm", "", "test-admin")
+    assert (await client.delete(f"/api/incidents/{incident_id}")).status_code == 204
+    assert await _entries(incident_id) == []
+
+
+async def test_copy_is_purged_with_the_incident_retention(client):
+    from vcenter_event_assistant.services.ingestion import purge_old_incidents
+    from vcenter_event_assistant.settings import Settings
+
+    incident_id = await _incident(status="resolved")
+    [text_id] = await _add(_text(incident_id))
+    assert (await client.post(
+        _entries_path(incident_id), json={"body": "写し", "llm_text_id": text_id},
+    )).status_code == 201
+    async with db.session_scope() as session:
+        incident = await session.get(Incident, incident_id)
+        assert incident is not None
+        incident.resolved_at = _now() - timedelta(days=91)
+    async with db.session_scope() as session:
+        await purge_old_incidents(session, settings=Settings(incident_retention_days=90))
+    assert await _entries(incident_id) == [] and await _count_all() == 0
+
+
+async def test_copy_whose_commit_fails_leaves_no_entry_and_no_audit(client, caplog, monkeypatch):
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from vcenter_event_assistant.api.routes import incidents as route
+
+    incident_id = await _incident()
+    [text_id] = await _add(_text(incident_id))
+    real_mark, real_commit = route.mark_incident_updated, AsyncSession.commit
+
+    async def mark(session, *args):
+        session.info["entry_copy"] = True
+        await real_mark(session, *args)
+
+    async def commit(self):
+        if self.info.get("entry_copy"):
+            raise RuntimeError("commit failed on the copy")
+        return await real_commit(self)
+
+    monkeypatch.setattr(route, "mark_incident_updated", mark)
+    monkeypatch.setattr(AsyncSession, "commit", commit)
+    with caplog.at_level(logging.INFO, logger="vcenter_event_assistant.audit"):
+        with pytest.raises(RuntimeError, match="commit failed"):
+            await client.post(_entries_path(incident_id), json={"body": "写し", "llm_text_id": text_id})
+    monkeypatch.undo()
+    assert _audits(caplog) == [] and await _entries(incident_id) == []

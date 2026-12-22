@@ -324,7 +324,7 @@
 
 - `GET /api/incidents/{id}/export?format=md|zip&time_zone=<IANA 名>`（viewer 以上）。`format` は必須で `md` か `zip`、`time_zone` は既定 `UTC`・128 文字まで。どちらかが不正なら 422（`time_zone` の不正は `detail` に理由の文字列）。インシデントが無い、または id が UUID として読めなければ 404。未ログインは 401。
 - 応答は `text/markdown; charset=utf-8` か `application/zip`。`Content-Disposition: attachment; filename="incident-<YYYYmmdd-HHMMSS>-<ID の先頭 8 文字>.md"`（`.zip`）、`Cache-Control: no-store`。ファイル名の時刻は `time_zone` での出力の時刻で、件名は使わない。
-- `report.md` の見出しは、表題と出典（件名・ID・状態・重大度・担当・開始・作成・最終更新・解決・出力の時刻と、上限付きの要約である旨の注記）、概要（件数）、要約、経過、紐付けたイベント、紐付けた通知、紐付けたログ、紐付けたスナップショット、診断の実行の順。0 件の節は「なし」と書く。イベント・通知・ログの表は古い順の先頭 100 件まで、1 セル 200 文字まで。時刻は `2026/11/01 01:50:00 -04:00` のように時刻ごとに UTC からのずれを付ける。
+- `report.md` の見出しは、表題と出典（件名・ID・状態・重大度・担当・開始・作成・最終更新・解決・出力の時刻と、上限付きの要約である旨の注記）、概要（件数）、要約、経過、紐付けたイベント、紐付けた通知、紐付けたログ、紐付けたスナップショット、診断の実行の順。0 件の節は「なし」と書く。概要の経過の件数は「メモ n 件、LLM の文の写し m 件、削除した行 k 件」と分けて数え（削除した行は、メモと写しの数にも入る）、経過の節では `kind: "llm"` の行の種類を「LLM の文（写し）」と書く（Issue #555 の PR F1）。イベント・通知・ログの表は古い順の先頭 100 件まで、1 セル 200 文字まで。時刻は `2026/11/01 01:50:00 -04:00` のように時刻ごとに UTC からのずれを付ける。
 - ZIP は `report.md`、`incident.json`（`{"exported_at", "time_zone", "incident"}`。`incident` は `GET /api/incidents/{id}` と同じ形で、`diagnostic_runs` は `id`・`command_ref`・`command_title`・`product`・`host_name`・`status`・`exit_status`・`error_code`・`started_at`・`finished_at`・`run_by` だけ）、`events.csv`・`alerts.csv`・`logs.csv`（全件。UTF-8 の BOM、時刻の列ごとに `<列名>_utc_offset`、`time_zone` 列、文字列の列に数式の無害化）。
 - 診断の実行は、報告書の表に実行の時刻・コマンドの表題・ホスト名・結果・終了コード・エラーの区分（`error_code`）を出す。`incident.json` には、上の `diagnostic_runs` の列が入る。どちらにも、診断の出力・コマンドライン・引数・接続先は入れない。
 - スナップショットの結果は入れない。出力した人の名前は入れない（記録の中の作った人・紐付けた人などの名前は入る）。
@@ -433,7 +433,7 @@ uv run vcenter-event-assistant
 
 ### 6.2 インシデントの LLM の文と、プレビューの一時保存
 
-Issue #555 の PR C1 で、表 2 つ（移行 `a555c1b2c3d4`）と、期限切れの一時保存を消すジョブを足した。PR C2 で、生成した文の一覧・1 件・削除の API と、保存の関数を足した。PR D1 で、プレビューの API と設定を足した。PR D2b で、生成の API を足した。正本は [計画書](../plans/2026-12-08-llm-investigation-summary.md) の 4 章・5.1・5.1.1・5.2・5.4 である。
+Issue #555 の PR C1 で、表 2 つ（移行 `a555c1b2c3d4`）と、期限切れの一時保存を消すジョブを足した。PR C2 で、生成した文の一覧・1 件・削除の API と、保存の関数を足した。PR D1 で、プレビューの API と設定を足した。PR D2b で、生成の API を足した。PR F1 で、生成した文を経過へ写す API を足した。正本は [計画書](../plans/2026-12-08-llm-investigation-summary.md) の 4 章・5.1・5.1.1・5.2・5.4・5.5 である。
 
 - **`incident_llm_texts`（`IncidentLlmText`）:** 1 回の生成につき 1 行。`sqlite_autoincrement` で ID を使い回さない。索引は `(incident_id, generated_at)` と `(generated_at, id)`（チャットのタブの一覧のページ送り）。`incident_id` だけの索引は、前者が先頭の列で兼ねるので作らない。
 - **`incident_llm_previews`（`IncidentLlmPreview`）:** `(owner_key, incident_id)` の一意の制約 `uq_incident_llm_previews_owner_incident` で、利用者とインシデントの組ごとに 1 行。`owner_key` は `principal_owner_key` の値（`String(512)`）。索引は `incident_id` と `expires_at`。`input_summary` はプレビューで作る「何をもとに作ったか」の要約で、生成のときに `incident_llm_texts` へそのまま写す。欄は、区画ごとの件数（`sections`）、匿名化の区分ごとの件数、外した区画の数（`omitted_sections`）、トークンの上限で切り詰めた件数（`token_trimmed`）、写しだけで作ったか（`copies_only`）、読めなかった保存の結果の数（`unreadable_saved_results`）、期間を切ったか（`period_clipped`）、外した vCenter と対象の数（`vcenters_dropped`・`targets_dropped`）。名前と本文は入れない。
@@ -462,9 +462,17 @@ Issue #555 の PR C1 で、表 2 つ（移行 `a555c1b2c3d4`）と、期限切�
   - 利用者が切断しても LLM への要求は止めず、返った文を保存する（`asyncio.shield`）。アプリの停止で取り消されたときは何も保存せず、監査は `reason=cancelled`。
   - レート制限はチャットと同じ枠（`chat`、60 秒）を分け合う（`main.py` の `_RATE_LIMITED_PATTERNS`）。
   - ログ・監査・例外の文・応答に、材料・対応表・LLM の出力・API キーを出さない。例外は型の名前だけを残す。`LOG_LEVEL` にかかわらず、LLM のクライアントのロガー（`openai`・`httpx`・`httpcore`・`urllib3`・`langsmith`・`langchain`・`langchain_core`・`langchain_openai`・`langchain_google_genai`・`google_genai`・`google`・`copilot`）は INFO に固定する（`logging_config.py` の `LLM_CLIENT_LOGGERS`）。openai のライブラリは DEBUG で要求の本文を出すため。
+- **経過への写し（PR F1）:** 既存の `POST /incidents/{id}/entries`（operator）の本文に、任意の `llm_text_id`（整数）を足した。
+  - 指定すると、同じインシデントの文があることを確かめ、`kind: "llm"` の行として保存する。省くか `null` なら、今までどおり `kind: "note"`。印はサーバーが付けるので、手で書いたメモには付かない。`body` は利用者が編集した後の文で、そのまま保存する（生成した文との一致は確かめない）。上限の 4,000 字を超えると 422 で、切らない。
+  - 文が無い、削除済み、ほかのインシデントの文、整数の範囲の外の id は 404（`X-VEA-Error-Code: incident_llm_text_not_found`）。インシデントが無いときの 404 には符号を付けない。
+  - 件数の上限（1,000 件。409 `incident_entry_limit`）は、`note` と `llm` を合わせて数える（`services/incidents.py` の `NOTE_KINDS`）。同じ文を何度写しても、そのたびに 1 行できる。
+  - 行には元の文の id を残さず、応答にも出さない。どの文から写したかは、確定の後に残す監査 `incident.llm_text.copy`（`username`・`user_id`・`ip`・`incident_id`・`text_id`・`entry_id`・`kind`。本文は記録しない）でだけたどれる。元の文を削除しても、写した行は残る。
+  - 写しの本文は、もう一度 LLM に送らない。生成の材料には、メモと同じく、行の種類・時刻・書いた人のトークンだけが入る。
+  - `INCIDENT_LLM_SUMMARY_ENABLED` に関係なく使える（保存済みの文を写すだけで、LLM を呼ばない）。
+  - 要約欄への写しには専用の API が無い。画面が文を入力欄に入れ、既存の `PATCH /incidents/{id}` で保存する。
 - **設定（PR D1）:** `INCIDENT_LLM_SUMMARY_ENABLED`（既定 `false`）。`GET /config` に `incident_llm_summary_enabled`・`incident_llm_summary_available`（有効・LLM が設定済み・匿名化が有効）・`incident_llm_summary_timeout_seconds`（チャットのプロファイルの時間切れ）を足した。
 - **カーソル:** `encode_cursor`・`decode_cursor`・`InvalidCursor` は `services/page_cursor.py` に移した（対象の状態の API のモジュールからも同じものを import する）。状態の表を読むモジュールを import しないためである。
-- **テスト:** `tests/test_incident_llm_preview_canaries.py`（本物の組み立てで目印が送る構造に出ないこと、送る文字列の形、DB のドライバのログ）、`tests/test_incident_llm_preview_api.py`（プレビューの権限・断る応答・区画・期間・一時保存・並行・削除の失敗・送る値と画面の値の一致）、`tests/test_incident_llm_previews_purge.py`（期限の境界、0 件、多数、取り消し、制約、連鎖の削除）、`tests/test_scheduler_job_options.py`（登録と間隔）、`tests/test_db_session_migrations.py` の `test_incident_llm_tables_migration_round_trip`（移行の上げ下げ。形は `__table__` から作って比べる。PostgreSQL でも CI の auth-postgres で流れる）。`tests/test_incident_llm_texts_api.py`（ロールごとの権限、一覧の並びとページ送り、壊れたカーソル、上限の境界と並行、削除と監査、連鎖の削除。並行の保存は SQLite と PostgreSQL）。`tests/test_incident_llm_generate_api.py`（生成の送るもの・保存・1 回だけの消費と割り込みと行のロック・断る応答・失敗・切断・同時実行・すべてのロガーと監査に材料と出力が出ないこと）、`tests/test_incident_llm_generate_real_client.py`（127.0.0.1 の偽の OpenAI 互換サーバーで本物のクライアントの経路を通し、DEBUG のロガーのレベルでもログに材料と出力が出ないこと）。`tests/test_storage_nfs_not_exported.py` で、通知・調査資料の出力・チャット・ダイジェストなどの守る側の入口から、この 2 つのモジュールに import で届かないことを固定する。
+- **テスト:** `tests/test_incident_llm_preview_canaries.py`（本物の組み立てで目印が送る構造に出ないこと、送る文字列の形、DB のドライバのログ）、`tests/test_incident_llm_preview_api.py`（プレビューの権限・断る応答・区画・期間・一時保存・並行・削除の失敗・送る値と画面の値の一致）、`tests/test_incident_llm_previews_purge.py`（期限の境界、0 件、多数、取り消し、制約、連鎖の削除）、`tests/test_scheduler_job_options.py`（登録と間隔）、`tests/test_db_session_migrations.py` の `test_incident_llm_tables_migration_round_trip`（移行の上げ下げ。形は `__table__` から作って比べる。PostgreSQL でも CI の auth-postgres で流れる）。`tests/test_incident_llm_texts_api.py`（ロールごとの権限、一覧の並びとページ送り、壊れたカーソル、上限の境界と並行、削除と監査、連鎖の削除、経過への写し。並行の保存と写しは SQLite と PostgreSQL）。`tests/test_incident_llm_generate_api.py`（生成の送るもの・保存・1 回だけの消費と割り込みと行のロック・断る応答・失敗・切断・同時実行・すべてのロガーと監査に材料と出力が出ないこと）、`tests/test_incident_llm_generate_real_client.py`（127.0.0.1 の偽の OpenAI 互換サーバーで本物のクライアントの経路を通し、DEBUG のロガーのレベルでもログに材料と出力が出ないこと）。`tests/test_storage_nfs_not_exported.py` で、通知・調査資料の出力・チャット・ダイジェストなどの守る側の入口から、この 2 つのモジュールに import で届かないことを固定する。
 
 ### 6.3 アラートの発火時の材料の行
 

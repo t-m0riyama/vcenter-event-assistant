@@ -71,7 +71,7 @@ ALLOWED_VALUES: dict[str, frozenset[str]] = {
     "incident_status": frozenset(get_args(IncidentStatus)),
     "incident_level": frozenset(get_args(IncidentLevel)),
     # 改訂 6 で生成した文を経過に残す種類（llm）を足す。
-    "entry_kind": frozenset(get_args(EntryKind)) | {"llm"},
+    "entry_kind": frozenset(get_args(EntryKind)),
     "alert_level": frozenset(get_args(AlertRuleCreate.model_fields["alert_level"].annotation)),
     "command_kind": frozenset(get_args(DiagnosticRunRead.model_fields["command_kind"].annotation)),
     "diagnostic_status": frozenset(get_args(DiagnosticRunRead.model_fields["status"].annotation)),
