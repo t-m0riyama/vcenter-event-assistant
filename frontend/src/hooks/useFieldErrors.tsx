@@ -44,11 +44,11 @@ export function useFieldErrors<F extends string>(fields: readonly F[]) {
     })
   }, [])
 
-  /** 理由を出し、最初の誤った欄にフォーカスする。理由が無ければ false */
-  const show = (next: FieldErrors<F>) => {
+  /** 理由を出し、最初の誤った欄にフォーカスする（`focus: false` なら移さない）。理由が無ければ false */
+  const show = (next: FieldErrors<F>, { focus = true }: { focus?: boolean } = {}) => {
     flushSync(() => setErrors(next))
     const first = fields.find((field) => next[field])
-    if (first) document.getElementById(fieldId(first))?.focus()
+    if (first && focus) document.getElementById(fieldId(first))?.focus()
     return first !== undefined
   }
 

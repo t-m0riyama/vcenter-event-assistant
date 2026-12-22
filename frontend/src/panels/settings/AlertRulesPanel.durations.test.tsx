@@ -3,6 +3,7 @@
  */
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MUTATION_NETWORK_ERROR_MESSAGE } from '../../api'
 import { AUTH_DISABLED_ME, AuthContext } from '../../auth/authContext'
 import { roleAtLeast } from '../../auth/roles'
 import { AlertRulesPanel } from './AlertRulesPanel'
@@ -65,10 +66,11 @@ afterEach(() => {
 
 describe('続いた時間の条件: 追加（Issue #576 の A2）', () => {
   async function fillMetric() {
-    change(await screen.findByLabelText('ルール名'), 'CPU')
+    change(await screen.findByLabelText('ルール名', { selector: 'form input' }), 'CPU')
     change(screen.getByLabelText('タイプ'), 'metric_threshold')
     change(screen.getByLabelText('しきい値'), '90')
   }
+  const newName = () => screen.getByLabelText('ルール名', { selector: 'form input' })
   const add = () => fireEvent.click(screen.getByRole('button', { name: '追加' }))
 
   it('メトリクスのときだけ欄を出し、入れた時間を数で送って一覧に出す', async () => {
@@ -156,13 +158,94 @@ describe('続いた時間の条件: 追加（Issue #576 の A2）', () => {
     expect(field).not.toHaveAttribute('aria-invalid')
   })
 
+  it('応答を待つ間に種類を切り替えたら、見えない欄に理由を付けず、上の帯に出す', async () => {
+    let release: (response: Response) => void = () => {}
+    const onError = vi.fn()
+    serve([], () => new Promise<Response>((resolve) => { release = resolve }))
+    render(<AlertRulesPanel onError={onError} />)
+    await fillMetric()
+    change(screen.getByLabelText('発火までの時間（分）'), '1440')
+    add()
+    await act(async () => { await Promise.resolve() })
+    change(screen.getByLabelText('タイプ'), 'event_score')
+    await act(async () => { release(jsonResponse({ detail: RETENTION }, 422)) })
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(`発火までの時間（分）: ${LIMIT}`))
+  })
+
+  it('種類を切り替えて戻すと、前の時間の理由を残さない', async () => {
+    serve([])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    await fillMetric()
+    change(screen.getByLabelText('発火までの時間（分）'), '1.5')
+    add()
+    expect(screen.getByLabelText('発火までの時間（分）')).toHaveAttribute('aria-invalid', 'true')
+    change(screen.getByLabelText('タイプ'), 'event_score')
+    change(screen.getByLabelText('タイプ'), 'metric_threshold')
+    expect(screen.getByLabelText('発火までの時間（分）')).not.toHaveAttribute('aria-invalid')
+  })
+
+  it('422 が届いたときにフォームの外を操作していたら、フォーカスを奪わずに上の帯でも知らせる', async () => {
+    let release: (response: Response) => void = () => {}
+    const onError = vi.fn()
+    serve([rule({ pattern_ids: [], cooldown_minutes: 10 }, { name: 'Other', rule_type: 'event_pattern' })], () => new Promise<Response>((resolve) => { release = resolve }))
+    render(<AlertRulesPanel onError={onError} />)
+    await fillMetric()
+    const field = screen.getByLabelText('発火までの時間（分）')
+    change(field, '1440')
+    add()
+    await act(async () => { await Promise.resolve() })
+    const { edit } = await openRow(/^Other、/)
+    const other = edit.getByLabelText('Other のルール名')
+    other.focus()
+    await act(async () => { release(jsonResponse({ detail: RETENTION }, 422)) })
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(`発火までの時間（分）: ${LIMIT}`))
+    expect(other).toHaveFocus()
+    expect(field).toHaveAttribute('aria-invalid', 'true')
+  })
+
+  it('送信中はボタンを無効にして知らせ、待つ間に打った値は成功しても消さない', async () => {
+    let release: (response: Response | undefined) => void = () => {}
+    serve([], () => new Promise<Response | undefined>((resolve) => { release = resolve }) as Promise<Response>)
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    await fillMetric()
+    add()
+    await act(async () => { await Promise.resolve() })
+    expect(screen.getByRole('button', { name: '追加中…' })).toBeDisabled()
+    expect(screen.getByText('アラートルールを追加しています…')).toHaveAttribute('aria-live', 'polite')
+    change(newName(), '次のルール')
+    change(screen.getByLabelText('解消までの時間（分）', { selector: 'form input' }), '7')
+    await act(async () => { release(undefined) })
+    await waitFor(() => expect(screen.getByRole('button', { name: '追加' })).toBeEnabled())
+    expect(newName()).toHaveValue('次のルール')
+    expect(screen.getByLabelText('解消までの時間（分）', { selector: 'form input' })).toHaveValue('7')
+    expect(screen.queryByText('アラートルールを追加しています…')).not.toBeInTheDocument()
+  })
+
+  it('時間切れでは、反映されたかわからないことを知らせ、ボタンを戻す', async () => {
+    const controller = new AbortController()
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal)
+    const onError = vi.fn()
+    serve([], () => new Promise<Response>((_, reject) => {
+      controller.signal.addEventListener('abort', () => reject(controller.signal.reason as Error))
+    }))
+    render(<AlertRulesPanel onError={onError} />)
+    await fillMetric()
+    add()
+    await act(async () => { await Promise.resolve() })
+    expect(timeout).toHaveBeenCalledWith(30_000)
+    await act(async () => { controller.abort(new DOMException('signal timed out', 'TimeoutError')) })
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(MUTATION_NETWORK_ERROR_MESSAGE))
+    expect(screen.getByRole('button', { name: '追加' })).toBeEnabled()
+    expect(screen.getByLabelText('ルール名')).toHaveValue('CPU')
+  })
+
   it('送信中の二度押しでは 1 回だけ送り、失敗の後はもう一度送れる', async () => {
     let release: (response: Response) => void = () => {}
     const bodies = serve([], () => new Promise<Response>((resolve) => { release = resolve }))
     render(<AlertRulesPanel onError={vi.fn()} />)
     await fillMetric()
     add()
-    add()
+    fireEvent.submit(screen.getByLabelText('ルール名').closest('form')!)
     await act(async () => { await Promise.resolve() })
     expect(bodies('POST')).toHaveLength(1)
     await act(async () => { release(jsonResponse({ detail: 'x' }, 409)) })

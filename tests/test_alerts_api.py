@@ -1065,3 +1065,35 @@ async def test_metric_duration_beyond_the_retention_is_rejected(client, monkeypa
     get_settings.cache_clear()
     config = {**_METRIC_RULE["config"], key: value}
     assert await _statuses(client, _METRIC_RULE, config) == ([201, 200, 200] if ok else [422] * 3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("rule_type", "config", "detail"), [
+    ("metric_threshold", {**_METRIC_RULE["config"], "for_minutes": 1441},
+     "metric_threshold config.for_minutes must be an integer in 0..1440"),
+    ("metric_threshold", {**_METRIC_RULE["config"], "resolve_minutes": "5"},
+     "metric_threshold config.resolve_minutes must be an integer in 0..1440"),
+    ("event_score", {"threshold": 60, "for_minutes": 5}, "config.for_minutes is only for metric_threshold rules"),
+    ("event_score", {"threshold": 60, "resolve_minutes": 5}, "config.resolve_minutes is only for metric_threshold rules"),
+    ("metric_threshold", {**_METRIC_RULE["config"], "for_minutes": 1440},
+     "for_minutes / resolve_minutes needs 1455 minutes of samples, longer than METRIC_RETENTION_DAYS (1)"),
+])
+async def test_metric_duration_error_details(client: AsyncClient, monkeypatch, rule_type, config, detail):
+    """画面はこの文を照合して、理由を欄に結び付ける。
+
+    照合は frontend/src/panels/settings/alertRuleDurations.ts の ``retentionError`` と ``namedError``。
+    文を変えるときは、そちらとそのテストも直す（直さないと、画面の理由が英語の帯に戻る）。
+    """
+    monkeypatch.setenv("METRIC_RETENTION_DAYS", "1")
+    get_settings.cache_clear()
+    base = {"rule_type": rule_type, "alert_level": "warning"}
+    created = await client.post("/api/alerts/rules", json={**base, "name": "created", "config": config})
+    valid = {key: value for key, value in config.items() if not key.endswith("_minutes")}
+    stored = (await client.post("/api/alerts/rules", json={**base, "name": "patched", "config": valid})).json()
+    patched = await client.patch(
+        f"/api/alerts/rules/{stored['id']}", json={"revision": stored["revision"], "config": config},
+    )
+    imported = await client.post(
+        "/api/alerts/rules/import", json={"rules": [{**base, "name": "imported", "config": config}]},
+    )
+    assert [(r.status_code, r.json()["detail"]) for r in (created, patched, imported)] == [(422, detail)] * 3

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { ApiError, apiGet, apiPost, apiPatch, apiDelete } from '../../api'
+import { ApiError, NetworkError, apiGet, apiPost, apiPatch, apiDelete } from '../../api'
 import {
   alertRuleRowSchema,
   alertRulesFileSchema,
@@ -12,6 +12,7 @@ import { eventPatternsResponseSchema, type EventPattern } from '../../api/schema
 import { useAuth } from '../../auth/useAuth'
 import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { useFieldErrors, type FieldErrors } from '../../hooks/useFieldErrors'
+import { timeoutSignal } from '../../utils/abortSignals'
 import { toErrorMessage } from '../../utils/errors'
 import {
   formatAlertRulesFileParseError,
@@ -173,6 +174,15 @@ function validateAlertRuleAdd(input: {
 
 const sameDurations = (left: DurationTexts, right: DurationTexts) => DURATION_FIELDS.every((field) => left[field] === right[field])
 
+/** 追加の要求の時間切れ（応答を待ち続けて、ボタンが無効のままにならないように）。 */
+const ADD_TIMEOUT_MS = 30_000
+
+/** 応答が届いたときにフォーカスを移してよいか。ほかの場所を操作している間は奪わない。 */
+function mayMoveFocus(container: Element | null | undefined): boolean {
+  const focused = document.activeElement
+  return !focused || focused === document.body || !!container?.contains(focused)
+}
+
 const rowDurationId = (key: string, field: DurationField) => `alert-rule-${key}-${field}`
 
 /** レベルのバッジの色（通知履歴と同じ。クリティカルは赤、エラーは黄、警告は無彩色）。 */
@@ -228,7 +238,8 @@ export function AlertRulesPanel({
   useEffect(() => {
     latestAdd.current = { type: newType, durations: newDurations }
   }, [newType, newDurations])
-  const adding = useRef(false)
+  const [adding, setAdding] = useState(false)
+  const addForm = useRef<HTMLFormElement>(null)
   /** 行の保存で受けた時間の条件の 422。送った値のままの間だけ出す（直せば消える）。 */
   const [rowServerErrors, setRowServerErrors] = useState<Record<string, { sent: DurationTexts; errors: FieldErrors<DurationField> } | null>>({})
   /** 読み込みで材料の保存が切り替わったルールの数の文（次のファイルを選んだときに消す）。 */
@@ -310,7 +321,7 @@ export function AlertRulesPanel({
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (adding.current) return
+    if (adding) return
     const errors = validateAlertRuleAdd({
       name: newName,
       type: newType,
@@ -320,7 +331,7 @@ export function AlertRulesPanel({
       durations: newDurations,
     })
     if (addErrors.show(errors)) return
-    adding.current = true
+    setAdding(true)
     try {
       let config: AlertRuleDraftSource['config']
       switch (newType) {
@@ -345,18 +356,23 @@ export function AlertRulesPanel({
         rule_type: newType,
         alert_level: newAlertLevel,
         config,
-      })
-      setNewName('')
-      setNewCaptureEvidence(false)
-      setNewDurations({ for_minutes: '', resolve_minutes: '' })
+      }, undefined, timeoutSignal(ADD_TIMEOUT_MS))
+      // 応答を待つ間に打った値（次のルール）は消さない。
+      setNewName((current) => (current === newName ? '' : current))
+      setNewCaptureEvidence((current) => (current === newCaptureEvidence ? false : current))
+      setNewDurations((current) => (current === newDurations ? { for_minutes: '', resolve_minutes: '' } : current))
       fetchRules()
     } catch (e) {
       const durations = durationServerErrors(e, newDurations)
-      if (!durations) onError(toErrorMessage(e))
-      else if (latestAdd.current.type === newType && sameDurations(latestAdd.current.durations, newDurations)) addErrors.show(durations)
-      else reportDurationErrors('', durations)
+      if (e instanceof DOMException && e.name === 'TimeoutError') onError(new NetworkError(e, true).message)
+      else if (!durations) onError(toErrorMessage(e))
+      else if (latestAdd.current.type === newType && sameDurations(latestAdd.current.durations, newDurations)) {
+        const focus = mayMoveFocus(addForm.current)
+        addErrors.show(durations, { focus })
+        if (!focus) reportDurationErrors('', durations)
+      } else reportDurationErrors('', durations)
     } finally {
-      adding.current = false
+      setAdding(false)
     }
   }
 
@@ -437,8 +453,7 @@ export function AlertRulesPanel({
     flushSync(() => setRowServerErrors((prev) => ({ ...prev, [key]: { sent, errors } })))
     const first = DURATION_FIELDS.find((field) => errors[field])
     const target = first && document.getElementById(rowDurationId(key, first))
-    const focused = document.activeElement
-    if (target && (!focused || focused === document.body || target.closest('li')?.contains(focused))) target.focus()
+    if (target && mayMoveFocus(target.closest('li'))) target.focus()
     if (!target || document.activeElement !== target) reportDurationErrors(`${rule.name} の`, errors)
   }
 
@@ -625,7 +640,7 @@ export function AlertRulesPanel({
         <>
           <h2>追加</h2>
           {/* スコアルール・イベント種別ガイドと同じく、見出しの下にフォームを常に出す。 */}
-          <form className="alert-rules-add-form" noValidate onSubmit={handleAdd}>
+          <form ref={addForm} className="alert-rules-add-form" noValidate onSubmit={handleAdd}>
             <div className="form-grid alert-rules-form">
               <div className="form-grid__field">
                 <label>
@@ -756,9 +771,10 @@ export function AlertRulesPanel({
               />
             </div>
 
-            <button type="submit" className="btn btn--filled">
-              追加
+            <button type="submit" className="btn btn--filled" disabled={adding}>
+              {adding ? '追加中…' : '追加'}
             </button>
+            <p className="visually-hidden" aria-live="polite">{adding ? 'アラートルールを追加しています…' : ''}</p>
           </form>
         </>
       )}

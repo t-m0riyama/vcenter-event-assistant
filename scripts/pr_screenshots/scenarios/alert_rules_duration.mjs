@@ -70,5 +70,14 @@ export async function shots(page, { base, theme, out, save }) {
     await save(`${width}-unusable-row`, rowOf(page, '前の版の値'))
     results[width] = { add, edit, unusable: await measure(rowOf(page, '前の版の値')) }
   }
+  // 追加の送信中（追加の要求に答えないまま撮る。ページはこの後すぐ閉じる）。
+  await page.setViewportSize({ width: 1366, height: 768 })
+  await open(page, base)
+  await page.route('**/api/alerts/rules', (route) => (route.request().method() === 'POST' ? undefined : route.continue()))
+  const form = page.locator('form.alert-rules-add-form')
+  await form.getByLabel('ルール名').fill('テスト')
+  await form.getByRole('button', { name: '追加' }).click()
+  await page.waitForTimeout(300)
+  await save('1366-adding', form)
   writeFileSync(path.join(out, `${theme}-layout.json`), JSON.stringify(results, null, 2))
 }

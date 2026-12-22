@@ -35,7 +35,8 @@ export function durationText(value: unknown): string {
 
 /** 欄の文字を分にする。空は 0（条件なし）、全角の数字は半角と同じ。使えなければ null。 */
 export function parseDurationMinutes(text: string): number | null {
-  const normalized = text.normalize('NFKC').trim()
+  // 全角の数字だけを置き換える（NFKC では「10²」が 102、「⑩」が 10 になる）。
+  const normalized = text.replace(/[０-９]/g, (digit) => String.fromCharCode(digit.charCodeAt(0) - 0xfee0)).trim()
   if (normalized === '') return 0
   if (!/^[0-9]+$/.test(normalized)) return null
   const minutes = Number(normalized)
@@ -79,6 +80,11 @@ export function durationErrors(values: DurationTexts, stored?: DurationTexts, ca
   return errors
 }
 
+/*
+ * 次の 2 つはサーバーの英語の文を照合する。文は tests/test_alerts_api.py の test_metric_duration_error_details で
+ * 固定している。サーバーの文を変えるときは、ここも直す（直さないと、理由が欄に付かず英語の帯に戻る）。
+ */
+
 /** 保持期間の 422（`api/routes/alerts.py` の `_validated_config`）。要る長さと保持の日数。 */
 function retentionError(detail: string): { needed: number; days: number } | null {
   const match = detail.match(/for_minutes \/ resolve_minutes needs ([\d.e+]+) minutes of samples, longer than METRIC_RETENTION_DAYS \((\d+)\)/)
@@ -93,7 +99,7 @@ function namedError(detail: string): { field: DurationField; otherType: boolean 
 
 /**
  * 保存の 422 を欄の理由にする。時間の条件の理由でなければ null。保持期間の理由は両方の項目を挙げるので、
- * 長いほうの欄に付ける（要る長さは長いほうで決まる）。要る長さは鮮度の窓（画面には渡らない）によるので、画面では先に確かめない。
+ * 上限を超えた欄のすべてに付ける（上限は、長いほうで決まる要る長さから逆算する）。要る長さは鮮度の窓（画面には渡らない）によるので、画面では先に確かめない。
  */
 export function durationServerErrors(error: unknown, values: DurationTexts): FieldErrors<DurationField> | null {
   if (!(error instanceof ApiError) || error.status !== 422 || typeof error.detail !== 'string') return null
@@ -106,7 +112,9 @@ export function durationServerErrors(error: unknown, values: DurationTexts): Fie
     const message = tooLong + (limit >= 1
       ? `保存できません。${limit} 分以下にしてください。`
       : '今のサーバーの設定では時間の条件を使えません。')
-    return Object.fromEntries(DURATION_FIELDS.filter((_, index) => minutes[index] === longest).map((field) => [field, message]))
+    return Object.fromEntries(DURATION_FIELDS.filter((_, index) => (
+      minutes[index] > 0 && (minutes[index] === longest || minutes[index] > limit)
+    )).map((field) => [field, message]))
   }
   const named = namedError(error.detail)
   return named && { [named.field]: RANGE_MESSAGE }

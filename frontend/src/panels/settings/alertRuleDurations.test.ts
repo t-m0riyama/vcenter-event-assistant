@@ -5,13 +5,14 @@ import {
   sameDuration, setDuration,
 } from './alertRuleDurations'
 
+// サーバーの文は tests/test_alerts_api.py の test_metric_duration_error_details で固定している。変えるときは両方を直す。
 const RETENTION = 'for_minutes / resolve_minutes needs 1455 minutes of samples, longer than METRIC_RETENTION_DAYS (1)'
 
 describe('続いた時間の条件の値（Issue #576 の A2）', () => {
   it.each([
     ['', 0], ['  ', 0], ['0', 0], ['10', 10], [' 10 ', 10], ['１０', 10], ['010', 10], ['1440', 1440],
     ['1441', null], ['99999999999999999999999', null], ['-1', null], ['ー5', null], ['1.5', null], ['10.0', null],
-    ['1e2', null], ['+5', null], ['1,440', null], ['0x10', null], ['十', null], ['"10"', null],
+    ['1e2', null], ['+5', null], ['1,440', null], ['0x10', null], ['十', null], ['10²', null], ['⑩', null], ['　５　', 5], ['"10"', null],
   ])('入力 %j は %j 分', (text, expected) => {
     expect(parseDurationMinutes(text)).toBe(expected)
   })
@@ -70,8 +71,18 @@ describe('続いた時間の条件の 422', () => {
     ['1440', '5', { for_minutes: LIMIT }],
     ['5', '1440', { resolve_minutes: LIMIT }],
     ['1440', '1440', { for_minutes: LIMIT, resolve_minutes: LIMIT }],
-  ])('保持期間の理由を、長いほうの欄に結び付ける（%s・%s）', (for_minutes, resolve_minutes, expected) => {
+    // 短いほうも上限を超えていれば、両方に出す（1 つ直してもう一度断られないように）。
+    ['1440', '1430', { for_minutes: LIMIT, resolve_minutes: LIMIT }],
+    ['1440', '1425', { for_minutes: LIMIT }],
+  ])('保持期間の理由を、上限を超えた欄に結び付ける（%s・%s）', (for_minutes, resolve_minutes, expected) => {
     expect(durationServerErrors(error(RETENTION), { for_minutes, resolve_minutes })).toEqual(expected)
+  })
+
+  it('保持期間が 2 日以上でも、保存できる長さを正しく出す', () => {
+    expect(durationServerErrors(
+      error('for_minutes / resolve_minutes needs 2940 minutes of samples, longer than METRIC_RETENTION_DAYS (2)'),
+      { for_minutes: '1440', resolve_minutes: '' },
+    )).toEqual({ for_minutes: 'メトリクスの保持期間（2 日）より長い計測が要るため、保存できません。1380 分以下にしてください。' })
   })
 
   it('1 分も使えない設定では、そのことを書く', () => {

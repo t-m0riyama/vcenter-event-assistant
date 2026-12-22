@@ -168,4 +168,17 @@ describe('続いた時間の条件の下書き（Issue #576 の A2）', () => {
     const drafts = applyAlertRuleEdit({}, metric({ for_minutes: 10 }), { for_minutes: '20' })
     expect(reconcileAlertRuleDrafts(drafts, [metric({ for_minutes: 30 }, recentRevision)])[key].conflict).toBe(true)
   })
+
+  it.each([
+    ['１０', 10], // 同じ時間を、ほかの人が先に保存した
+    ['0', 10], // 0 は空と同じで、何も変えていない
+  ])('%j と入れている間にサーバーが %j になっても、競合にせず下書きを外す', (text, saved) => {
+    const drafts = applyAlertRuleEdit({}, metric({}), { for_minutes: text })
+    expect(reconcileAlertRuleDrafts(drafts, [metric({ for_minutes: saved }, recentRevision)])).toEqual({})
+  })
+
+  it('時間がサーバーで変わっていなければ、読み直しても打った 0 を欄に残す', () => {
+    const drafts = applyAlertRuleEdit({}, metric({}), { for_minutes: '0' })
+    expect(reconcileAlertRuleDrafts(drafts, [metric({ threshold: 2 }, recentRevision)])[key].edits).toEqual({ for_minutes: '0' })
+  })
 })
