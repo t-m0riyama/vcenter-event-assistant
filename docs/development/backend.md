@@ -155,7 +155,8 @@
   - `config` は `threshold`（必須・0〜100）と `cooldown_minutes`（任意、既定 10）。JSON インポートで `threshold` が文字列でも評価側で数値化する。レガシー `min_notable_score` は `threshold` として読む。
   - 状態は **`event_type`（イベント種別）ごと** の `AlertState` を持ち、通知の Resource / `context_key` は **イベント種別名** である。`cooldown_minutes` は **同一種別へのメール再送の最短間隔（再通知間隔）のみ** に用いる。`last_notified_at` 等と組み合わせ、**間隔未満の再送を抑止** する。
   - **沈黙やウィンドウの切れ目だけで `resolved`（自動回復）にはしない**。`event_score` 型は当面 **自動 resolve を実装しない**（通知履歴画面の解消ボタンで手動 resolve する）。
-  - `AlertState.fired_at` は **最後に数えたイベントの `occurred_at`** である。発火・再通知のときと、間隔の中で知らせずに数えたときに進め、発火中は戻さない（しきい値の変更などで最新のイベントが外れても同じ）。手動の解消では変えない。`resolved` の行は、`fired_at` より新しいイベントがあるときだけ発火に戻し、`cooldown_minutes` は見ない（Issue #698）。解消の時刻（`resolved_at`）と比べないのは、vCenter とアプリの時計のずれに左右され、解消の直前に起きて直後に取り込んだイベントを見落とすため。
+  - `AlertState.fired_at` は **最後に数えたイベントの `occurred_at`** である。発火・再通知のときと、間隔の中で知らせずに数えたときに進め、発火中は戻さない（しきい値の変更などで最新のイベントが外れても同じ）。手動の解消では変えない。`resolved` の行は、`fired_at` より新しいイベントがあるときだけ発火に戻し、`cooldown_minutes` は見ない（Issue #698）。解消の時刻（`resolved_at`）と比べないのは、vCenter とアプリの時計のずれに左右され、最後に数えたイベントより新しく、解消の直前に起きて直後に取り込んだイベントを見落とすため。
+  - **限界:** 発火するのは、最後に数えたイベントの時刻より新しいイベントが来たときだけ。それ以前の時刻（同じ時刻を含む）のイベントが後から取り込まれても（別の vCenter の収集が遅れて追いついた、時計が遅れている、など。鍵に vCenter を含まない）発火しない。未来の時刻のイベントを数えると、その時刻を過ぎるまで同じ種別は発火しない。
   - 評価は、行の状態が読んだときのままのときだけ書く（条件つきの UPDATE）。読んだ後に手動の解消が確定していれば、その鍵の通知も `fired_at` も進めず、次の評価に回す。ログは `event_score state changed during evaluation; deferred`（INFO）。
   - ログに `Error evaluating rule` や `invalid config` が出ていないか確認する。
 
