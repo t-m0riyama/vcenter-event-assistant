@@ -6,7 +6,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import CursorResult, select, update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.db.models import AlertRule, AlertState, EventRecord
@@ -29,7 +29,7 @@ async def _update_unless_changed(session: AsyncSession, current: AlertState, val
     数え終えたりしない。Issue #698）。属性への代入は、id だけを条件に後から flush されるので使わない。
     ``evaluate`` は、変更として残さずに ``current`` へ値を写す（0 行でも写すので、False の後は ``current`` を使わない）。
     """
-    result: CursorResult[Any] = await session.execute(  # type: ignore[assignment]
+    result = await session.execute(
         update(AlertState)
         .where(AlertState.id == current.id, AlertState.state == current.state)
         .values(**values)
