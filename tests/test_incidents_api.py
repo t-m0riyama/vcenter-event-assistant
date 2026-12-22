@@ -165,6 +165,20 @@ async def test_incident_links_copy_data_and_validate_each_source(client, operato
     assert detail["revision"] == incident["revision"]
 
 
+async def test_incident_relinking_an_alert_still_adds_its_snapshot(client, operator_client):
+    """材料の送信だけが失敗した後に同じ通知をもう一度追加すると、通知は紐付け済みで、材料だけが付く（Issue #577）。"""
+    _, history, (_, saved) = await seed_sources()
+    incident = (await client.post(ROOT, json={"title": "障害", "alerts": [timed(history)]})).json()["incident"]
+    path = f"{ROOT}/{incident['id']}"
+    alerts = (await operator_client.post(f"{path}/alerts", json={"items": [timed(history)]})).json()
+    assert [item["result"] for item in alerts["results"]] == ["already_linked"]
+    snapshots = (await operator_client.post(f"{path}/snapshots", json={"snapshot_ids": [saved]})).json()
+    assert [item["result"] for item in snapshots["results"]] == ["added"]
+    detail = (await client.get(path)).json()
+    assert len(detail["alerts"]) == 1
+    assert [item["snapshot_id"] for item in detail["snapshots"]] == [saved]
+
+
 async def test_incident_event_link_limit_and_inclusive_range(client):
     events, _, _ = await seed_sources(event_count=502)
     created = (await client.post(ROOT, json={"title": "上限"})).json()["incident"]

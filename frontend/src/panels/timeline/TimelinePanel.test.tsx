@@ -7017,6 +7017,63 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
         await waitFor(() => expect(note).toHaveFocus())
       })
 
+      describe('通知履歴から開く（PR F2b-2）', () => {
+        const renderFromAlert = () => {
+          const onBack = vi.fn()
+          const element = (request: { id: string; nonce: number; alertId?: number } | null) => (
+            <ThemeProvider><TimeZoneProvider>
+              <TimelinePanel onError={onError} snapshotToOpen={request} onBackToAlertHistory={onBack} />
+            </TimeZoneProvider></ThemeProvider>
+          )
+          const { rerender } = render(element(null))
+          return { onBack, open: (nonce: number, alertId?: number) => act(() => rerender(element({ id: SNAPSHOT_ID, nonce, alertId }))) }
+        }
+        const region = () => screen.findByRole('region', { name: /^発火時の材料/ })
+
+        it('保存結果の知らせが後から届いても、フォーカスは材料の見出しに残す。戻るで通知の行の ID を渡して閉じる', async () => {
+          setup({ snapshots: [] })
+          let finish: (response: Response) => void = () => {}
+          harness.extra.set(`/api/incident-timeline/snapshots/manual/${SNAPSHOT_ID}/evidence?`, () => jsonResponse(evidenceView))
+          harness.extra.set(`/api/incident-timeline/snapshots/manual/${SNAPSHOT_ID}`, () => new Promise<Response>((resolve) => { finish = resolve }))
+          const { onBack, open } = renderFromAlert()
+          await answer(0, emptyViewResponse())
+          open(1, 42)
+          const heading = within(await region()).getByRole('heading')
+          expect(heading).toHaveFocus()
+          await act(async () => { finish(jsonResponse(detailOf())) })
+          expect(await screen.findByRole('note', { name: '保存結果を表示中' })).toBeInTheDocument()
+          expect(heading).toHaveFocus()
+          expect(screen.queryByRole('button', { name: '閉じる' })).toBeNull()
+
+          fireEvent.click(screen.getByRole('button', { name: '通知履歴に戻る' }))
+          expect(onBack).toHaveBeenCalledExactlyOnceWith(42)
+          expect(screen.queryByRole('region', { name: /^発火時の材料/ })).toBeNull()
+          // 開き直すとまた出る。インシデントから開き直したら「閉じる」になり、知らせへフォーカスを移す
+          open(2, 42)
+          expect(within(await region()).getByRole('heading')).toHaveFocus()
+          open(3)
+          await act(async () => { finish(jsonResponse(detailOf())) })
+          expect(within(await region()).getByRole('button', { name: '閉じる' })).toBeInTheDocument()
+          await waitFor(() => expect(screen.getByRole('note', { name: '保存結果を表示中' })).toHaveFocus())
+        })
+
+        it('スナップショットの詳細を読めなくても、区画と戻る操作とフォーカスを残し、もう無いことを書く', async () => {
+          setup({ snapshots: [] })
+          const missing = () => jsonResponse({ detail: 'missing' }, 404)
+          harness.extra.set(`/api/incident-timeline/snapshots/manual/${SNAPSHOT_ID}/evidence?`, missing)
+          harness.extra.set(`/api/incident-timeline/snapshots/manual/${SNAPSHOT_ID}`, missing)
+          const { onBack, open } = renderFromAlert()
+          await answer(0, emptyViewResponse())
+          open(1, 42)
+          await waitFor(() => expect(onError).toHaveBeenCalledWith('スナップショットを開けませんでした'))
+          const evidence = await region()
+          expect(await within(evidence).findByText(/^このスナップショットはもうありません/)).toBeVisible()
+          expect(within(evidence).getByRole('heading')).toHaveFocus()
+          fireEvent.click(within(evidence).getByRole('button', { name: '通知履歴に戻る' }))
+          expect(onBack).toHaveBeenCalledExactlyOnceWith(42)
+        })
+      })
+
       it('一覧の行から開くたびに、知らせの文が前と同じでも、知らせへフォーカスを移す', async () => {
         setup({ snapshots: [listItem()] })
         harness.extra.set(`/api/incident-timeline/snapshots/manual/${SNAPSHOT_ID}`, () => jsonResponse(detailOf({ has_result: false, result: null })))
