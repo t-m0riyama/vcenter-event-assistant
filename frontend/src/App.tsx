@@ -5,6 +5,7 @@ import { ExplainInChatContext } from './components/explainInChatContext'
 import type { MetricsFocus } from './hooks/metricsReplay'
 import { useAppConfig } from './hooks/useAppConfig'
 import { incidentLlmSummarySettings } from './api/incidentLlmTexts'
+import type { LlmIncident } from './panels/timeline/TimelineLlmSummary'
 import { useAttentionStatus } from './hooks/useAttentionStatus'
 import { useDocumentTitleCount, useNewAlertCount } from './hooks/useNewAlertCount'
 import { useAppTabHashSync } from './hooks/useAppTabHashSync'
@@ -113,6 +114,7 @@ export default function App() {
   const incidentsRef = useRef<IncidentsPanelHandle>(null)
   const [snapshotToOpen, setSnapshotToOpen] = useState<SnapshotToOpen | null>(null)
   const snapshotNonce = useRef(0)
+  const [incidentToSummarize, setIncidentToSummarize] = useState<LlmIncident | null>(null)
   /** 材料の区画の「通知履歴に戻る」で戻る通知の行（通知履歴のパネルがフォーカスを移したら消す）。 */
   const [evidenceReturn, setEvidenceReturn] = useState<number | null>(null)
   /** チャットのタブへ渡す期間・vCenter。`nonce` が変わるたびにチャット側で差し替える。 */
@@ -131,6 +133,7 @@ export default function App() {
   const { retention, configLoading } = useAppConfig(setAppErr)
   const { me, hasRole } = useAuth()
   const canChat = hasRole('operator')
+  const llmSummary = useMemo(() => incidentLlmSummarySettings(retention, canChat), [retention, canChat])
   const isAdmin = hasRole('admin')
   const canManageDiagnostics = isAdmin && retention?.diagnostics_enabled === true
   // ユーザー管理と認証ディレクトリは admin のみ。認証が無効なサーバではログインがないので出さない
@@ -273,6 +276,16 @@ export default function App() {
     setShowHelp(false)
   }, [setTab])
 
+  /** インシデントの詳細から、そのインシデントを選んでタイムラインの「LLM で要約」を開く（Issue #555 の PR F2b）。 */
+  const openLlmSummary = useCallback((incident: LlmIncident) => {
+    setIncidentToSummarize(incident)
+    setMountedMainTabs((prev) => (prev.has('timeline') ? prev : new Set(prev).add('timeline')))
+    window.location.hash = buildAppHash('timeline')
+    setTab('timeline')
+    setShowHelp(false)
+  }, [setTab])
+  const clearIncidentToSummarize = useCallback(() => setIncidentToSummarize(null), [])
+
   const clearSnapshotToOpen = useCallback(() => setSnapshotToOpen(null), [])
 
   const returnToAlertHistory = useCallback((alertId: number) => {
@@ -338,7 +351,9 @@ export default function App() {
               onOpenInMetrics={(focus) => openMetricsReplay({ focus })}
               onOpenInChat={canChat ? openChatWithRange : undefined}
               onNavigate={navigateFromSearch}
-              incidentLlmSummary={incidentLlmSummarySettings(retention, canChat)}
+              incidentLlmSummary={llmSummary}
+              incidentToSummarize={incidentToSummarize}
+              onIncidentToSummarizeTaken={clearIncidentToSummarize}
             />
           </Suspense>
         ),
@@ -347,7 +362,8 @@ export default function App() {
         id: 'incidents',
         label: 'インシデント',
         panelLabel: 'インシデント',
-        render: (_onError, active) => <IncidentsPanel active={active} canRunDiagnostics={canManageDiagnostics} ref={incidentsRef} onOpenSnapshot={openSnapshotInTimeline} />,
+        render: (_onError, active) => <IncidentsPanel active={active} canRunDiagnostics={canManageDiagnostics} ref={incidentsRef} onOpenSnapshot={openSnapshotInTimeline}
+          onSummarize={llmSummary ? openLlmSummary : undefined} />,
       },
       {
         id: 'events',
@@ -428,6 +444,10 @@ export default function App() {
       canChat,
       canManageDiagnostics,
       clearEvidenceReturn,
+      clearIncidentToSummarize,
+      incidentToSummarize,
+      llmSummary,
+      openLlmSummary,
       clearSnapshotToOpen,
       chatHandoff,
       clearChatHandoff,

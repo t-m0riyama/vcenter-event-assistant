@@ -26,7 +26,7 @@ import { useTimelineViewController } from '../../hooks/useTimelineViewController
 import { useIntervalWhenEnabled } from '../../hooks/useIntervalWhenEnabled'
 import { AutoRefreshPreferencesContext } from '../../preferences/autoRefreshPreferencesContext'
 import { IncidentLinkDialogProvider, type IncidentLinked } from '../incidents/IncidentLinkDialog'
-import { TimelineLlmSummary } from './TimelineLlmSummary'
+import { type LlmIncident, TimelineLlmSummary } from './TimelineLlmSummary'
 import { TimelineAutoRefreshNotice } from './TimelineAutoRefreshNotice'
 import { TimelineClueSummary } from './TimelineClueSummary'
 import { TimelineConditionBar } from './TimelineConditionBar'
@@ -156,6 +156,8 @@ export function TimelinePanel({
   onOpenInChat,
   onNavigate,
   incidentLlmSummary = null,
+  incidentToSummarize = null,
+  onIncidentToSummarizeTaken,
   active = true,
 }: {
   onError: (e: string | null) => void
@@ -174,6 +176,9 @@ export function TimelinePanel({
   onNavigate?: (hash: string) => void
   /** インシデントの LLM の要約の区画の設定（operator 以上で、機能が使えるときだけ。null なら出さない。Issue #555）。 */
   incidentLlmSummary?: { timeoutSeconds: number } | null
+  /** インシデントの詳細から渡された、「LLM で要約」で選ぶインシデント。受け取ったら `onIncidentToSummarizeTaken` を呼ぶ。 */
+  incidentToSummarize?: LlmIncident | null
+  onIncidentToSummarizeTaken?: () => void
 }) {
   const canChat = useAuth().hasRole('operator')
   /** 保存結果から外れる直前に呼ぶ（4.3）。最新の描画で数えた調査の跡で、要確認を付けるかを決める。 */
@@ -2024,7 +2029,8 @@ export function TimelinePanel({
         </div>
         {incidentLlmSummary && (
           <TimelineLlmSummary vcenters={c.vcenters} timeoutSeconds={incidentLlmSummary.timeoutSeconds} timeZone={c.timeZone}
-            active={active} incidentsRevision={incidentsRevision} timelineLoading={c.loading} />
+            active={active} incidentsRevision={incidentsRevision} timelineLoading={c.loading}
+            incidentToSelect={incidentToSummarize} onIncidentSelected={onIncidentToSummarizeTaken} />
         )}
       </section>
       <TimelineAutoRefreshNotice active={active} update={c.autoRefreshUpdate} failed={c.autoRefreshFailed}

@@ -2,7 +2,7 @@
  * @vitest-environment happy-dom
  */
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { useState } from 'react'
+import { createRef, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Role } from '../../api/schemas'
@@ -12,7 +12,7 @@ import { TimeZoneContext } from '../../datetime/timeZoneContext'
 import { answerConfirm } from '../../test/confirmDialog'
 import { INCIDENT_DETAIL, INCIDENT_ID, INCIDENT_LOG_LINKS } from '../../test/incidentFixtures'
 import { GENERATED } from '../../test/incidentLlmFixtures'
-import { IncidentDetails } from './IncidentDetails'
+import { IncidentDetails, type IncidentDraftHandle } from './IncidentDetails'
 
 const json = (data: unknown, status = 200) =>
   new Response(status === 204 ? null : JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } })
@@ -39,11 +39,14 @@ type Reply = Response | Promise<Response> | Error
 let lists: Reply[]
 let texts: Reply[]
 let deletes: Reply[]
+let posts: Reply[]
+let patches: Reply[]
 let detail: Reply | null
-let calls: { url: string; method: string }[]
+let calls: { url: string; method: string; body?: unknown }[]
 const LIST = `/api/incidents/${INCIDENT_ID}/llm-texts`
 const callsTo = (url: string, method = 'GET') => calls.filter((call) => call.url === url && call.method === method)
 const onMissing = vi.fn()
+const draftHandle = createRef<IncidentDraftHandle>()
 
 function deferred() {
   let resolve!: (r: Response) => void
@@ -59,7 +62,7 @@ function Tree({ role = 'viewer', active = true, initial = DETAIL }: { role?: Rol
       me: { ...AUTH_DISABLED_ME, role }, hasRole: (minimum) => roles.indexOf(role) >= roles.indexOf(minimum), logout: vi.fn(), refresh: vi.fn(),
     }}>
       <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>
-        <IncidentDetails incident={incident} active={active} canRunDiagnostics={false} onDiagnosticDialog={vi.fn()}
+        <IncidentDetails ref={draftHandle} incident={incident} active={active} canRunDiagnostics={false} onDiagnosticDialog={vi.fn()}
           onChange={setIncident} onDeleted={vi.fn()} onMissing={onMissing} onOpenSnapshot={vi.fn()} />
       </TimeZoneContext.Provider>
     </AuthContext.Provider>
@@ -75,6 +78,8 @@ beforeEach(() => {
   lists = []
   texts = []
   deletes = []
+  posts = []
+  patches = []
   detail = null
   calls = []
   onMissing.mockClear()
@@ -83,8 +88,8 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     const method = init?.method ?? 'GET'
-    calls.push({ url, method })
-    const reply = method === 'DELETE' ? deletes.shift() : url === LIST ? lists.shift() : url.startsWith(LIST) ? texts.shift()
+    calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : undefined })
+    const reply = method === 'DELETE' ? deletes.shift() : method === 'POST' ? posts.shift() : method === 'PATCH' ? patches.shift() : url === LIST ? lists.shift() : url.startsWith(LIST) ? texts.shift()
       : url === `/api/incidents/${INCIDENT_ID}` ? detail ?? json(DETAIL) : json([])
     if (reply instanceof Error) return Promise.reject(reply)
     return Promise.resolve(reply ?? json({ detail: 'モックの応答が無い' }, 500))
@@ -298,5 +303,228 @@ describe('保存した文の削除（計画書 13.13。admin だけ）', () => {
     await removeRow(2)
     expect(await screen.findByRole('alert')).toHaveTextContent('操作が反映されたかはわかりません')
     await waitFor(() => expect(screen.getAllByRole('button', { name: /^文を開く/ })).toHaveLength(1))
+  })
+})
+
+describe('文を写す（計画書 5.5・6.3。operator 以上）', () => {
+  const ENTRIES = `/api/incidents/${INCIDENT_ID}/entries`
+  const PERIOD = '期間のまとめ\n- 接続が切れました。\n- 2 件目の文。'
+  const SUSPECTS = '疑う点\n1. 管理ネットワークの断を疑います。'
+  const FULL = (id: number) => json({
+    ...GENERATED, ...summary(id), dropped_sentences: undefined,
+    body: {
+      period_summary: [{ text: '接続が切れました。', refs: ['E1'] }, { text: '2 件目の文。', refs: ['E1'] }],
+      suspects: [{ text: '管理ネットワークの断を疑います。', refs: ['E1'] }], next_checks: [],
+    },
+  })
+  const entry = (id: number, body: string, author = 'anonymous') => ({
+    id, incident_id: INCIDENT_ID, kind: 'llm', body, author, created_at: AT, deleted_by: null, deleted_at: null,
+  })
+  const start = async (role: Role = 'operator', ids = [1], initial = DETAIL) => {
+    lists = [json({ items: ids.map(summary) })]
+    texts = ids.map(FULL)
+    const view = render(<Tree role={role} initial={initial} />)
+    for (const id of ids) {
+      fireEvent.click(await screen.findByRole('button', { name: new RegExp(`^文を開く.+（作成者${id}）$`) }))
+      await waitFor(() => expect(callsTo(`${LIST}/${id}`)).toHaveLength(1))
+    }
+    await waitFor(() => expect(screen.getAllByRole('region', { name: 'LLM の文（調査の要約）' })).toHaveLength(ids.length))
+    return view
+  }
+  const toEntry = (label = '期間のまとめ', nth = 0) => fireEvent.click(screen.getAllByRole('button', { name: `${label}を経過の入力欄へ入れる` })[nth])
+  const toSummary = (label = '期間のまとめ') => fireEvent.click(button(`${label}を要約欄へ入れる`))
+  const copyField = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: '経過に写す文' })
+  const submit = () => {
+    const target = button('経過へ写す')
+    target.focus()
+    fireEvent.click(target)
+  }
+
+  it('viewer には出さず、文の無い区画にも出さない', async () => {
+    const view = await start('viewer')
+    expect(screen.queryByRole('button', { name: /へ入れる$/ })).not.toBeInTheDocument()
+    view.unmount()
+    calls = []
+    await start()
+    expect(screen.getAllByRole('button', { name: /へ入れる$/ })).toHaveLength(4)
+  })
+
+  it('経過の入力欄へ入れるだけでは保存せず、直してから写すと llm_text_id を添えて送り、写した行へ移る', async () => {
+    await start()
+    toEntry()
+    expect(copyField()).toHaveValue(PERIOD)
+    expect(copyField()).toHaveFocus()
+    toEntry('疑う点')
+    expect(copyField()).toHaveValue(`${PERIOD}\n\n${SUSPECTS}`)
+    expect(calls.filter(({ method }) => method !== 'GET')).toHaveLength(0)
+    fireEvent.change(copyField(), { target: { value: '直した文' } })
+    posts = [json(entry(9, '直した文'), 201)]
+    detail = json({ ...DETAIL, entries: [...DETAIL.entries, entry(9, '直した文')] })
+    submit()
+    const row = (await screen.findByText('直した文', { selector: 'p' })).closest('li')!
+    expect(callsTo(ENTRIES, 'POST').map(({ body }) => body)).toEqual([{ body: '直した文', llm_text_id: 1 }])
+    expect(within(row).getByText('LLM の文（写し）')).toBeInTheDocument()
+    await waitFor(() => expect(row).toHaveFocus())
+    expect(screen.queryByRole('textbox', { name: '経過に写す文' })).not.toBeInTheDocument()
+    expect(screen.getByText('経過へ写しました。')).toHaveAttribute('role', 'status')
+  })
+
+  it('手で書いているメモには混ぜず、メモは印なしのまま送る', async () => {
+    await start()
+    fireEvent.change(screen.getByRole('textbox', { name: 'メモ' }), { target: { value: '手書き' } })
+    toEntry()
+    expect(screen.getByRole('textbox', { name: 'メモ' })).toHaveValue('手書き')
+    posts = [json({ ...entry(9, '手書き'), kind: 'note' }, 201)]
+    fireEvent.click(button('メモを追加'))
+    await waitFor(() => expect(callsTo(ENTRIES, 'POST').map(({ body }) => body)).toEqual([{ body: '手書き' }]))
+    expect(copyField()).toHaveValue(PERIOD)
+  })
+
+  it('別の文を入れるときは、写しかけの文を破棄してよいかを確かめる', async () => {
+    await start('operator', [2, 1])
+    toEntry()
+    fireEvent.change(copyField(), { target: { value: '書きかけ' } })
+    toEntry('疑う点', 1)
+    await answerConfirm('キャンセル')
+    expect(copyField()).toHaveValue('書きかけ')
+    toEntry('疑う点', 1)
+    await answerConfirm('破棄して入れ替える')
+    expect(copyField()).toHaveValue(SUSPECTS)
+    posts = [json(entry(9, SUSPECTS), 201)]
+    submit()
+    await waitFor(() => expect(callsTo(ENTRIES, 'POST')[0]?.body).toEqual({ body: SUSPECTS, llm_text_id: 1 }))
+  })
+
+  it('4,000 字までは写せ、超えたら切らずに保存を止めて、超えた字数を出す', async () => {
+    await start()
+    toEntry()
+    fireEvent.change(copyField(), { target: { value: 'あ'.repeat(4001) } })
+    expect(copyField().value).toHaveLength(4001)
+    expect(copyField()).toHaveAccessibleDescription(/上限（4,000 字）を 1 字超えているため、保存できません。/)
+    expect(button('経過へ写す')).toBeDisabled()
+    fireEvent.submit(copyField().closest('form')!)
+    expect(callsTo(ENTRIES, 'POST')).toHaveLength(0)
+    fireEvent.change(copyField(), { target: { value: 'あ'.repeat(4000) } })
+    expect(copyField()).toHaveAccessibleDescription(/残り 0 字/)
+    expect(button('経過へ写す')).toBeEnabled()
+  })
+
+  it('描画の前に 2 回押しても 1 回だけ送り、待つ間に移ったフォーカスを奪わない', async () => {
+    await start()
+    toEntry()
+    const wait = deferred()
+    posts = [wait.promise]
+    detail = json({ ...DETAIL, entries: [...DETAIL.entries, entry(9, PERIOD)] })
+    const target = button('経過へ写す')
+    await act(async () => { target.click(); target.click() })
+    expect(callsTo(ENTRIES, 'POST')).toHaveLength(1)
+    const other = button('一覧を読み直す')
+    other.focus()
+    await wait.resolve(json(entry(9, PERIOD), 201))
+    await waitFor(() => expect(document.getElementById(`incident-${INCIDENT_ID}-entry-9`)).toBeInTheDocument())
+    expect(screen.queryByRole('textbox', { name: '経過に写す文' })).not.toBeInTheDocument()
+    expect(other).toHaveFocus()
+  })
+
+  it('元の文が消えていたら（404）、詳細から追い出さずに書きかけを残し、一覧を読み直す', async () => {
+    await start()
+    toEntry()
+    posts = [new Response(JSON.stringify({ detail: '生成した文が見つかりません' }), {
+      status: 404, headers: { 'Content-Type': 'application/json', 'X-VEA-Error-Code': 'incident_llm_text_not_found' },
+    })]
+    lists = [json({ items: [] })]
+    submit()
+    expect(await screen.findByRole('alert')).toHaveTextContent('写す元の文が見つかりません。')
+    expect(copyField()).toHaveValue(PERIOD)
+    expect(onMissing).not.toHaveBeenCalled()
+    expect(await screen.findByText('保存した要約はありません。')).toBeInTheDocument()
+  })
+
+  it('上限（409）なら理由を出して書きかけを残し、インシデントが消えていたら（404）一覧へ戻す', async () => {
+    await start()
+    toEntry()
+    posts = [new Response('{}', { status: 409, headers: { 'X-VEA-Error-Code': 'incident_entry_limit' } }), json({ detail: 'Incident not found' }, 404)]
+    submit()
+    expect(await screen.findByRole('alert')).toHaveTextContent('メモが上限に達しました')
+    submit()
+    await waitFor(() => expect(onMissing).toHaveBeenCalled())
+  })
+
+  it.each([
+    ['見つかれば写せたとする', [entry(9, PERIOD)], true],
+    ['ほかの人の同じ文は自分のものとしない', [entry(9, PERIOD, 'ほかの人')], false],
+    ['無ければ書きかけを残し、確かめるよう案内する', [], false],
+  ])('応答が届かなければ経過を読み直して探す: %s', async (_name, added, found) => {
+    await start()
+    toEntry()
+    posts = [new TypeError('Failed to fetch')]
+    detail = json({ ...DETAIL, entries: [...DETAIL.entries, ...added] })
+    submit()
+    if (found) {
+      await waitFor(() => expect(document.getElementById(`incident-${INCIDENT_ID}-entry-9`)).toHaveFocus())
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    } else {
+      expect(await screen.findByRole('alert')).toHaveTextContent('写せたかを確かめられませんでした。')
+      expect(copyField()).toHaveValue(PERIOD)
+    }
+    expect(callsTo(ENTRIES, 'POST')).toHaveLength(1)
+  })
+
+  it('やめると欄を閉じ、経過の見出しへ移る', async () => {
+    await start()
+    toEntry()
+    fireEvent.click(button('写すのをやめる'))
+    expect(screen.queryByRole('textbox', { name: '経過に写す文' })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '経過' })).toHaveFocus()
+  })
+
+  const summaryField = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: '要約' })
+  it('要約欄へは、編集を開いて今の要約の末尾に足すだけで保存しない。保存は revision 付きの PATCH', async () => {
+    await start()
+    toSummary()
+    const expected = `${DETAIL.summary}\n\n${PERIOD}`
+    expect(summaryField()).toHaveValue(expected)
+    expect(summaryField()).toHaveFocus()
+    expect(calls.filter(({ method }) => method !== 'GET')).toHaveLength(0)
+    patches = [json({ ...DETAIL, summary: expected })]
+    fireEvent.click(button('保存'))
+    await waitFor(() => expect(callsTo(`/api/incidents/${INCIDENT_ID}`, 'PATCH').map(({ body }) => body))
+      .toEqual([{ revision: DETAIL.revision, summary: expected }]))
+  })
+
+  it('編集中の下書きを上書きせず末尾に足し、ほかの人が先に変えていたら（409）既存の案内を出す', async () => {
+    await start()
+    fireEvent.click(button('編集'))
+    fireEvent.change(screen.getByRole('textbox', { name: '件名' }), { target: { value: '直した件名' } })
+    fireEvent.change(summaryField(), { target: { value: '書きかけ' } })
+    toSummary()
+    toSummary('疑う点')
+    expect(summaryField()).toHaveValue(`書きかけ\n\n${PERIOD}\n\n${SUSPECTS}`)
+    expect(screen.getByRole('textbox', { name: '件名' })).toHaveValue('直した件名')
+    patches = [new Response('{}', { status: 409, headers: { 'X-VEA-Error-Code': 'incident_stale' } })]
+    fireEvent.click(button('保存'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('ほかの人が更新しました')
+    expect(summaryField().value).toContain('書きかけ')
+  })
+
+  it('要約欄が 20,000 字を超えたら、切らずに保存を止める', async () => {
+    await start('operator', [1], { ...DETAIL, summary: 'あ'.repeat(19_990) })
+    toSummary()
+    expect(summaryField().value.length).toBeGreaterThan(20_000)
+    expect(summaryField()).toHaveAccessibleDescription(/字超えているため、保存できません。/)
+    expect(button('保存')).toBeDisabled()
+    fireEvent.submit(summaryField().closest('form')!)
+    await settle()
+    expect(callsTo(`/api/incidents/${INCIDENT_ID}`, 'PATCH')).toHaveLength(0)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('写しかけの文があれば、一覧へ戻る前に破棄を確かめる対象（下書き）にする', async () => {
+    await start()
+    expect(draftHandle.current!.hasDraft()).toBe(false)
+    toEntry()
+    expect(draftHandle.current!.hasDraft()).toBe(true)
+    fireEvent.click(button('写すのをやめる'))
+    expect(draftHandle.current!.hasDraft()).toBe(false)
   })
 })

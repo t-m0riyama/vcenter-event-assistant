@@ -7,6 +7,7 @@ import { TimelineLink } from '../../components/TimelineLink'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { INCIDENT_LLM_KIND_LABELS } from '../incidents/incidentLabels'
 
+export type LlmSectionKey = keyof IncidentLlmText['body']
 const SECTIONS = [
   ['period_summary', '期間のまとめ'],
   ['suspects', '疑う点'],
@@ -27,6 +28,8 @@ export type LlmResultProps = {
   renderEvidence?: (item: IncidentLlmEvidence, text: IncidentLlmText) => ReactNode | undefined
   /** 根拠のリンクの説明。`renderEvidence` と一緒に差し替える。 */
   evidenceHint?: string
+  /** 文のある区画の下に出す操作（インシデントの詳細の「写す」）。 */
+  sectionActions?: (key: LlmSectionKey, label: string, text: IncidentLlmText) => ReactNode
 }
 
 /**
@@ -34,7 +37,7 @@ export type LlmResultProps = {
  * 文は文字のまま描画する（Markdown や HTML として解釈しない。計画書 9.6）。
  */
 export function LlmResult({
-  text, dropped, timeZone, headingRef, renderEvidence,
+  text, dropped, timeZone, headingRef, renderEvidence, sectionActions,
   evidenceHint = '根拠のリンクを開くと、今のタイムラインの期間と条件を、その行の時刻の前後に置き換えます。',
 }: LlmResultProps) {
   const headingId = useId()
@@ -88,6 +91,7 @@ export function LlmResult({
                 ))}
               </ol>
             )}
+            {sentences.length > 0 && sectionActions?.(key, label, text)}
           </div>
         )
       })}

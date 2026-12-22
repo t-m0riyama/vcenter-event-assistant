@@ -1,7 +1,9 @@
-import { useImperativeHandle, useRef, useState, type FormEvent, type ReactNode, type Ref } from 'react'
+import { useEffect, useId, useImperativeHandle, useRef, useState, type FormEvent, type ReactNode, type Ref } from 'react'
+import { flushSync } from 'react-dom'
 import { ApiError } from '../../api'
+import { INCIDENT_LLM_READ_TIMEOUT_MS, incidentLlmReadErrorMessage } from '../../api/incidentLlmTexts'
 import { addIncidentEntry, deleteIncident, getIncident, patchIncident } from '../../api/incidents'
-import { incidentLevelSchema, type IncidentDetail, type IncidentLevel, type IncidentPatch, type IncidentStatus } from '../../api/schemas/incidents'
+import { INCIDENT_SUMMARY_MAX_LENGTH, incidentLevelSchema, type IncidentDetail, type IncidentLevel, type IncidentPatch, type IncidentStatus } from '../../api/schemas/incidents'
 import { alertStateLabel } from '../../alerts/alertStateLabel'
 import { useAuth } from '../../auth/useAuth'
 import { ScoreBadge, SeverityBadge } from '../../components/badges'
@@ -16,14 +18,18 @@ import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { logsAroundEvent } from '../../routing/correlationRange'
 import { logHeadline } from '../../utils/logText'
 import { timelineEntryHash } from '../../routing/timelineHash'
+import { timeoutSignal } from '../../utils/abortSignals'
 import { toErrorMessage } from '../../utils/errors'
 import { TimelineExportControls } from '../timeline/TimelineExportControls'
 import { useTimelineExportActivity } from '../timeline/useTimelineExportActivity'
 import { incidentActorName, INCIDENT_STATUS_BADGES, INCIDENT_STATUS_LABELS } from './incidentLabels'
 import { keepEditedFields } from './incidentDetailRefresh'
 import { IncidentDiagnostics } from './IncidentDiagnostics'
-import { IncidentLlmTexts } from './IncidentLlmTexts'
-import { incidentRowId } from './revealIncidentRow'
+import { IncidentLlmTexts, type LlmCopyTarget } from './IncidentLlmTexts'
+import { appendText } from './llmCopy'
+import { LlmEntryCopyForm, type LlmEntryDraft } from './LlmEntryCopyForm'
+import { incidentRowId, revealIncidentRow } from './revealIncidentRow'
+import { TextLengthHint } from './TextLengthHint'
 
 const STALE_MESSAGE = 'ほかの人が更新しました。再読み込みしてください'
 const ENTRY_KIND_LABELS: Record<IncidentDetail['entries'][number]['kind'], string> = {
@@ -71,6 +77,18 @@ const ENTRY_DELETE_CONFIRM: ConfirmOptions = {
   danger: true,
 }
 
+const COPY_REPLACE_CONFIRM: ConfirmOptions = {
+  title: '写しかけの文の入れ替え',
+  message: (
+    <>
+      <p>別の文を、経過へ写しかけています。破棄して、選んだ文に入れ替えますか？</p>
+      <p>破棄した入力は元に戻せません。</p>
+    </>
+  ),
+  confirmLabel: '破棄して入れ替える',
+  danger: true,
+}
+
 function incidentDeleteConfirm(title: string): ConfirmOptions {
   return {
     title: 'インシデントの削除',
@@ -88,8 +106,9 @@ function incidentDeleteConfirm(title: string): ConfirmOptions {
 }
 
 export type IncidentDraftHandle = { hasDraft: () => boolean }
+type IncidentEditorHandle = IncidentDraftHandle & { insertSummary: (text: string) => void }
 
-export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDiagnosticDialog, onChange, onDeleted, onMissing, onOpenSnapshot, onWrite }: {
+export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDiagnosticDialog, onChange, onDeleted, onMissing, onOpenSnapshot, onSummarize, onWrite }: {
   ref?: Ref<IncidentDraftHandle>
   incident: IncidentDetail
   active: boolean
@@ -101,8 +120,10 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
   onDeleted: () => void
   onMissing: () => void
   onOpenSnapshot: (id: string) => void
+  /** タイムラインの「LLM で要約」を、このインシデントを選んで開く（機能を使えないときは undefined）。 */
+  onSummarize?: (incident: IncidentDetail) => void
 }) {
-  const { hasRole } = useAuth()
+  const { me, hasRole } = useAuth()
   const { confirm, dialog: confirmDialog } = useConfirmDialog(active)
   const canWrite = hasRole('operator')
   const canDelete = hasRole('admin')
@@ -116,10 +137,23 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
   const [stale, setStale] = useState(false)
   const [showLatest, setShowLatest] = useState(false)
   const exportActivity = useTimelineExportActivity()
-  const editorRef = useRef<IncidentDraftHandle>(null)
+  const editorRef = useRef<IncidentEditorHandle>(null)
+  const [copyDraft, setCopyDraft] = useState<LlmEntryDraft | null>(null)
+  const [copying, setCopying] = useState(false)
+  const [textsRevision, setTextsRevision] = useState(0)
+  const copyFormRef = useRef<HTMLDivElement>(null)
+  const copyBodyRef = useRef<HTMLTextAreaElement>(null)
+  const entriesHeading = useRef<HTMLHeadingElement>(null)
+  /** 写し終えて経過の行が描かれたら、フォーカスを移す行。 */
+  const revealEntry = useRef<number | null>(null)
+  useEffect(() => {
+    if (revealEntry.current === null || !incident.entries.some(({ id }) => id === revealEntry.current)) return
+    revealIncidentRow(incidentRowId(incident.id, 'entry', revealEntry.current))
+    revealEntry.current = null
+  })
   useImperativeHandle(ref, () => ({
-    hasDraft: () => note.trim() !== '' || (editorRef.current?.hasDraft() ?? false),
-  }), [note])
+    hasDraft: () => note.trim() !== '' || (copyDraft?.body ?? '').trim() !== '' || (editorRef.current?.hasDraft() ?? false),
+  }), [note, copyDraft])
 
   /**
    * 詳細を読み直す。編集の下書きがあるときは、紐付け・経過・診断の結果だけを最新にする（keepEditedFields）。
@@ -131,8 +165,11 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
     onChange(!full && editorRef.current?.hasDraft() ? keepEditedFields(incident, fresh) : fresh)
     return fresh
   }
+  /** 描画の前に続けて押されても、書き込みを重ねない。 */
+  const busyRef = useRef(false)
   const run = async (action: () => Promise<void>) => {
-    if (busy) return
+    if (busyRef.current) return
+    busyRef.current = true
     setBusy(true)
     setError(null)
     setFeedback(null)
@@ -152,9 +189,84 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
       }
     } finally {
       onWrite?.()
+      busyRef.current = false
       setBusy(false)
     }
   }
+
+  /** 区画の文を入力欄へ入れる。保存は利用者が確かめてから押す（計画書 6.3）。書きかけの文は消さずに、末尾へ足す。 */
+  const copyLlmText = async (target: LlmCopyTarget, source: { textId: number; name: string }, body: string) => {
+    if (target === 'summary') {
+      flushSync(() => {
+        setEditing(true)
+        setFeedback('要約の欄に入れました。確かめてから「保存」を押すと残ります。')
+      })
+      editorRef.current?.insertSummary(body)
+      return
+    }
+    const replace = copyDraft !== null && copyDraft.textId !== source.textId && copyDraft.body.trim() !== ''
+    if (replace && !(await confirm(COPY_REPLACE_CONFIRM))) return
+    flushSync(() => setCopyDraft((current) => ({
+      textId: source.textId,
+      source: source.name,
+      body: current?.textId === source.textId ? appendText(current.body, body) : body,
+      error: null,
+    })))
+    copyBodyRef.current?.focus()
+  }
+
+  const submitCopy = (draft: LlmEntryDraft) => void run(async () => {
+    setCopying(true)
+    setCopyDraft({ ...draft, error: null })
+    const before = new Set(incident.entries.map(({ id }) => id))
+    const fail = (error: string) => setCopyDraft({ ...draft, error })
+    const done = (entryId: number) => {
+      // 待つ間にほかの操作へ移っていたら、フォーカスを動かさない。
+      const focused = document.activeElement
+      if (focused === null || focused === document.body || copyFormRef.current?.contains(focused)) revealEntry.current = entryId
+      setCopyDraft(null)
+      setFeedback('経過へ写しました。')
+    }
+    try {
+      const entry = await addIncidentEntry(incident.id, draft.body, draft.textId, timeoutSignal(INCIDENT_LLM_READ_TIMEOUT_MS))
+      done(entry.id)
+      onChange({ ...incident, entries: [...incident.entries, entry] })
+      try {
+        await reload()
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) throw err
+        setError('経過へ写しました。最新の経過を読み込めませんでした。')
+      }
+    } catch (err) {
+      const uncertain = !(err instanceof ApiError) || (err.status >= 500 && err.errorCode === null)
+      if (uncertain) {
+        // 応答が届かなくても保存されていることがあるので、写した行を探す（二重に写さない）。
+        const fresh = await reload().catch((reason: unknown) => {
+          if (reason instanceof ApiError && reason.status === 404) throw reason
+          return null
+        })
+        const saved = fresh?.entries.find((entry) => entry.kind === 'llm' && !before.has(entry.id)
+          && entry.body === draft.body && entry.author === incidentActorName(me))
+        if (saved) done(saved.id)
+        else {
+          fail(`写せたかを確かめられませんでした。${incidentLlmReadErrorMessage(err)}${fresh
+            ? '経過を読み直しましたが、この文の行はまだありません。サーバーで処理が続いていることがあるので、少し待って「一覧を読み直す」で経過を確かめてから、もう一度写してください。'
+            : '経過も読み直せませんでした。経過にこの文の行が無いことを確かめてから、もう一度写してください。'}`)
+        }
+      } else if (err.errorCode === 'incident_llm_text_not_found') {
+        fail('写す元の文が見つかりません。削除された可能性があるため、LLM の文の写しとしては保存できません。残すときは、この文を下の「メモ」の欄へ貼り付けてください（「LLM の文（写し）」の印は付きません）。')
+        setTextsRevision((n) => n + 1)
+      } else if (err.errorCode === 'incident_entry_limit') {
+        fail(ENTRY_LIMIT_MESSAGE)
+      } else if (err.status === 404) {
+        throw err
+      } else {
+        fail(toErrorMessage(err))
+      }
+    } finally {
+      setCopying(false)
+    }
+  })
 
   const stopEditing = () => {
     setEditing(false)
@@ -238,17 +350,22 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
         </>
       )}
 
+      {canWrite && onSummarize && (
+        <button type="button" className="btn btn--gray incident-llm-open" onClick={() => onSummarize(incident)}>タイムラインの「LLM で要約」を開く</button>
+      )}
+
       <IncidentLlmTexts key={incident.id} incident={incident} active={active} canDelete={canDelete} timeZone={timeZone}
+        revision={textsRevision} busy={busy} onCopy={canWrite ? (...args) => void copyLlmText(...args) : undefined}
         onReload={() => void run(async () => { await reload() })} onMissing={onMissing} />
 
       <IncidentDiagnostics incident={incident} active={active} canRun={canRunDiagnostics} writeBusy={busy}
         format={format} refresh={(signal) => reload(false, signal)} onWrite={onWrite}
         onMissing={onMissing} onDialogOpenChange={onDiagnosticDialog} />
 
-      <h3>経過</h3>
+      <h3 ref={entriesHeading} tabIndex={-1}>経過</h3>
       <Records empty="経過の記録はありません。">
         {incident.entries.map((entry) => (
-          <li key={entry.id}>
+          <li key={entry.id} id={incidentRowId(incident.id, 'entry', entry.id)} tabIndex={-1}>
             <div className="incident-actions">
               <span className="badge">{ENTRY_KIND_LABELS[entry.kind]}</span>
               <span className="hint">{format(entry.created_at)} ・ {entry.author}</span>
@@ -261,6 +378,14 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
           </li>
         ))}
       </Records>
+      {canWrite && copyDraft && (
+        <LlmEntryCopyForm draft={copyDraft} busy={busy} sending={copying} rootRef={copyFormRef} bodyRef={copyBodyRef}
+          onChange={(body) => setCopyDraft({ ...copyDraft, body })} onSubmit={() => submitCopy(copyDraft)}
+          onCancel={() => {
+            entriesHeading.current?.focus()
+            setCopyDraft(null)
+          }} />
+      )}
       {canWrite && (
         <form className="incident-note-form" onSubmit={(event) => {
           event.preventDefault()
@@ -458,7 +583,7 @@ function SourceTimelineLink({ source, omitEntity = false }: {
 }
 
 function IncidentEditor({ ref, incident, disabled, stale, onCancel, onSave }: {
-  ref: Ref<IncidentDraftHandle>
+  ref: Ref<IncidentEditorHandle>
   incident: IncidentDetail
   disabled: boolean
   stale: boolean
@@ -491,7 +616,6 @@ function IncidentEditor({ ref, incident, disabled, stale, onCancel, onSave }: {
   const { title, status, level, assignee, started, summary } = { ...latest, ...draft }
   const [invalidStart, setInvalidStart] = useState(false)
   const hasDraft = (Object.keys(draft) as (keyof typeof draft)[]).some((key) => draft[key] !== latest[key])
-  useImperativeHandle(ref, () => ({ hasDraft: () => hasDraft }), [hasDraft])
 
   const edit = <K extends keyof typeof latest>(field: K, value: (typeof latest)[K]) => {
     setDraft((previous) => {
@@ -502,13 +626,28 @@ function IncidentEditor({ ref, incident, disabled, stale, onCancel, onSave }: {
     })
   }
 
+  const summaryRef = useRef<HTMLTextAreaElement>(null)
+  const summaryHintId = useId()
+  const summaryTooLong = summary.length > INCIDENT_SUMMARY_MAX_LENGTH
+  useImperativeHandle(ref, () => ({
+    hasDraft: () => hasDraft,
+    insertSummary: (text) => {
+      flushSync(() => edit('summary', appendText(summary, text)))
+      const field = summaryRef.current
+      if (!field) return
+      field.focus()
+      field.setSelectionRange(field.value.length, field.value.length)
+      field.scrollTop = field.scrollHeight
+    },
+  }))
+
   const assignSelf = () => {
     edit('assignee', incidentActorName(me))
   }
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    if (!title.trim() || stale || disabled) return
+    if (!title.trim() || summaryTooLong || stale || disabled) return
     const patch: IncidentPatch = { revision: incident.revision }
     if (title !== incident.title) patch.title = title
     if (status !== incident.status) patch.status = status
@@ -555,9 +694,11 @@ function IncidentEditor({ ref, incident, disabled, stale, onCancel, onSave }: {
         </label>
       </div>
       {invalidStart && <p className="error-banner" role="alert">開始時刻を確認してください。</p>}
-      <label>要約<textarea rows={5} maxLength={20_000} value={summary} disabled={disabled} onChange={(event) => edit('summary', event.target.value)} /></label>
+      <label>要約<textarea ref={summaryRef} rows={5} maxLength={INCIDENT_SUMMARY_MAX_LENGTH} value={summary} disabled={disabled}
+        aria-invalid={summaryTooLong} aria-describedby={summaryHintId} onChange={(event) => edit('summary', event.target.value)} /></label>
+      <TextLengthHint id={summaryHintId} length={summary.length} max={INCIDENT_SUMMARY_MAX_LENGTH} />
       <div className="incident-actions">
-        <button type="submit" className="btn btn--filled" disabled={disabled || stale || !title.trim()}>保存</button>
+        <button type="submit" className="btn btn--filled" disabled={disabled || stale || summaryTooLong || !title.trim()}>保存</button>
         <button type="button" className="btn btn--gray" disabled={disabled} onClick={onCancel}>キャンセル</button>
       </div>
     </form>

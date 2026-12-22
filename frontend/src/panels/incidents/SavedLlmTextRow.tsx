@@ -28,7 +28,7 @@ export function SavedLlmTextRow({ item, timeZone, toggleId, context, children, a
   /** 開閉のボタンに並べる操作。 */
   actions?: ReactNode
   /** 開いた文の出し方（根拠のリンクなど）。 */
-  result?: Pick<LlmResultProps, 'renderEvidence' | 'evidenceHint'>
+  result?: Pick<LlmResultProps, 'renderEvidence' | 'evidenceHint' | 'sectionActions'>
 }) {
   const regionId = useId()
   const [open, setOpen] = useState(false)

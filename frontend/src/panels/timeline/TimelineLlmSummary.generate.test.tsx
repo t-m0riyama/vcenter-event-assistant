@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError, NetworkError } from '../../api'
@@ -74,6 +74,8 @@ describe('TimelineLlmSummary の送る操作', () => {
     expect(screen.queryByRole('region', { name: '送る内容の確認' })).toBeNull()
     expect(screen.queryByRole('button', SEND)).toBeNull()
     expect(screen.getByText(/LLM の出力のうち 2 件は/)).toBeInTheDocument()
+    // 保存した文の一覧（インシデントの詳細）へのリンクを、結果の下に出す。
+    expect(screen.getByRole('link', { name: 'インシデントの詳細で「保存した要約」を見る' })).toHaveAttribute('href', `#/incidents/${INCIDENT_ID}`)
     expect(api.generateIncidentLlmText).toHaveBeenCalledExactlyOnceWith(
       INCIDENT_ID, { preview_id: PREVIEW.preview_id, input_sha256: PREVIEW.input_sha256 }, expect.any(AbortSignal),
     )
@@ -185,5 +187,83 @@ describe('TimelineLlmSummary の送る操作', () => {
     fireEvent.click(screen.getByRole('button', { name: '送る内容を確かめる' }))
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('プレビューの期限が切れました'), { timeout: 3000 })
     expect(screen.queryByRole('region', { name: '送る内容の確認' })).toBeNull()
+  })
+})
+
+describe('インシデントの詳細から開く（Issue #555 の PR F2b）', () => {
+  const OLD = {
+    id: '77777777-7777-4777-8777-777777777777', title: '50 件より古い件名', status: 'resolved' as const,
+    started_at: '2025-01-01T00:00:00Z', created_at: '2025-01-01T00:00:00Z',
+  }
+  const taken = vi.fn()
+  const tree = (props: Partial<Parameters<typeof TimelineLlmSummary>[0]> = {}) => (
+    <AuthContext.Provider value={{ me: ME, hasRole: () => true, logout: async () => {}, refresh: async () => {} }}>
+      <TimelineLlmSummary vcenters={[]} timeoutSeconds={120} onIncidentSelected={taken} {...props} />
+    </AuthContext.Provider>
+  )
+  const select = () => screen.getByRole('combobox', { name: 'インシデント' })
+  beforeEach(() => {
+    vi.clearAllMocks()
+    HTMLElement.prototype.scrollIntoView = vi.fn()
+    api.listIncidents.mockResolvedValue(INCIDENT_LIST)
+    api.listIncidentLlmTexts.mockResolvedValue([])
+    api.previewIncidentLlmText.mockImplementation(() => Promise.resolve(fresh()))
+  })
+
+  it('一覧の 50 件に無いインシデントも選んだ状態になり、見出しへ移る。一覧を読み直しても外れず、そのまま送る内容を作れる', async () => {
+    const view = render(tree({ incidentToSelect: OLD }))
+    await waitFor(() => expect(select()).toHaveValue(OLD.id))
+    expect(screen.getByRole('heading', { name: 'LLM で要約' })).toHaveFocus()
+    expect(taken).toHaveBeenCalled()
+    view.rerender(tree({ incidentToSelect: null }))
+    await screen.findByRole('option', { name: new RegExp(INCIDENT_TITLE) })
+    fireEvent.click(screen.getByRole('button', { name: 'インシデントの一覧を読み直す' }))
+    await waitFor(() => expect(api.listIncidents).toHaveBeenCalledTimes(2))
+    await act(async () => {})
+    expect(select()).toHaveValue(OLD.id)
+    fireEvent.click(screen.getByRole('button', { name: '送る内容を確かめる' }))
+    expect(await screen.findByRole('region', { name: '送る内容の確認' })).toHaveTextContent('50 件より古い件名（開始 ')
+    expect(api.previewIncidentLlmText).toHaveBeenCalledWith(OLD.id, expect.anything(), expect.any(AbortSignal))
+  })
+
+  it('一覧にあるインシデントを渡されたら、選択肢を重ねない', async () => {
+    render(tree({ incidentToSelect: INCIDENT_LIST.items[0] }))
+    await waitFor(() => expect(api.listIncidents).toHaveBeenCalled())
+    await act(async () => {})
+    expect(select()).toHaveValue(INCIDENT_ID)
+    expect(within(select()).getAllByRole('option', { name: new RegExp(INCIDENT_TITLE) })).toHaveLength(1)
+  })
+
+  it('消えていた（404）と言われたら、渡されたインシデントも選択肢から外す', async () => {
+    api.previewIncidentLlmText.mockRejectedValue(new ApiError('x', 404, null, null, 'Incident not found'))
+    const view = render(tree({ incidentToSelect: OLD }))
+    view.rerender(tree())
+    fireEvent.click(screen.getByRole('button', { name: '送る内容を確かめる' }))
+    await waitFor(() => expect(select()).toHaveValue(''))
+    expect(screen.queryByRole('option', { name: /50 件より古い件名/ })).toBeNull()
+  })
+
+  it('送っている間は選択を替えず、替えなかったことを出す', async () => {
+    const pending = deferred<typeof GENERATED>()
+    api.generateIncidentLlmText.mockReturnValueOnce(pending.promise)
+    const view = render(tree({ incidentToSelect: INCIDENT_LIST.items[0] }))
+    view.rerender(tree())
+    fireEvent.click(screen.getByRole('button', { name: '送る内容を確かめる' }))
+    fireEvent.click(await screen.findByRole('button', SEND))
+    await screen.findByRole('button', { name: '送っています…' })
+    view.rerender(tree({ incidentToSelect: OLD }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('「50 件より古い件名」に切り替えていません')
+    expect(select()).toHaveValue(INCIDENT_ID)
+    await act(async () => pending.resolve(GENERATED))
+    expect(screen.getByRole('region', { name: 'LLM の文（調査の要約）' })).toBeInTheDocument()
+  })
+
+  it('同じインシデントを渡し直しても、見ているプレビューを捨てない', async () => {
+    const view = render(tree({ incidentToSelect: INCIDENT_LIST.items[0] }))
+    view.rerender(tree())
+    fireEvent.click(screen.getByRole('button', { name: '送る内容を確かめる' }))
+    await screen.findByRole('region', { name: '送る内容の確認' })
+    view.rerender(tree({ incidentToSelect: { ...INCIDENT_LIST.items[0] } }))
+    expect(screen.getByRole('region', { name: '送る内容の確認' })).toBeInTheDocument()
   })
 })
