@@ -21,7 +21,7 @@ function renderDetails(open: ((h: ChatHandoff) => void) | null) {
             active
             canRunDiagnostics={false}
             onDiagnosticDialog={vi.fn()}
-            onChange={vi.fn()}
+            onChange={vi.fn()} onRefresh={vi.fn()}
             onDeleted={vi.fn()}
             onMissing={vi.fn()}
             onOpenSnapshot={vi.fn()}
@@ -70,7 +70,7 @@ describe('インシデントの詳細の「この出来事を説明させる」�
               active
               canRunDiagnostics={false}
               onDiagnosticDialog={vi.fn()}
-              onChange={vi.fn()}
+              onChange={vi.fn()} onRefresh={vi.fn()}
               onDeleted={vi.fn()}
               onMissing={vi.fn()}
               onOpenSnapshot={vi.fn()}
@@ -100,7 +100,7 @@ describe('インシデントの詳細の「この出来事を説明させる」�
               active
               canRunDiagnostics={false}
               onDiagnosticDialog={vi.fn()}
-              onChange={vi.fn()}
+              onChange={vi.fn()} onRefresh={vi.fn()}
               onDeleted={vi.fn()}
               onMissing={vi.fn()}
               onOpenSnapshot={vi.fn()}

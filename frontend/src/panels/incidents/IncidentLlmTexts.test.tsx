@@ -13,6 +13,8 @@ import { answerConfirm } from '../../test/confirmDialog'
 import { INCIDENT_DETAIL, INCIDENT_ID, INCIDENT_LOG_LINKS } from '../../test/incidentFixtures'
 import { GENERATED } from '../../test/incidentLlmFixtures'
 import { IncidentDetails } from './IncidentDetails'
+import { IncidentsPanel } from './IncidentsPanel'
+import { incidentRowId, revealIncidentRow } from './revealIncidentRow'
 
 const json = (data: unknown, status = 200) =>
   new Response(status === 204 ? null : JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } })
@@ -39,11 +41,16 @@ type Reply = Response | Promise<Response> | Error
 let lists: Reply[]
 let texts: Reply[]
 let deletes: Reply[]
+let posts: Reply[]
+let patches: Reply[]
 let detail: Reply | null
-let calls: { url: string; method: string }[]
+/** 詳細の応答（出した順に使う）。無くなったら `detail`、それも無ければ DETAIL。 */
+let details: Reply[]
+let calls: { url: string; method: string; body?: unknown }[]
 const LIST = `/api/incidents/${INCIDENT_ID}/llm-texts`
 const callsTo = (url: string, method = 'GET') => calls.filter((call) => call.url === url && call.method === method)
 const onMissing = vi.fn()
+const onRefresh = vi.fn(() => Promise.resolve(true))
 
 function deferred() {
   let resolve!: (r: Response) => void
@@ -60,7 +67,7 @@ function Tree({ role = 'viewer', active = true, initial = DETAIL }: { role?: Rol
     }}>
       <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>
         <IncidentDetails incident={incident} active={active} canRunDiagnostics={false} onDiagnosticDialog={vi.fn()}
-          onChange={setIncident} onDeleted={vi.fn()} onMissing={onMissing} onOpenSnapshot={vi.fn()} />
+          onChange={setIncident} onRefresh={onRefresh} onDeleted={vi.fn()} onMissing={onMissing} onOpenSnapshot={vi.fn()} />
       </TimeZoneContext.Provider>
     </AuthContext.Provider>
   )
@@ -75,17 +82,21 @@ beforeEach(() => {
   lists = []
   texts = []
   deletes = []
+  posts = []
+  patches = []
   detail = null
+  details = []
   calls = []
   onMissing.mockClear()
+  onRefresh.mockClear()
   HTMLDialogElement.prototype.showModal ??= function showModal(this: HTMLDialogElement) { this.open = true }
   HTMLElement.prototype.scrollIntoView = vi.fn()
   vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     const method = init?.method ?? 'GET'
-    calls.push({ url, method })
-    const reply = method === 'DELETE' ? deletes.shift() : url === LIST ? lists.shift() : url.startsWith(LIST) ? texts.shift()
-      : url === `/api/incidents/${INCIDENT_ID}` ? detail ?? json(DETAIL) : json([])
+    calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : undefined })
+    const reply = method === 'DELETE' ? deletes.shift() : method === 'POST' ? posts.shift() : method === 'PATCH' ? patches.shift() : url === LIST ? lists.shift() : url.startsWith(LIST) ? texts.shift()
+      : url === `/api/incidents/${INCIDENT_ID}` ? details.shift() ?? detail ?? json(DETAIL) : json([])
     if (reply instanceof Error) return Promise.reject(reply)
     return Promise.resolve(reply ?? json({ detail: 'モックの応答が無い' }, 500))
   }))
@@ -143,7 +154,7 @@ describe('インシデントの詳細の「保存した要約」（Issue #555 �
     await waitFor(() => expect(screen.getAllByRole('button', { name: /^文を(開く|閉じる)/ })).toHaveLength(2))
     fireEvent.click(button('一覧を読み直す'))
     expect(await screen.findByText('一覧を読み直しました（1 件）。')).toBeInTheDocument()
-    expect(callsTo(`/api/incidents/${INCIDENT_ID}`)).toHaveLength(1)
+    expect(onRefresh).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('region', { name: 'LLM の文（調査の要約）' })).toBeInTheDocument()
     expect(callsTo(`${LIST}/1`)).toHaveLength(1)
   })
@@ -176,22 +187,13 @@ describe('根拠から写しの行へ移る（計画書 5.3）', () => {
     expect(target).not.toHaveAttribute('data-revealed')
   })
 
-  it('紐付けを外した行と、同じ ID でも時刻の違う行（ID の使い直し）は、リンクにせずそう書く', async () => {
+  it('紐付けを外した行は、リンクにせずそう書く', async () => {
     const result = await show([
-      evidence('E9', 'incident_event', 99), evidence('E1', 'incident_event', 1, '2026-03-22T00:11:00+00:00'),
-      evidence('S9', 'incident_snapshot', 9, null),
+      evidence('E9', 'incident_event', 99), evidence('S9', 'incident_snapshot', 9, null),
     ])
-    for (const id of ['E9', 'E1', 'S9']) expect(result).toHaveTextContent(`根拠${id}（紐付けを外した行）`)
+    for (const id of ['E9', 'S9']) expect(result).toHaveTextContent(`根拠${id}（紐付けを外した行）`)
     expect(within(result).queryByRole('button')).not.toBeInTheDocument()
     expect(within(result).queryByRole('link')).not.toBeInTheDocument()
-  })
-
-  it('文を作った後に保存した結果は、同じ ID でも根拠の行としない', async () => {
-    lists = [json({ items: [summary(1)] })]
-    texts = [text(1, [evidence('S1', 'incident_snapshot', 1, null)])]
-    render(<Tree initial={{ ...DETAIL, snapshots: [{ ...DETAIL.snapshots[0], created_at: '2026-03-23T00:00:00Z' }] }} />)
-    await openFirst()
-    expect(await screen.findByRole('region', { name: 'LLM の文（調査の要約）' })).toHaveTextContent('根拠S1（紐付けを外した行）')
   })
 
   it('写しの行を指さない根拠（タイムラインの項目など）は、時刻の前後を開くリンクのまま。時刻が無ければ文字だけ', async () => {
@@ -298,5 +300,102 @@ describe('保存した文の削除（計画書 13.13。admin だけ）', () => {
     await removeRow(2)
     expect(await screen.findByRole('alert')).toHaveTextContent('操作が反映されたかはわかりません')
     await waitFor(() => expect(screen.getAllByRole('button', { name: /^文を開く/ })).toHaveLength(1))
+  })
+})
+
+describe('「一覧を読み直す」と詳細の読み直し', () => {
+  const panel = (active = true) => (
+    <AuthContext.Provider value={{ me: { ...AUTH_DISABLED_ME, role: 'admin' }, hasRole: () => true, logout: vi.fn(), refresh: vi.fn() }}>
+      <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>
+        <IncidentsPanel active={active} canRunDiagnostics={false} onOpenSnapshot={vi.fn()} />
+      </TimeZoneContext.Provider>
+    </AuthContext.Provider>
+  )
+  const changed = () => json({ ...DETAIL, events: [] })
+  const start = async () => {
+    window.history.replaceState(null, '', `#/incidents/${INCIDENT_ID}`)
+    lists = [json({ items: [summary(1)] }), json({ items: [summary(1)] })]
+    render(panel())
+    await screen.findByRole('list', { name: '保存した要約' })
+  }
+  const press = async () => {
+    fireEvent.click(button('一覧を読み直す'))
+    await screen.findByText('一覧を読み直しました（1 件）。')
+  }
+  afterEach(() => window.history.replaceState(null, '', '#/'))
+
+  it('詳細の応答が返らなくても、要約とメモの欄を止めない', async () => {
+    await start()
+    fireEvent.click(button('編集'))
+    details = [deferred().promise]
+    await press()
+    expect(callsTo(`/api/incidents/${INCIDENT_ID}`)).toHaveLength(2)
+    expect(screen.getByRole('textbox', { name: '要約' })).toBeEnabled()
+    expect(screen.getByRole('textbox', { name: 'メモ' })).toBeEnabled()
+  })
+
+  it('読み直した詳細を出す。編集の下書きがあれば、下書きと revision は残す', async () => {
+    await start()
+    fireEvent.click(button('編集'))
+    fireEvent.change(screen.getByRole('textbox', { name: '要約' }), { target: { value: '書きかけ' } })
+    details = [json({ ...DETAIL, events: [], summary: 'ほかの人の要約', revision: '99999999-9999-4999-8999-999999999999' })]
+    await press()
+    expect(await screen.findByText('紐付けたイベントはありません。')).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: '要約' })).toHaveValue('書きかけ')
+    patches = [json(DETAIL)]
+    fireEvent.click(button('保存'))
+    await waitFor(() => expect(calls.find(({ method }) => method === 'PATCH')?.body).toMatchObject({ revision: DETAIL.revision }))
+  })
+
+  it('読み直しの間に書き込みがあれば、遅れて届いた詳細を捨てる', async () => {
+    await start()
+    const late = deferred()
+    details = [late.promise]
+    await press()
+    fireEvent.change(screen.getByRole('textbox', { name: 'メモ' }), { target: { value: '新しいメモ' } })
+    const note = { ...DETAIL.entries[0], id: 9, body: '新しいメモ' }
+    posts = [json(note, 201)]
+    details = [json({ ...DETAIL, entries: [note] })]
+    fireEvent.click(button('メモを追加'))
+    await screen.findByText('新しいメモ', { selector: 'p' })
+    await settle()
+    await late.resolve(changed())
+    await settle()
+    expect(screen.getByText('新しいメモ', { selector: 'p' })).toBeInTheDocument()
+    expect(screen.queryByText('紐付けたイベントはありません。')).not.toBeInTheDocument()
+  })
+
+  it('詳細を読めなければ、前の内容のままだと知らせる。30 秒で諦める', async () => {
+    await start()
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    details = [json({ detail: '落ちた' }, 500)]
+    await press()
+    expect(await screen.findByRole('alert')).toHaveTextContent('インシデントの詳細は読み直せませんでした。')
+    expect(timeout.mock.calls).toEqual([[30_000], [30_000]])
+    timeout.mockRestore()
+  })
+
+  it('消した行を、消す前に始まった読み直しの応答で戻さない', async () => {
+    await start()
+    const stale = deferred()
+    lists = [stale.promise, json({ items: [] })]
+    fireEvent.click(button('一覧を読み直す'))
+    deletes = [json(null, 204)]
+    fireEvent.click(button(/^削除: 調査の要約/))
+    await answerConfirm('削除する', '保存した要約の削除')
+    await screen.findByText('保存した要約はありません。')
+    await stale.resolve(json({ items: [summary(1)] }))
+    await settle()
+    expect(screen.getByText('保存した要約はありません。')).toBeInTheDocument()
+    expect(callsTo(LIST)).toHaveLength(3)
+  })
+
+  it('フォーカスを移せなかった行には、強調の印を残さない', () => {
+    render(<Tree />)
+    const id = incidentRowId(INCIDENT_ID, 'event', 1)
+    const row = document.getElementById(id)!
+    row.focus = vi.fn()
+    revealIncidentRow(id)
+    expect(row).not.toHaveAttribute('data-revealed')
   })
 })

@@ -5,7 +5,7 @@ import {
   deleteIncidentLlmText, INCIDENT_LLM_OLD_SERVER, incidentLlmReadErrorMessage, incidentLlmReadSignal, listIncidentLlmTexts,
 } from '../../api/incidentLlmTexts'
 import type { IncidentDetail } from '../../api/schemas/incidents'
-import type { IncidentLlmEvidence, IncidentLlmText, IncidentLlmTextSummary } from '../../api/schemas/incidentLlmTexts'
+import type { IncidentLlmEvidence, IncidentLlmTextSummary } from '../../api/schemas/incidentLlmTexts'
 import type { ConfirmOptions } from '../../components/ConfirmDialog'
 import { ListState } from '../../components/ListState'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
@@ -53,8 +53,8 @@ export function IncidentLlmTexts({ incident, active, canDelete, timeZone, onRelo
   active: boolean
   canDelete: boolean
   timeZone: string
-  /** 「一覧を読み直す」で、根拠の行を照らし合わせる詳細も読み直す。 */
-  onReload: () => void
+  /** 「一覧を読み直す」で、根拠の行を照らし合わせる詳細も裏で読み直す。読めなければ false。 */
+  onReload: () => Promise<boolean>
   onMissing: () => void
 }) {
   const baseId = useId()
@@ -66,6 +66,7 @@ export function IncidentLlmTexts({ incident, active, canDelete, timeZone, onRelo
   const { items } = loaded
   const [announce, setAnnounce] = useState('')
   const [deleting, setDeleting] = useState<number | null>(null)
+  const [incidentFailed, setIncidentFailed] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   /** 「一覧を読み直す」を押した。次の取得が受け取り、読めたら知らせる。 */
   const announceReload = useRef(false)
@@ -145,8 +146,8 @@ export function IncidentLlmTexts({ incident, active, canDelete, timeZone, onRelo
     void list.load({ background: true, force: true })
   }
 
-  const renderEvidence = (item: IncidentLlmEvidence, text: IncidentLlmText) => {
-    const row = incidentRowOfEvidence(incident, item, text.generated_at)
+  const renderEvidence = (item: IncidentLlmEvidence) => {
+    const row = incidentRowOfEvidence(incident, item)
     if (row === undefined) return undefined
     const label = item.label || item.id
     if (row === null) return <span>{label}（紐付けを外した行）</span>
@@ -172,7 +173,8 @@ export function IncidentLlmTexts({ incident, active, canDelete, timeZone, onRelo
             if (reloading) return
             announceReload.current = true
             setAnnounce('')
-            onReload()
+            setIncidentFailed(false)
+            void onReload().then((ok) => { if (!ok) setIncidentFailed(true) })
             void list.retry()
           }}
         >
@@ -181,6 +183,9 @@ export function IncidentLlmTexts({ incident, active, canDelete, timeZone, onRelo
       </div>
       <p className="hint">タイムラインの「LLM で要約」で作り、サーバーに保存した文です。</p>
       {deleteError !== null && <p className="error-banner" role="alert">削除を確かめられませんでした。{deleteError}</p>}
+      {incidentFailed && (
+        <p className="error-banner" role="alert">インシデントの詳細は読み直せませんでした。紐付けた行と経過は、前に読んだ内容のままです。</p>
+      )}
       <ListState
         list={list}
         noun="保存した要約"

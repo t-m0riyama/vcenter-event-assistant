@@ -24,7 +24,7 @@ export type LlmResultProps = {
   /** 送り終えたときに読み上げの位置を移す先（見出し）。 */
   headingRef?: Ref<HTMLHeadingElement>
   /** 根拠の出し方を差し替える（インシデントの詳細では、紐付けた行へ移る）。undefined を返した根拠は、既定の出し方にする。 */
-  renderEvidence?: (item: IncidentLlmEvidence, text: IncidentLlmText) => ReactNode | undefined
+  renderEvidence?: (item: IncidentLlmEvidence) => ReactNode | undefined
   /** 根拠のリンクの説明。`renderEvidence` と一緒に差し替える。 */
   evidenceHint?: string
 }
@@ -77,7 +77,7 @@ export function LlmResult({
                         return (
                           <span key={ref}>
                             {refIndex > 0 && '・'}
-                            {(item && renderEvidence?.(item, text)) ?? (item?.occurred_at_utc
+                            {(item && renderEvidence?.(item)) ?? (item?.occurred_at_utc
                               ? <TimelineLink at={item.occurred_at_utc} ariaLabel={`根拠 ${label} をタイムラインで見る`} title={LINK_TITLE}>{label}</TimelineLink>
                               : <span>{label}</span>)}
                           </span>
