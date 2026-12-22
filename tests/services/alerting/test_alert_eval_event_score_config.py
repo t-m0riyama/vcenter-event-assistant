@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from vcenter_event_assistant.services.alerting.alert_eval_event_score_config import (
     EventScoreEvalConfig,
     event_eval_window_start,
@@ -101,13 +103,27 @@ def test_event_score_should_notify_false_after_cooldown_without_new_qualifying()
     )
 
 
-def test_event_score_should_notify_after_resolved() -> None:
+def test_event_score_should_notify_after_resolved_with_newer_qualifying() -> None:
     now = datetime(2026, 5, 23, 12, 0, tzinfo=timezone.utc)
     assert event_score_should_notify(
         current_state="resolved",
         last_notified_at=now - timedelta(hours=1),
         last_qualifying_at=now,
         last_fired_qualifying_at=now - timedelta(hours=2),
+        now=now,
+        cooldown_minutes=10,
+    )
+
+
+@pytest.mark.parametrize("age", [timedelta(0), timedelta(minutes=1)], ids=["same", "older"])
+def test_event_score_should_not_notify_after_resolved_without_newer_qualifying(age: timedelta) -> None:
+    now = datetime(2026, 5, 23, 12, 0, tzinfo=timezone.utc)
+    counted = now - timedelta(minutes=20)
+    assert not event_score_should_notify(
+        current_state="resolved",
+        last_notified_at=now - timedelta(minutes=19),
+        last_qualifying_at=counted - age,
+        last_fired_qualifying_at=counted,
         now=now,
         cooldown_minutes=10,
     )

@@ -118,7 +118,9 @@ async def evaluate_event_score_rule(
                     },
                 )
                 firings += 1
-            elif current and current.state == "firing":
+            elif current and current.state == "firing" and last_at > as_utc(current.fired_at):
+                # 最後に数えたイベントの時刻。しきい値の変更などで最新のイベントが外れても戻さない
+                # （戻すと、手で解消した後に、数え終えたイベントで再び発火する。Issue #698）。
                 current.fired_at = last_at
 
         await deps.persist_pending(session)
