@@ -67,7 +67,7 @@
 
 #### LLM のプレビューの一時保存の削除
 
-インシデントの LLM の文（Issue #555）は、送る前のプレビューを表 `incident_llm_previews` に一時保存する。行には匿名化の対応表（トークンと元の名前）が入るため、期限を過ぎた行を消す。画面はまだ無い。
+インシデントの LLM の文（Issue #555）は、送る前のプレビューを表 `incident_llm_previews` に一時保存する。行には匿名化の対応表（トークンと元の名前）が入るため、期限を過ぎた行を消す。画面は、タイムラインの **LLM で要約** の「送る内容を確かめる」（[利用者ガイド](../userguide/timeline.md#llm-で要約する)）。
 
 - 期限は作ってから 15 分。期限を過ぎた行は生成に使えない。期限と間隔は固定で、環境変数は無い。
 - `purge_llm_previews` が 60 秒ごとに、全利用者の期限切れの行を消す。起動直後にも 1 回動く。アプリが動いている間は、期限からおおむね 1 分で消える（ほかの書き込みのロックを待つと遅れ、失敗した回は次の回で消える）。同時に動くのは 1 つまで。
@@ -80,7 +80,7 @@
 
 #### インシデントの LLM の生成
 
-`POST /api/incidents/{id}/llm-texts`（Issue #555 の PR D2b）は、プレビューの一時保存を 1 回だけ使って LLM に送り、生成した文を保存する。`INCIDENT_LLM_SUMMARY_ENABLED`（既定 `false`）が偽の間は使えない。
+`POST /api/incidents/{id}/llm-texts`（Issue #555 の PR D2b）は、プレビューの一時保存を 1 回だけ使って LLM に送り、生成した文を保存する。`INCIDENT_LLM_SUMMARY_ENABLED`（既定 `true`）を `false` にすると使えない。何を送るか、無効にする方法は [4.4](#44-インシデントの-llm-の要約既定で有効) にある。
 
 - 費用と負荷の上限: 同じ利用者の生成は、1 つのプロセスで同時に 1 件まで。レート制限はチャットと同じ枠（60 秒）を分け合う。全体の同時実行と、1 日の件数の上限は無い。複数のワーカーで動かすと、利用者ごとの同時実行の上限はワーカーの数の倍になる。
 - 保存の上限（1 インシデント 200 件）は、LLM を呼ぶ前と保存の時点の 2 回確かめる。上限まで残り 1 件のときに別々の利用者が同時に生成すると、LLM は 2 回呼ばれ、後から保存する側は 409（`incident_llm_text_limit_after_generate`）になって文は保存されない（LLM を呼ぶ前に断るときの符号は `incident_llm_text_limit`）。
@@ -900,6 +900,7 @@ uv run --project <worktree> python <worktree>/scripts/probe_storage_paths.py '<v
   - SQLite は、削除した行の領域をファイルサイズへ戻さない（空いた領域は次の書き込みで再利用される）。ファイルを縮めるには `VACUUM` が要る。
 - ダイジェスト: `DIGEST_*`
 - LLM とトレース: `LLM_*`, `LANGSMITH_*`
+- インシデントの LLM の要約: `INCIDENT_LLM_SUMMARY_ENABLED`（既定 `true`）。LLM を設定した環境では、operator 以上がインシデントの情報の一部を LLM に送れる。[4.4](#44-インシデントの-llm-の要約既定で有効)
 - ログ出力: `LOG_LEVEL`, `APP_LOG_FILE`, `UVICORN_LOG_FILE`
 - 認証: `VEA_AUTH_ENABLED`（既定 `true`、本番では無効にできない）、`VEA_SESSION_*`、`VEA_LOGIN_*`、`VEA_BOOTSTRAP_ADMIN_PASSWORD` が残っていないこと（起動時に警告）
 - プラグイン管理: `VEA_PLUGIN_MANAGEMENT_ENABLED`（既定 `false`）、`VEA_PLUGIN_ALLOW_INDEX_INSTALL`（既定 `false`）、`VEA_PLUGIN_DIR`
@@ -1091,6 +1092,56 @@ ESXi では診断用アカウントに Administrator ロールと Shell Access �
 ### 実行の監査
 
 実行を `diagnostics.run.started` と `finished`、実行前の拒否を `rejected`、保存できなかった結果を `discarded`、停止時に取り消した実行を `aborted` で記録します。保存の時間切れは `save_timeout`、書き込みや commit の失敗は `save_failed` と記録します。出力は記録せず、バイト数と切り詰めの有無を記録します。強制終了で実行が途切れると `started` だけが残る場合があります。インシデントは削除できるため、実行の監査には監査ログを参照してください。
+
+## 4.4 インシデントの LLM の要約（既定で有効）
+
+**この機能のある版に更新した時点から、operator 以上の操作で、インシデントの情報の一部を外部の LLM に送れるようになる**（Issue #555）。`INCIDENT_LLM_SUMMARY_ENABLED` の既定が `true` のためである。送るのは、利用者がタイムラインの **LLM で要約** で送る内容を確かめて **LLM に送る** を押したときだけで、自動では送らない（定期ジョブも送らない）。送る先での保存や利用の扱いは、LLM の提供元の規約で確かめる。
+
+### 無効にする
+
+`.env` に `INCIDENT_LLM_SUMMARY_ENABLED=false` を書き、アプリを再起動する。更新した直後から使わせないときは、更新の前に書いておく（この設定を知らない版は無視する）。
+
+- 無効にすると、送る内容の確認と生成の API は 404 になり、画面に操作が出ない。
+- 無効にしても、保存済みの文は読めて、要約欄と経過に写せる。消すときは、admin がインシデントの詳細から 1 件ずつ削除する。
+
+### 使える環境
+
+次の 3 つがそろうと使える。`GET /api/config` の `incident_llm_summary_available` で確かめられる。
+
+- `INCIDENT_LLM_SUMMARY_ENABLED` が真（既定）。
+- チャットの LLM が使える。**チャット用の設定が無く、ダイジェスト用にだけ LLM を設定した環境でも送れる。** 鍵は `LLM_CHAT_API_KEY` を使い、空なら `LLM_DIGEST_API_KEY` を使う。プロバイダ・接続先・モデル・時間切れも、`LLM_CHAT_*` に無い項目は 1 つずつ `LLM_DIGEST_*` の値になる。`LLM_CHAT_PROVIDER=copilot_cli` で `LLM_COPILOT_CLI_SESSION_AUTH=true` のときは、鍵が無くても使える。
+- `LLM_ANONYMIZATION_ENABLED` が真（既定）。偽のときは送れない（409）。
+
+`VEA_AUTH_ENABLED=false` の環境では全員が admin の扱いになるので、画面を開ける人は誰でも送れる。モックモード（`MOCK_MODE`）では、外部の LLM を呼ばず固定の文を返す。
+
+### 送るもの、送らないもの
+
+- 名前は記号（トークン）に置き換えて送る: 対象・ホスト・vCenter・データストアの名前、moid、デバイス ID、人の名前、診断の接続先と引数の値、追加した診断コマンドの名前。
+- そのまま送る: 時刻、件数、状態、重大度、メトリクスの種類と値、障害パターンの名前、**イベントの種別**（プラグインや他社の製品が入れた文字列も含む）など。
+- 送らない: 件名、要約、経過のメモの本文、経過に写した LLM の文の本文、保存した要約の文、イベントとログの本文、イベントの運用メモと引数、診断の出力とコマンドライン、利用者が付けたアラートルールの名前、構成変更の前後の値、アラートの発火時の材料など。
+- 欄ごとの一覧は [利用者ガイド](../userguide/incidents.md#llm-に送る情報送らない情報)、正本は `services/llm/incident_llm_material.py` の分類表（`TABLE_FIELDS`・`TIMELINE_FIELDS`）にある。表に無い欄は送らず、欄が増えたらテストが落ちる。
+
+### LangSmith
+
+`LANGSMITH_TRACING_ENABLED=true` で `LANGSMITH_API_KEY` を設定した環境では、LLM に送る内容が **LangSmith にも送られる**。送られるのは、指示の文、匿名化した材料、LLM の応答（元の名前に戻す前）と、実行の種類（`incident_summary`）・プロバイダ・モデル、ライブラリが付ける実行環境の情報（OS と Python の版など）である。元の名前との対応表、インシデントの ID と件名は送らない。`copilot_cli` とモックモードでは、アプリはこのトレースを付けない。
+
+### 回数と大きさの制限
+
+**1 日の件数の上限と、費用の上限は無い。** ある制限は次のとおり。必要なら、LLM の提供元の側で上限を設定する。
+
+| 制限 | 値 |
+|---|---|
+| 同時の実行 | 同じ利用者は 1 件（プロセスごと）。全体の上限は無い |
+| 1 分あたりの回数 | チャットと同じ枠を分け合う。`RATE_LIMIT_CHAT_PER_MINUTE`（既定 10 回/分、クライアントの IP ごと、プロセスごと） |
+| 1 回に送る大きさ | 材料の見積もりが `LLM_CHAT_MAX_INPUT_TOKENS`（既定 32,000 トークン）まで。別に決まった指示の文が付く |
+| 1 回の時間 | チャットの LLM の時間切れ（`LLM_CHAT_TIMEOUT_SECONDS`、無ければ `LLM_DIGEST_TIMEOUT_SECONDS`） |
+| 保存する文 | 1 つのインシデントに 200 件。達すると、古い文を消すまで送れない |
+
+だれがいつ送ったかは、監査ログの `incident.llm_text.generate`（失敗は `incident.llm_text.generate_failed`）で確かめられる。利用者・インシデントの ID・プロバイダ・モデルを記録し、送った内容と生成した文は記録しない。
+
+### 前の版に戻すとき
+
+経過に写した LLM の文があるまま前の版に戻すと、そのインシデントの詳細を開けなくなる。戻す前に [5.5 の手順](#55-ロールバック手順最小) を行う。`INCIDENT_LLM_SUMMARY_ENABLED=false` にするだけなら、この手順は要らない。
 
 ## 5. 変更管理（実務向け最小）
 

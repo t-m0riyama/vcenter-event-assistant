@@ -556,8 +556,12 @@ async def test_one_generation_per_user_at_a_time(enabled, client, operator_clien
 # --- 確かめる順・権限・設定（9.5） ---
 
 
-async def test_generation_is_404_while_the_feature_is_off(client, llm):
+async def test_generation_is_404_while_the_feature_is_off(monkeypatch, client, llm):
+    monkeypatch.setenv("INCIDENT_LLM_SUMMARY_ENABLED", "false")
+    monkeypatch.setenv("LLM_DIGEST_API_KEY", "sk-test")
+    get_settings.cache_clear()
     assert (await client.post(_path(uuid4()), json={"bogus": 1})).status_code == 404
+    assert llm.calls == []
 
 
 async def test_generation_is_503_without_llm_and_409_without_anonymization(monkeypatch, client, llm):
