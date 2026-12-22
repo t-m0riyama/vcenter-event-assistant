@@ -786,6 +786,13 @@ describe('発火時の材料（Issue #577 の PR F2b-2）', () => {
       expect(screen.getByRole('table', { name: '通知履歴' })).toHaveFocus()
     })
 
+    it('戻った直後の取り直しで収集が終わり、理由が消えても、フォーカスはボタンに残る', async () => {
+      respond(evidenceRow({ evidence_status: 'partial', evidence_reason: '接続できません' }))
+      await comeBack(() => respond(evidenceRow()))
+      await waitFor(() => expect(screen.queryByText(/前の試みの失敗/)).toBeNull())
+      expect(await button()).toHaveFocus()
+    })
+
     it('戻ったときに行がもう無ければ一覧の表へ移す', async () => {
       respond(evidenceRow({ id: 41 }))
       await comeBack()

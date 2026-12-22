@@ -522,24 +522,22 @@ function AlertEvidenceButton({ item, snapshotId, label, onOpen }: {
   // 集めている途中の行の理由は、やり直し中の直近の失敗（終わった失敗と読ませない）
   const retrying = item.evidence_status === 'pending' || item.evidence_status === 'partial'
   const reason = item.evidence_reason && (retrying ? `前の試みの失敗: ${item.evidence_reason}（やり直しています）` : item.evidence_reason)
-  const button = (
-    <button
-      type="button"
-      className="timeline-link"
-      data-evidence-alert={item.id}
-      aria-label={label}
-      aria-describedby={reason ? reasonId : undefined}
-      onClick={() => onOpen(snapshotId, item.id)}
-    >
-      発火時の材料
-    </button>
-  )
-  return reason ? (
-    <div className="alert-history-evidence">
-      {button}
-      <p className="hint" id={reasonId}>{reason}</p>
+  // 理由の有無で入れ物を変えない（取り直しで理由が付いた・消えたときに、ボタンが作り直されてフォーカスが落ちる）
+  return (
+    <div className={reason ? 'alert-history-evidence alert-history-evidence--reason' : 'alert-history-evidence'}>
+      <button
+        type="button"
+        className="timeline-link"
+        data-evidence-alert={item.id}
+        aria-label={label}
+        aria-describedby={reason ? reasonId : undefined}
+        onClick={() => onOpen(snapshotId, item.id)}
+      >
+        発火時の材料
+      </button>
+      {reason && <p className="hint" id={reasonId}>{reason}</p>}
     </div>
-  ) : button
+  )
 }
 
 function AlertIncidentActions({ item }: { item: AlertHistory }) {

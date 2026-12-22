@@ -171,6 +171,11 @@
 
 /* 発火時の材料のボタンと、その下の理由（集めなかった・集めきれなかった・やり直しの直近の失敗） */
 .alert-history-evidence {
+  display: grid;
+  justify-items: start;
+}
+
+.alert-history-evidence--reason {
   flex-basis: 100%;
 }
 
