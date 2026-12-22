@@ -122,3 +122,40 @@ test('集めている途中の材料を開き、収集が終わってから区�
   await expect(evidence.getByRole('listitem').first()).toHaveText('材料の状態: 材料とタイムラインを集めました。')
   expect(calls).toBe(2)
 })
+
+test('通知履歴の「発火時の材料」から区画へ移り、「通知履歴に戻る」で同じ行のボタンへ戻る', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 900 })
+  await routeEvidence(page, [])
+  const alert = (id: number, reason: string | null) => ({
+    id, rule_id: 1, rule_name: 'CPU 高負荷', rule_type: 'metric_threshold', alert_level: 'warning', state: 'firing',
+    context_key: `host-${id}`, entity_name: `esxi-${id}`, vcenter_id: VC, notified_at: view.to_utc, occurred_at: view.to_utc,
+    channel: 'email', success: true, error_message: null, delivery_status: 'succeeded', attempt_count: 1,
+    last_attempt_at: null, next_attempt_at: null, can_resolve: false,
+    evidence_snapshot_id: SNAP, evidence_status: reason ? 'partial' : 'complete', evidence_reason: reason,
+    evidence_saved: true, evidence_linkable: true,
+  })
+  // 戻る行が画面の下の方に来るよう、行を並べる
+  const items = Array.from({ length: 30 }, (_, index) => alert(index + 1, index === 28 ? 'vCenter に接続できません' : null))
+  await page.route('**/api/alerts/history?*', (route) => route.fulfill({ json: { items, total: items.length } }))
+
+  await page.goto('/#/alerts')
+  const retrying = page.getByRole('button', { name: /^発火時の材料.*esxi-29（/ })
+  await expect(retrying).toHaveAccessibleDescription('前の試みの失敗: vCenter に接続できません（やり直しています）')
+  const button = page.getByRole('button', { name: /^発火時の材料.*esxi-30（/ })
+  await button.focus()
+  await page.keyboard.press('Enter')
+
+  const evidence = page.getByRole('region', { name: /^発火時の材料（/ })
+  await expect(evidence.getByRole('listitem').first()).toHaveText('材料の状態: 材料とタイムラインを集めました。')
+  // 読み込みの注記が後から出ても、上の欄が読み込まれても、見出しにフォーカスがあり、画面に見えている
+  await expect(page.getByRole('note', { name: '読み込みの注記' })).toBeAttached()
+  const heading = evidence.getByRole('heading')
+  await expect(page.locator('.timeline-results')).toHaveAttribute('aria-busy', 'false')
+  await expect(heading).toBeFocused()
+  await expect(heading).toBeInViewport({ ratio: 1 })
+
+  await evidence.getByRole('button', { name: '通知履歴に戻る' }).click()
+  await expect(page).toHaveURL(/#\/alerts$/)
+  await expect(button).toBeFocused()
+  await expect(button).toBeInViewport({ ratio: 1 })
+})

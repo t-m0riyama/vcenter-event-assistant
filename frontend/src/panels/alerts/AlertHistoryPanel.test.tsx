@@ -3,7 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AlertHistoryPanel } from './AlertHistoryPanel'
 import { TimeZoneContext } from '../../datetime/timeZoneContext'
 import { answerConfirm } from '../../test/confirmDialog'
-import { AT, INCIDENT_DETAIL } from '../../test/incidentFixtures'
+import { AT, INCIDENT_DETAIL, SNAPSHOT_ID } from '../../test/incidentFixtures'
+import type { Role } from '../../api/schemas'
+import { AUTH_DISABLED_ME, AuthContext } from '../../auth/authContext'
+import { roleAtLeast } from '../../auth/roles'
 import { apiDelete, apiGet, apiPost } from '../../api'
 import { NEW_ALERTS_KNOWN_EVENT } from '../../alerts/newAlertCount'
 
@@ -665,5 +668,135 @@ describe('一覧の状態', () => {
     act(() => { window.dispatchEvent(new Event(NEW_ALERTS_KNOWN_EVENT)) })
     await waitFor(() => expect(vi.mocked(apiGet).mock.calls.length).toBe(calls + 1))
     expect(screen.getByText('host-7')).toBeInTheDocument()
+  })
+})
+
+describe('発火時の材料（Issue #577 の PR F2b-2）', () => {
+  const row = { ...base, id: 42, occurred_at: AT, entity_name: 'demo-esxi', delivery_status: 'succeeded', attempt_count: 1 }
+  const evidenceRow = (extra: Record<string, unknown> = {}) => ({
+    ...row, evidence_snapshot_id: SNAPSHOT_ID, evidence_status: 'complete', evidence_reason: null,
+    evidence_saved: true, evidence_linkable: true, ...extra,
+  })
+  const respond = (...items: unknown[]) => vi.mocked(apiGet).mockResolvedValue({ total: items.length, items })
+  const button = () => screen.findByRole('button', { name: /^発火時の材料/ })
+
+  type Props = Partial<Parameters<typeof AlertHistoryPanel>[0]>
+  const panel = (props: Props = {}, role: Role = 'admin') => (
+    <AuthContext.Provider value={{
+      me: { ...AUTH_DISABLED_ME, role }, hasRole: (minimum) => roleAtLeast(role, minimum), logout: vi.fn(), refresh: vi.fn(),
+    }}>
+      <TimeZoneContext.Provider value={UTC}>
+        <AlertHistoryPanel onError={noop} onOpenEvidence={noop} {...props} />
+      </TimeZoneContext.Provider>
+    </AuthContext.Provider>
+  )
+  const noop = () => {}
+  const UTC = { timeZone: 'UTC', setTimeZone: noop }
+
+  it('viewer にも出し、スナップショットと通知の行の ID を渡して開く', async () => {
+    respond(evidenceRow())
+    const onOpenEvidence = vi.fn()
+    render(panel({ onOpenEvidence }, 'viewer'))
+    const open = await button()
+    expect(open).toHaveTextContent('発火時の材料')
+    expect(open).toHaveAccessibleName(/CPU・demo-esxi/)
+    expect(open).not.toHaveAttribute('aria-describedby')
+    fireEvent.click(open)
+    expect(onOpenEvidence).toHaveBeenCalledExactlyOnceWith(SNAPSHOT_ID, 42)
+    expect(screen.queryByRole('button', { name: 'インシデントに追加' })).toBeNull()
+  })
+
+  it.each([
+    ['skipped', '上限: 全体で 50 件まで', '上限: 全体で 50 件まで'],
+    ['failed', '期限切れ', '期限切れ'],
+    ['pending', '接続できません', '前の試みの失敗: 接続できません（やり直しています）'],
+    ['partial', '接続できません', '前の試みの失敗: 接続できません（やり直しています）'],
+  ])('%s の行もいつでも押せ、理由は見える文字で出してボタンに結ぶ', async (status, reason, text) => {
+    respond(evidenceRow({ evidence_status: status, evidence_reason: reason, evidence_saved: false, evidence_linkable: false }))
+    render(panel())
+    const open = await button()
+    expect(open).toBeEnabled()
+    expect(screen.getByText(text)).toBeVisible()
+    expect(open).toHaveAccessibleDescription(text)
+    expect(open).not.toHaveAttribute('title')
+  })
+
+  it.each([
+    ['材料の行が無い', { evidence_snapshot_id: null, evidence_status: null, evidence_reason: null, evidence_saved: false, evidence_linkable: false }],
+    ['欄を返さない古いサーバー', {}],
+  ])('%s 通知には何も足さず、紐付けの結果にも材料の文を出さない', async (_name, extra) => {
+    respond({ ...row, ...extra })
+    vi.mocked(apiPost).mockResolvedValue({
+      incident: INCIDENT_DETAIL, link_results: { events: [], alerts: [{ id: 42, result: 'added', link_id: 1 }], snapshots: [] },
+    })
+    render(panel())
+    fireEvent.click(await screen.findByRole('button', { name: 'インシデントを作る' }))
+    expect(screen.queryByText(/材料/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '作成' }))
+    expect(await screen.findByText('インシデントを作成しました。1 件を追加しました')).toBeVisible()
+    expect(apiPost).toHaveBeenCalledWith('/api/incidents', { title: 'CPU — demo-esxi', alerts: [{ id: 42, occurred_at: AT }] })
+  })
+
+  it.each([
+    [true, { snapshot_ids: [SNAPSHOT_ID] }, [{ id: SNAPSHOT_ID, result: 'added', link_id: 2 }], '発火時の材料: 追加しました'],
+    [false, {}, [], '発火時の材料は紐付けませんでした'],
+  ])('evidence_linkable が %s の行のインシデントの作成', async (linkable, sent, snapshots, text) => {
+    // 状態からは紐付けられそうでも、サーバーの evidence_linkable だけで決める
+    respond(evidenceRow({ evidence_status: linkable ? 'failed' : 'complete', evidence_linkable: linkable }))
+    vi.mocked(apiPost).mockResolvedValue({
+      incident: INCIDENT_DETAIL, link_results: { events: [], alerts: [{ id: 42, result: 'added', link_id: 1 }], snapshots },
+    })
+    render(panel())
+    fireEvent.click(await screen.findByRole('button', { name: 'インシデントを作る' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'インシデントを作る' }))
+    fireEvent.click(dialog.getByRole('button', { name: '作成' }))
+    expect(await dialog.findByRole('status')).toHaveTextContent(`インシデントを作成しました。通知: 1 件を追加しました。${text}`)
+    expect(apiPost).toHaveBeenCalledWith('/api/incidents', { title: 'CPU — demo-esxi', alerts: [{ id: 42, occurred_at: AT }], ...sent })
+  })
+
+  describe('区画から戻る', () => {
+    /** 一覧を読み終えてタブを離れ、材料の区画から戻る。 */
+    const comeBack = async (whileAway?: () => void) => {
+      const onEvidenceReturned = vi.fn()
+      const view = render(panel({ onEvidenceReturned }))
+      await screen.findAllByText('demo-esxi')
+      view.rerender(panel({ active: false, onEvidenceReturned }))
+      whileAway?.()
+      await act(async () => { view.rerender(panel({ active: true, evidenceReturn: 42, onEvidenceReturned })) })
+      expect(onEvidenceReturned).toHaveBeenCalledOnce()
+      return { rerender: () => act(async () => { view.rerender(panel({ onEvidenceReturned })) }) }
+    }
+
+    it('その行のボタンへフォーカスを移し、後の取り直しで奪い直さない', async () => {
+      respond(evidenceRow({ id: 41 }), evidenceRow())
+      const { rerender } = await comeBack()
+      const buttons = await screen.findAllByRole('button', { name: /^発火時の材料/ })
+      expect(buttons[1]).toHaveFocus()
+      const refresh = screen.getByRole('button', { name: '再読み込み' })
+      act(() => refresh.focus())
+      await rerender()
+      await act(async () => { fireEvent.click(refresh) })
+      expect(refresh).toHaveFocus()
+    })
+
+    it('戻った直後の取り直しで行が消えたら、一覧の表へ移す', async () => {
+      respond(evidenceRow({ id: 41 }), evidenceRow())
+      await comeBack(() => respond(evidenceRow({ id: 41 })))
+      await waitFor(() => expect(screen.getAllByRole('button', { name: /^発火時の材料/ })).toHaveLength(1))
+      expect(screen.getByRole('table', { name: '通知履歴' })).toHaveFocus()
+    })
+
+    it('戻ったときに行がもう無ければ一覧の表へ移す', async () => {
+      respond(evidenceRow({ id: 41 }))
+      await comeBack()
+      expect(screen.getByRole('table', { name: '通知履歴' })).toHaveFocus()
+    })
+
+    it('一覧が空になって表も無ければ、一覧の容器へ移す', async () => {
+      respond(evidenceRow())
+      await comeBack(() => respond())
+      const empty = await screen.findByText('通知履歴はありません。')
+      expect(empty.parentElement).toHaveFocus()
+    })
   })
 })

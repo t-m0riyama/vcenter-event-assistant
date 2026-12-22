@@ -169,6 +169,17 @@
   gap: var(--spacing-2);
 }
 
+/* 発火時の材料のボタンと、その下の理由（集めなかった・集めきれなかった・やり直しの直近の失敗） */
+.alert-history-evidence {
+  flex-basis: 100%;
+}
+
+.alert-history-evidence > .hint {
+  margin: 0;
+  font-size: var(--font-size-caption2);
+  overflow-wrap: anywhere;
+}
+
 .delivery-attempts, .delivery-next-attempt {
   font-size: 0.8rem;
   margin-top: 0.25rem;

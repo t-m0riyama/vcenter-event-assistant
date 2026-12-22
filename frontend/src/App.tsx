@@ -24,6 +24,7 @@ import { UsersPanel } from './panels/settings/UsersPanel'
 import { VCentersPanel } from './panels/settings/VCentersPanel'
 import { AlertRulesPanel } from './panels/settings/AlertRulesPanel'
 import { PluginsPanel } from './panels/settings/PluginsPanel'
+import type { SnapshotToOpen } from './panels/timeline/TimelineEvidenceView'
 import { AlertHistoryPanel } from './panels/alerts/AlertHistoryPanel'
 import { SummaryPanel } from './panels/summary/SummaryPanel'
 import { IncidentsPanel, type IncidentsPanelHandle } from './panels/incidents/IncidentsPanel'
@@ -110,8 +111,10 @@ export default function App() {
   >(null)
   const [metricsReplayNonce, setMetricsReplayNonce] = useState(0)
   const incidentsRef = useRef<IncidentsPanelHandle>(null)
-  const [snapshotToOpen, setSnapshotToOpen] = useState<{ id: string; nonce: number } | null>(null)
+  const [snapshotToOpen, setSnapshotToOpen] = useState<SnapshotToOpen | null>(null)
   const snapshotNonce = useRef(0)
+  /** 材料の区画の「通知履歴に戻る」で戻る通知の行（通知履歴のパネルがフォーカスを移したら消す）。 */
+  const [evidenceReturn, setEvidenceReturn] = useState<number | null>(null)
   /** チャットのタブへ渡す期間・vCenter。`nonce` が変わるたびにチャット側で差し替える。 */
   const [chatHandoff, setChatHandoff] = useState<ChatHandoffInput | null>(null)
   const chatHandoffNonce = useRef(0)
@@ -261,8 +264,9 @@ export default function App() {
     [setTab],
   )
 
-  const openIncidentSnapshot = useCallback((id: string) => {
-    setSnapshotToOpen({ id, nonce: ++snapshotNonce.current })
+  /** スナップショットをタイムラインで開く（インシデントから。通知履歴の「発火時の材料」からは通知の行の ID を付ける）。 */
+  const openSnapshotInTimeline = useCallback((id: string, alertId?: number) => {
+    setSnapshotToOpen({ id, nonce: ++snapshotNonce.current, alertId })
     setMountedMainTabs((prev) => (prev.has('timeline') ? prev : new Set(prev).add('timeline')))
     window.location.hash = buildAppHash('timeline')
     setTab('timeline')
@@ -270,6 +274,16 @@ export default function App() {
   }, [setTab])
 
   const clearSnapshotToOpen = useCallback(() => setSnapshotToOpen(null), [])
+
+  const returnToAlertHistory = useCallback((alertId: number) => {
+    setEvidenceReturn(alertId)
+    setMountedMainTabs((prev) => (prev.has('alerts') ? prev : new Set(prev).add('alerts')))
+    window.location.hash = buildAppHash('alerts')
+    setTab('alerts')
+    setShowHelp(false)
+  }, [setTab])
+
+  const clearEvidenceReturn = useCallback(() => setEvidenceReturn(null), [])
 
   const openChatWithRange = useCallback(
     (focus: ChatHandoff) => {
@@ -319,6 +333,7 @@ export default function App() {
               active={active}
               snapshotToOpen={snapshotToOpen}
               onSnapshotOpenRequested={clearSnapshotToOpen}
+              onBackToAlertHistory={returnToAlertHistory}
               onOpenSnapshotInMetrics={(item) => openMetricsReplay({ item })}
               onOpenInMetrics={(focus) => openMetricsReplay({ focus })}
               onOpenInChat={canChat ? openChatWithRange : undefined}
@@ -332,7 +347,7 @@ export default function App() {
         id: 'incidents',
         label: 'インシデント',
         panelLabel: 'インシデント',
-        render: (_onError, active) => <IncidentsPanel active={active} canRunDiagnostics={canManageDiagnostics} ref={incidentsRef} onOpenSnapshot={openIncidentSnapshot} />,
+        render: (_onError, active) => <IncidentsPanel active={active} canRunDiagnostics={canManageDiagnostics} ref={incidentsRef} onOpenSnapshot={openSnapshotInTimeline} />,
       },
       {
         id: 'events',
@@ -366,7 +381,10 @@ export default function App() {
         id: 'alerts',
         label: '通知履歴',
         panelLabel: '通知履歴',
-        render: (onError, active) => <AlertHistoryPanel onError={onError} active={active} />,
+        render: (onError, active) => (
+          <AlertHistoryPanel onError={onError} active={active} onOpenEvidence={openSnapshotInTimeline}
+            evidenceReturn={evidenceReturn} onEvidenceReturned={clearEvidenceReturn} />
+        ),
       },
       {
         id: 'digests',
@@ -409,6 +427,7 @@ export default function App() {
       backFromEntity,
       canChat,
       canManageDiagnostics,
+      clearEvidenceReturn,
       clearSnapshotToOpen,
       chatHandoff,
       clearChatHandoff,
@@ -416,9 +435,11 @@ export default function App() {
       metricsReplaySource,
       navigateFromSearch,
       openChatWithRange,
-      openIncidentSnapshot,
+      evidenceReturn,
       openMetricsReplay,
+      openSnapshotInTimeline,
       retention,
+      returnToAlertHistory,
       snapshotToOpen,
     ],
   )

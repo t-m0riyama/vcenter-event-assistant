@@ -36,16 +36,20 @@ const statesSchema = z.object({
 export const TASK_ROW_LIMIT = 100
 
 /**
- * スナップショットを開く頼み（一覧の行・インシデントから）。TimelinePanel の 1 つの入口で作り、開くたびに n を進める。
- * 閉じた材料の区画は、n が進んだら（どこから開き直しても）また出す。
+ * スナップショットを開く頼み（一覧の行・インシデント・通知履歴から）。TimelinePanel の 1 つの入口で作り、開くたびに n を進める。
+ * 閉じた材料の区画は、n が進んだら（どこから開き直しても）また出す。通知履歴から開いたときだけ、戻る先の通知の行の ID を持つ。
  */
-export type SnapshotOpen = { id: string; n: number }
+export type SnapshotOpen = { id: string; n: number; alertId?: number }
+
+/** ほかのタブ（インシデント・通知履歴）から TimelinePanel への開く頼み。nonce が変わるたびに開く。 */
+export type SnapshotToOpen = { id: string; nonce: number; alertId?: number }
 
 /** 読み込みの結果。missing は材料の行が無い（手動の保存など）、gone はスナップショットそのものが無い。 */
 type Outcome = { view: AlertEvidenceView } | { error: 'missing' | 'gone' | 'failed' }
 type Loaded = { key: string; outcome: Outcome; readAt: string }
 
 const FAILURE_TEXT = {
+  missing: 'このスナップショットには、発火時の材料の記録がありません。',
   gone: 'このスナップショットはもうありません（削除されたか、保存の期間を過ぎた可能性があります）。',
   failed: '発火時の材料を読み込めませんでした。通信かサーバーの失敗です。「読み直す」で読み直せます。',
 } as const
@@ -53,10 +57,10 @@ const FAILURE_TEXT = {
 /**
  * 発火時の材料（Issue #577 の PR F2b）。選んだスナップショットの材料を読み、報告書と同じ行と、集めた時点の
  * 実行中のタスク・対象の状態の表を出す。今の値として引き直さない。材料の行の無いスナップショット（手動の保存）は
- * 何も出さない。区画の時刻は報告書の行と同じ書き方
+ * 何も出さない（通知履歴から開いたときは、そうと書く）。区画の時刻は報告書の行と同じ書き方
  * （{@link formatReportTime}）にそろえる。チャット（LLM）には渡さない（この区画の中だけで使う）。
  */
-export function TimelineEvidenceView({ snapshotId, item, label, timeZone, onClose, opened }: {
+export function TimelineEvidenceView({ snapshotId, item, label, timeZone, onClose, opened, fromAlertHistory = false }: {
   snapshotId: string | null
   /**
    * このスナップショットを開いた頼みの回数（{@link SnapshotOpen} の n）。開き直すたびに今の材料を読み直す（一覧の行は
@@ -68,11 +72,13 @@ export function TimelineEvidenceView({ snapshotId, item, label, timeZone, onClos
   /** どのスナップショットの材料か（見出しに添える）。条件を変えて一覧が変わっても、区画の持ち主が分かるように。 */
   label?: string
   timeZone: string
-  /** 区画を閉じる（「閉じる」）。 */
+  /** 通知履歴から開いたか。開くたびに見出しへフォーカスを移し、材料の行が無いことも書く。 */
+  fromAlertHistory?: boolean
+  /** 区画を閉じる（「閉じる」・「通知履歴に戻る」）。 */
   onClose?: { label: string; run: () => void }
 }) {
   const [reloads, setReloads] = useState(0)
-  const wanted = snapshotId !== null && (item === undefined || item.capture_status != null)
+  const wanted = snapshotId !== null && (fromAlertHistory || item === undefined || item.capture_status != null)
   // 一覧の収集の状態が進んだら・開き直したら・読み直しを押したら、読み直す
   const key = wanted
     ? [snapshotId, timeZone, item?.capture_status ?? '', String(item?.evidence_saved ?? ''), opened ?? '', reloads].join('\n')
@@ -94,17 +100,24 @@ export function TimelineEvidenceView({ snapshotId, item, label, timeZone, onClos
     return () => controller.abort()
   }, [key, snapshotId, timeZone])
 
+  const heading = useRef<HTMLHeadingElement>(null)
+  const focusOpen = fromAlertHistory && snapshotId !== null ? opened : undefined
+  useEffect(() => {
+    if (focusOpen === undefined || !heading.current) return
+    return focusAndKeepInView(heading.current)
+  }, [focusOpen])
+
   const current = loaded !== null && loaded.key === key ? loaded : null
   const outcome = current?.outcome
-  // 材料の行が無い（手動の保存など）ときは区画を出さない
-  if (key === null || (outcome && 'error' in outcome && outcome.error === 'missing')) return null
+  // 材料の行が無い（手動の保存など）ときは区画を出さない。通知履歴から開いたときは、無いことを書く
+  if (key === null || (!fromAlertHistory && outcome && 'error' in outcome && outcome.error === 'missing')) return null
   const view = outcome && 'view' in outcome ? outcome.view : null
   // 一覧に無い（条件を変えた・21 件目以降）ときも持ち主が分かるよう、呼び名が無ければ発火の時刻を添える
   const owner = label ?? (view ? `発火 ${formatReportTime(view.fired_at, timeZone)}` : undefined)
   return (
     <section className="timeline-evidence" aria-labelledby="timeline-evidence-title" aria-busy={current === null}>
       <div className="timeline-evidence__head">
-        <h4 id="timeline-evidence-title" className="timeline-evidence__title">
+        <h4 id="timeline-evidence-title" ref={heading} tabIndex={-1} className="timeline-evidence__title">
           発火時の材料{owner ? `（${owner}）` : ''}
         </h4>
         <span className="timeline-evidence__read">
@@ -132,6 +145,28 @@ export function TimelineEvidenceView({ snapshotId, item, label, timeZone, onClos
       )}
     </section>
   )
+}
+
+/**
+ * 見出しへフォーカスを移す。区画はタイムラインの下の方にあり、開いた後に上の欄が読み込まれて押し流されるので、利用者が
+ * 何か操作するまでは、画面の外へ出たら見えるところへ戻す。
+ */
+function focusAndKeepInView(heading: HTMLElement): () => void {
+  heading.focus()
+  if (typeof ResizeObserver === 'undefined') return () => {}
+  const observer = new ResizeObserver(() => {
+    if (document.activeElement !== heading) return stop()
+    const { top, bottom } = heading.getBoundingClientRect()
+    if (top < 0 || bottom > window.innerHeight) heading.scrollIntoView({ block: 'start' })
+  })
+  const events = ['wheel', 'touchmove', 'pointerdown', 'keydown'] as const
+  const stop = () => {
+    observer.disconnect()
+    for (const type of events) document.removeEventListener(type, stop)
+  }
+  observer.observe(document.body)
+  for (const type of events) document.addEventListener(type, stop, { passive: true })
+  return stop
 }
 
 /** 集めた節だけを読む。集めていない・無い節は null、集めたのに形が違う節は 'unreadable'。 */
