@@ -78,7 +78,7 @@ export type EntityIncidents = z.infer<typeof entityIncidentsSchema>
 export const incidentEntrySchema = z.object({
   id: integer,
   incident_id: uuid,
-  kind: z.enum(['note', 'change', 'link', 'diagnostic']),
+  kind: z.enum(['note', 'llm', 'change', 'link', 'diagnostic']),
   body: z.string(),
   author: z.string(),
   created_at: timestamp,

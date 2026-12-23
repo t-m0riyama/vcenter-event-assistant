@@ -53,7 +53,9 @@ TABLE_LIMIT = 100
 
 _STATUS_LABELS = {"open": "対応中", "monitoring": "様子見", "resolved": "解決"}
 _LEVEL_LABELS = {"critical": "クリティカル", "error": "エラー", "warning": "警告"}
-_ENTRY_KIND_LABELS = {"note": "メモ", "change": "項目の変更", "link": "紐付けの変更", "diagnostic": "診断"}
+_ENTRY_KIND_LABELS = {
+    "note": "メモ", "llm": "LLM の文（写し）", "change": "項目の変更", "link": "紐付けの変更", "diagnostic": "診断",
+}
 _RUN_STATUS_LABELS = {"succeeded": "成功", "failed": "失敗", "error": "エラー"}
 # 診断の実行で資料に入れる列。出力（stdout・stderr）、コマンドライン、引数、接続先（SSH のホスト・ポート・
 # ユーザー名）は入れない（案 9 の計画書 10 章。出力には IP アドレスや WWN が入り、匿名化で伏せられない）。
@@ -202,9 +204,10 @@ def _header(incident: IncidentDetail, zone: ZoneInfo, exported_at: datetime) -> 
 
 def _overview(incident: IncidentDetail) -> list[str]:
     notes = sum(entry.kind == "note" for entry in incident.entries)
+    copies = sum(entry.kind == "llm" for entry in incident.entries)
     deleted = sum(entry.deleted_at is not None for entry in incident.entries)
     return [
-        f"- 経過: {len(incident.entries)} 件（メモ {notes} 件、削除した行 {deleted} 件）",
+        f"- 経過: {len(incident.entries)} 件（メモ {notes} 件、LLM の文の写し {copies} 件、削除した行 {deleted} 件）",
         f"- 紐付けたイベント: {len(incident.events)} 件",
         f"- 紐付けた通知: {len(incident.alerts)} 件",
         f"- 紐付けたログ: {len(incident.logs)} 件",

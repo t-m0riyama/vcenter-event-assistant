@@ -26,6 +26,7 @@ import { IncidentDiagnostics } from './IncidentDiagnostics'
 const STALE_MESSAGE = 'ほかの人が更新しました。再読み込みしてください'
 const ENTRY_KIND_LABELS: Record<IncidentDetail['entries'][number]['kind'], string> = {
   note: 'メモ',
+  llm: 'LLM の文（写し）',
   change: '項目の変更',
   link: '紐付けの変更',
   diagnostic: '診断',
