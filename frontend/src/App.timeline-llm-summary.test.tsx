@@ -11,7 +11,7 @@ vi.mock('./panels/metrics/MetricsPanel', () => ({ MetricsPanel: () => <div /> })
 vi.mock('./panels/chat/ChatPanel', () => ({ ChatPanel: () => <div /> }))
 
 import App from './App'
-import { INCIDENT_ID, INCIDENT_LIST, INCIDENT_TITLE } from './test/incidentFixtures'
+import { INCIDENT_DETAIL, INCIDENT_ID, INCIDENT_LIST, INCIDENT_TITLE } from './test/incidentFixtures'
 import { emptyViewResponse, jsonResponse } from './test/timelineViewFixtures'
 
 const SECTION = 'LLM で要約'
@@ -53,6 +53,7 @@ describe('App: タイムラインの LLM の要約の区画（Issue #555 の PR 
       if (url.endsWith('/api/incident-timeline/view') && init?.method === 'POST') {
         return (holdView ?? Promise.resolve()).then(() => jsonResponse(emptyViewResponse()))
       }
+      if (url === `/api/incidents/${INCIDENT_ID}`) return Promise.resolve(jsonResponse(INCIDENT_DETAIL))
       if (url.includes('/api/incidents?')) return Promise.resolve(jsonResponse(INCIDENT_LIST))
       return Promise.resolve(jsonResponse([]))
     }))
@@ -94,5 +95,25 @@ describe('App: タイムラインの LLM の要約の区画（Issue #555 の PR 
     await screen.findByText(/読み込んだ期間/, {}, { timeout: 10_000 })
     expect(screen.queryByRole('region', { name: SECTION })).toBeNull()
     expect(sectionRequests()).toEqual([])
+  })
+
+  const OPEN = 'タイムラインの「LLM で要約」を開く'
+  it('インシデントの詳細から開くと、そのインシデントを選んだ状態で区画の見出しへ移る（PR F2b）', async () => {
+    window.history.replaceState(null, '', `/#/incidents/${INCIDENT_ID}`)
+    renderAs('operator')
+    fireEvent.click(await screen.findByRole('button', { name: OPEN }, { timeout: 10_000 }))
+    const section = await screen.findByRole('region', { name: SECTION }, { timeout: 10_000 })
+    await waitFor(() => expect(within(section).getByRole('combobox', { name: 'インシデント' })).toHaveValue(INCIDENT_ID))
+    expect(within(section).getByRole('heading', { name: SECTION })).toHaveFocus()
+    expect(window.location.hash).toMatch(/^#\/timeline/)
+  })
+
+  it.each([['viewer', true], ['operator', false]] as const)('詳細から開く操作は、%s（機能を使える: %s）には出さない', async (role, available) => {
+    timeoutKey = available
+    window.history.replaceState(null, '', `/#/incidents/${INCIDENT_ID}`)
+    renderAs(role)
+    await screen.findByRole('heading', { name: INCIDENT_TITLE }, { timeout: 10_000 })
+    await waitFor(() => expect(urls.some((url) => url.includes('/api/config'))).toBe(true))
+    expect(screen.queryByRole('button', { name: OPEN })).toBeNull()
   })
 })

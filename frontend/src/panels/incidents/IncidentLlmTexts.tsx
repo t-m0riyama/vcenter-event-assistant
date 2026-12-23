@@ -5,15 +5,17 @@ import {
   deleteIncidentLlmText, INCIDENT_LLM_OLD_SERVER, incidentLlmReadErrorMessage, incidentLlmReadSignal, listIncidentLlmTexts,
 } from '../../api/incidentLlmTexts'
 import type { IncidentDetail } from '../../api/schemas/incidents'
-import type { IncidentLlmEvidence, IncidentLlmTextSummary } from '../../api/schemas/incidentLlmTexts'
+import type { IncidentLlmEvidence, IncidentLlmText, IncidentLlmTextSummary } from '../../api/schemas/incidentLlmTexts'
 import type { ConfirmOptions } from '../../components/ConfirmDialog'
 import { ListState } from '../../components/ListState'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { useListLoad } from '../../hooks/useListLoad'
 import { toErrorMessage } from '../../utils/errors'
+import type { LlmSectionKey } from '../timeline/LlmResult'
 import { incidentRowOfEvidence } from './incidentEvidence'
 import { INCIDENT_LLM_KIND_LABELS } from './incidentLabels'
+import { llmSectionText } from './llmCopy'
 import { incidentRowId, revealIncidentRow } from './revealIncidentRow'
 import { SavedLlmTextRow } from './SavedLlmTextRow'
 
@@ -38,6 +40,8 @@ function deleteConfirm(name: string): ConfirmOptions {
   }
 }
 
+export type LlmCopyTarget = 'summary' | 'entry'
+
 /** 一覧の表示中の分。`unsupported` は、経路の無い古いサーバー（404）。 */
 type Loaded = { items: IncidentLlmTextSummary[]; unsupported: boolean }
 const EMPTY: Loaded = { items: [], unsupported: false }
@@ -48,11 +52,17 @@ const EMPTY: Loaded = { items: [], unsupported: false }
  * 出す・出さないと読み直しの規則は、チャットのタブの一覧（SavedLlmTexts）と同じ（計画書 7.2）。機能の設定と LLM の設定は
  * 見ず、保存済みの行があれば出す。一度出した区画は、削除や読み直しで 0 件になっても残す。
  */
-export function IncidentLlmTexts({ incident, active, canDelete, timeZone, onReload, onMissing }: {
+export function IncidentLlmTexts({ incident, active, canDelete, timeZone, revision, busy, onCopy, onReload, onMissing }: {
   incident: IncidentDetail
   active: boolean
   canDelete: boolean
   timeZone: string
+  /** 変わったら一覧を読み直す（写す元の文が消えていたとき）。 */
+  revision: number
+  /** 詳細の書き込みの間は、写す操作を止める。 */
+  busy: boolean
+  /** 区画の文を要約欄か経過の入力欄へ入れる（operator 以上。出さないときは undefined）。 */
+  onCopy?: (target: LlmCopyTarget, source: { textId: number; name: string }, body: string) => void
   /** 「一覧を読み直す」で、根拠の行を照らし合わせる詳細も裏で読み直す。読めなければ false。 */
   onReload: () => Promise<boolean>
   onMissing: () => void
@@ -82,7 +92,7 @@ export function IncidentLlmTexts({ incident, active, canDelete, timeZone, onRelo
   const list = useListLoad<Loaded & { announce: boolean }>(
     active
       ? {
-          key: incident.id,
+          key: `${incident.id}:${revision}`,
           fetch: async (signal) => {
             const announce = announceReload.current
             announceReload.current = false
@@ -157,6 +167,18 @@ export function IncidentLlmTexts({ incident, active, canDelete, timeZone, onRelo
     )
   }
 
+  const sectionActions = onCopy && ((key: LlmSectionKey, label: string, text: IncidentLlmText) => (
+    <div className="saved-llm-texts__actions">
+      {([['summary', '要約欄へ入れる'], ['entry', '経過の入力欄へ入れる']] as const).map(([target, action]) => (
+        <button key={target} type="button" className="btn btn--gray" aria-label={`${label}を${action}`}
+          aria-disabled={busy ? 'true' : undefined}
+          onClick={() => {
+            if (!busy) onCopy(target, { textId: text.id, name: nameOf(text) }, llmSectionText(text, key, label))
+          }}>{action}</button>
+      ))}
+    </div>
+  ))
+
   const [shown, setShown] = useState(false)
   if (!shown && (items.length > 0 || list.status === 'error')) setShown(true)
   if (!shown) return null
@@ -201,7 +223,7 @@ export function IncidentLlmTexts({ incident, active, canDelete, timeZone, onRelo
               item={item}
               timeZone={timeZone}
               toggleId={toggleId(item.id)}
-              result={{ renderEvidence, evidenceHint: EVIDENCE_HINT }}
+              result={{ renderEvidence, evidenceHint: EVIDENCE_HINT, sectionActions }}
               actions={canDelete && (
                 <button
                   id={deleteId(item.id)}

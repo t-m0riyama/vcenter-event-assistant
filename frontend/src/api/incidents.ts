@@ -35,8 +35,10 @@ export async function patchIncident(id: string, body: IncidentPatch) {
   return incidentDetailSchema.parse(await apiPatch<unknown>(detailPath(id), incidentPatchSchema.parse(body)))
 }
 
-export async function addIncidentEntry(id: string, body: string) {
-  return incidentEntrySchema.parse(await apiPost<unknown>(`${detailPath(id)}/entries`, incidentEntryCreateSchema.parse({ body })))
+/** 経過を足す。`llmTextId` を添えると、その LLM の文の写し（`kind="llm"`）として保存される（計画書 5.5）。 */
+export async function addIncidentEntry(id: string, body: string, llmTextId?: number, signal?: AbortSignal) {
+  const request = incidentEntryCreateSchema.parse({ body, ...(llmTextId !== undefined && { llm_text_id: llmTextId }) })
+  return incidentEntrySchema.parse(await apiPost<unknown>(`${detailPath(id)}/entries`, request, undefined, signal))
 }
 
 /**

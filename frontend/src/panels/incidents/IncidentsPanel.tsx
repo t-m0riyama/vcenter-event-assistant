@@ -43,11 +43,12 @@ const DISCARD_DRAFT_CONFIRM: ConfirmOptions = {
 
 export type IncidentsPanelHandle = { showList: () => void }
 
-export function IncidentsPanel({ active, canRunDiagnostics, ref, onOpenSnapshot }: {
+export function IncidentsPanel({ active, canRunDiagnostics, ref, onOpenSnapshot, onSummarize }: {
   active: boolean
   canRunDiagnostics: boolean
   ref?: Ref<IncidentsPanelHandle>
   onOpenSnapshot: (id: string) => void
+  onSummarize?: (incident: IncidentDetail) => void
 }) {
   const [id, setId] = useState(() => incidentIdFromHash(window.location.hash))
   // 履歴で表示する詳細が変わっても、診断のダイアログを開いている詳細は保持する。
@@ -120,7 +121,7 @@ export function IncidentsPanel({ active, canRunDiagnostics, ref, onOpenSnapshot 
       {detailIds.map((detailId) => (
         <div key={detailId} hidden={!active || detailId !== id}>
           <IncidentDetailView ref={detailId === id ? draftRef : null} id={detailId} active={active && detailId === id}
-            canRunDiagnostics={canRunDiagnostics} onBack={back} onOpenSnapshot={onOpenSnapshot}
+            canRunDiagnostics={canRunDiagnostics} onBack={back} onOpenSnapshot={onOpenSnapshot} onSummarize={onSummarize}
             onDiagnosticDialog={(open) => setDiagnosticIds((ids) =>
               open ? [...ids, detailId] : ids.filter((openedId) => openedId !== detailId)
             )} />
@@ -255,13 +256,14 @@ function LinkCounts({ counts }: { counts: readonly (readonly [string, number])[]
   ))
 }
 
-function IncidentDetailView({ ref, id, active, canRunDiagnostics, onBack, onOpenSnapshot, onDiagnosticDialog }: {
+function IncidentDetailView({ ref, id, active, canRunDiagnostics, onBack, onOpenSnapshot, onSummarize, onDiagnosticDialog }: {
   ref: Ref<IncidentDraftHandle>
   id: string
   active: boolean
   canRunDiagnostics: boolean
   onBack: (exit?: DetailExit) => void
   onOpenSnapshot: (id: string) => void
+  onSummarize?: (incident: IncidentDetail) => void
   onDiagnosticDialog: (open: boolean) => void
 }) {
   const [detail, setDetail] = useState<IncidentDetail | null>(null)
@@ -339,6 +341,7 @@ function IncidentDetailView({ ref, id, active, canRunDiagnostics, onBack, onOpen
           onDeleted={() => setExit('deleted')}
           onMissing={() => setExit('missing')}
           onOpenSnapshot={onOpenSnapshot}
+          onSummarize={onSummarize}
         />
       ) : error ? (
         <>
