@@ -138,3 +138,21 @@ it('障害パターン以外のルールに付けた grouping は読み込まな
     expect(result.error?.issues[0].path).toEqual(['rules', 0, 'config', 'grouping'])
   }
 })
+
+describe('続いた時間の条件（Issue #576 の A2）', () => {
+  const row = (config: Record<string, unknown>) => ({
+    id: 1, name: 'CPU', rule_type: 'metric_threshold' as const, is_enabled: true, alert_level: 'warning' as const,
+    config: { metric_key: 'host.cpu.usage_pct', threshold: 90, ...config },
+    created_at: '2026-12-23T00:00:00Z', revision: '81d535f3-9d2b-4050-a276-284566833a48',
+  })
+
+  it('書き出しと読み込みで落とさない', () => {
+    const payload = buildAlertRulesExportPayload([row({ for_minutes: 10, resolve_minutes: 5 })])
+    const file = alertRulesFileSchema.parse(JSON.parse(JSON.stringify(payload)))
+    expect(file.rules[0].config).toMatchObject({ for_minutes: 10, resolve_minutes: 5 })
+  })
+
+  it('前の版の使えない値が残ったルールがあっても、全体を書き出せる', () => {
+    expect(buildAlertRulesExportPayload([row({ for_minutes: '10' })]).rules[0].config.for_minutes).toBe('10')
+  })
+})

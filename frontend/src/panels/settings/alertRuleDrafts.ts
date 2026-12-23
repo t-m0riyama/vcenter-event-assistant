@@ -15,6 +15,7 @@
  */
 
 import type { AlertRuleRow } from '../../api/schemas'
+import { durationText, sameDuration } from './alertRuleDurations'
 
 export type AlertLevel = 'critical' | 'error' | 'warning'
 
@@ -32,6 +33,9 @@ export interface EditDraft {
   grouping: AlertRuleGrouping
   /** 発火の時点の材料を保存するか（Issue #577）。設定の値が JSON の true のときだけ真。 */
   capture_evidence: boolean
+  /** 続いた時間の条件（Issue #576）。欄の文字のまま持つ（`alertRuleDurations.ts`）。 */
+  for_minutes: string
+  resolve_minutes: string
 }
 
 export interface AlertRuleDraftSource {
@@ -49,6 +53,8 @@ export interface AlertRuleDraftSource {
     pattern_ids?: string[]
     grouping?: unknown
     capture_evidence?: unknown
+    for_minutes?: unknown
+    resolve_minutes?: unknown
   }
 }
 
@@ -92,6 +98,8 @@ export function editValuesFromRule(rule: AlertRuleDraftSource): EditDraft {
     pattern_ids: rule.config.pattern_ids ?? [],
     grouping: groupingOf(rule.config),
     capture_evidence: capturesEvidence(rule.config),
+    for_minutes: durationText(rule.config.for_minutes),
+    resolve_minutes: durationText(rule.config.resolve_minutes),
   }
 }
 
@@ -107,6 +115,12 @@ export function samePatternIds(left: readonly string[], right: readonly string[]
 
 function sameValue(left: EditDraft[keyof EditDraft] | undefined, right: EditDraft[keyof EditDraft]): boolean {
   return Array.isArray(left) && Array.isArray(right) ? samePatternIds(left, right) : left === right
+}
+
+/** 照合のときの比べ方。続いた時間は、書き方が違っても同じ時間なら同じとみなす（`１０` と 10、0 と空）。 */
+function sameSetting(field: keyof EditDraft, left: EditDraft[keyof EditDraft] | undefined, right: EditDraft[keyof EditDraft]): boolean {
+  if (field === 'for_minutes' || field === 'resolve_minutes') return sameDuration(String(left), String(right))
+  return sameValue(left, right)
 }
 
 /** 編集欄に出す値（サーバの値に、利用者が変えた項目だけを重ねる）。 */
@@ -193,7 +207,11 @@ export function reconcileAlertRuleDrafts(
     for (const field of fieldsOf(draft.edits)) {
       const mine = draft.edits[field]
       if (sameValue(mine, current[field])) continue
-      if (!sameValue(current[field], draft.base[field])) conflict = true
+      if (!sameSetting(field, current[field], draft.base[field])) {
+        // サーバの新しい値と同じか、元の値から変えていない（空の欄の 0 など）なら、利用者の変更ではない。
+        if (sameSetting(field, mine, current[field]) || sameSetting(field, mine, draft.base[field])) continue
+        conflict = true
+      }
       ;(edits as Record<string, unknown>)[field] = mine
     }
     const baseChanged = fieldsOf(current).some((field) => !sameValue(current[field], draft.base[field]))

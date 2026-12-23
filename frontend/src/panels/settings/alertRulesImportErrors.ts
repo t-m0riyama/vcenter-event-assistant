@@ -1,5 +1,6 @@
 import type { ZodIssue } from 'zod'
 
+import { durationImportError } from './alertRuleDurations'
 import { formatImportApiError } from './importExport/fastApiImportError'
 import { formatJsonFileParseError, zodIssuePathKey } from './importExport/formatJsonFileParseError'
 
@@ -74,6 +75,8 @@ export function formatAlertRulesImportApiError(err: unknown): string {
       if (unknown) return `未定義の障害パターン ID が指定されています（${unknown}）。`
       if (detailText?.includes('config.grouping must be')) return GROUPING_MESSAGE
       if (detailText?.includes('config.grouping is only for event_pattern')) return GROUPING_RULE_TYPE_MESSAGE
+      const duration = durationImportError(detailText)
+      if (duration) return duration
       return 'サーバーが送信内容を検証できませんでした。ルールの値（name、rule_type、alert_level、config）を確認してください。'
     },
   })
