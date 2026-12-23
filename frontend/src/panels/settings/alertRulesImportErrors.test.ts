@@ -47,3 +47,12 @@ describe('通知のまとめ方（grouping）のエラー', () => {
     )
   })
 })
+
+describe('続いた時間の条件のエラー（Issue #576 の A2）', () => {
+  it('HTTP 422 の詳細を日本語にする', () => {
+    const error = new ApiError('m', 422, null, null, 'metric_threshold config.for_minutes must be an integer in 0..1440')
+    expect(formatAlertRulesImportApiError(error)).toBe(
+      'for_minutes は 0〜1440 の整数（分）で指定してください（条件を付けないときは項目を消します）。',
+    )
+  })
+})
