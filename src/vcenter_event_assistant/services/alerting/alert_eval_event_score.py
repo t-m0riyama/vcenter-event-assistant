@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
+from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.db.models import AlertRule, AlertState, EventRecord
 from vcenter_event_assistant.db.session import session_scope
@@ -18,6 +20,25 @@ from vcenter_event_assistant.services.alerting.alert_eval_event_score_config imp
 )
 
 logger = logging.getLogger("vcenter_event_assistant.services.alerting.alert_eval")
+
+
+async def _update_unless_changed(session: AsyncSession, current: AlertState, values: dict[str, Any]) -> bool:
+    """行の状態が、この評価が読んだときのままなら更新する。読んだ後に手動の解消が確定していれば False。
+
+    False の鍵は通知も基準の時刻も進めず、次の評価に回す（解消済みの行に発火を登録したり、イベントを通知せずに
+    数え終えたりしない。Issue #698）。属性への代入は、id だけを条件に後から flush されるので使わない。
+    ``evaluate`` は、変更として残さずに ``current`` へ値を写す（0 行でも写すので、False の後は ``current`` を使わない）。
+    """
+    result = await session.execute(
+        update(AlertState)
+        .where(AlertState.id == current.id, AlertState.state == current.state)
+        .values(**values)
+        .execution_options(synchronize_session="evaluate")
+    )
+    if result.rowcount:
+        return True
+    logger.info("event_score state changed during evaluation; deferred rule_id=%s", current.rule_id)
+    return False
 
 
 async def evaluate_event_score_rule(
@@ -100,13 +121,13 @@ async def evaluate_event_score_rule(
                         last_notified_at=now,
                     )
                     session.add(notify_state)
+                    await session.flush()
                 else:
-                    current.state = "firing"
-                    current.fired_at = last_at
-                    current.last_notified_at = now
-                    current.resolved_at = None
+                    if not await _update_unless_changed(session, current, {
+                        "state": "firing", "fired_at": last_at, "last_notified_at": now, "resolved_at": None,
+                    }):
+                        continue
                     notify_state = current
-                await session.flush()
                 deps.queue_notify(
                     rule,
                     notify_state,
@@ -118,8 +139,10 @@ async def evaluate_event_score_rule(
                     },
                 )
                 firings += 1
-            elif current and current.state == "firing":
-                current.fired_at = last_at
+            elif current and current.state == "firing" and last_at > as_utc(current.fired_at):
+                # 最後に数えたイベントの時刻。しきい値の変更などで最新のイベントが外れても戻さない
+                # （戻すと、手で解消した後に、数え終えたイベントで再び発火する。Issue #698）。
+                await _update_unless_changed(session, current, {"fired_at": last_at})
 
         await deps.persist_pending(session)
 

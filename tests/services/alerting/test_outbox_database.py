@@ -2,13 +2,14 @@
 
 import asyncio
 import os
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from alembic import command
 from fastapi import HTTPException
-from sqlalchemy import select, text
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy import event, select, text
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from vcenter_event_assistant.api.routes.alerts import import_alert_rules, patch_alert_rule
 from vcenter_event_assistant.api.schemas.alerts import AlertRulesImportRequest, AlertRuleUpdate
@@ -21,11 +22,14 @@ from vcenter_event_assistant.db.models import (
     AlertNotificationOutbox,
     AlertRule,
     AlertState,
+    EventRecord,
+    VCenter,
 )
 from vcenter_event_assistant.db.session import get_engine, init_db, reset_db, session_scope
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.alerting.alert_eval_common import (
     PendingAlertNotification,
+    as_utc,
 )
 from vcenter_event_assistant.services.alerting import notification_outbox as outbox
 from vcenter_event_assistant.services.alerting.notification.email_channel import (
@@ -164,8 +168,6 @@ async def test_delivery_and_state_transaction_on_both_databases(database, monkey
     ):
         assert (await deliver_notifications(settings)).retrying == 1
     await reset_db()
-    from datetime import timedelta
-
     clock[0] += timedelta(seconds=60)
     with patch.object(
         EmailChannel,
@@ -318,3 +320,221 @@ async def test_alert_rule_revision_allows_only_one_concurrent_save(database):
         assert stored.revision != winner.revision
         assert stored.config == {}
         assert stored.alert_level == "critical"
+
+
+_SCORE_EVENT = "vim.event.HostConnectionLostEvent"
+
+
+async def _event_score_rule(settings) -> tuple[int, AlertEvaluator]:
+    await init_db(settings=settings)
+    async with session_scope(settings=settings) as session:
+        session.add(VCenter(name="vc", host="vc.test", username="u", password="p"))
+        rule = AlertRule(
+            name="score", rule_type="event_score", config={"threshold": 60, "cooldown_minutes": 10}
+        )
+        session.add(rule)
+        await session.flush()
+        return rule.id, AlertEvaluator(settings)
+
+
+async def _ingest_score_event(
+    settings, key: int, occurred_at: datetime, score: int = 70, *, vcenter_name: str = "vc"
+) -> None:
+    async with session_scope(settings=settings) as session:
+        vcenter = (await session.scalars(select(VCenter).where(VCenter.name == vcenter_name))).one()
+        session.add(
+            EventRecord(
+                vcenter_id=vcenter.id, occurred_at=occurred_at, event_type=_SCORE_EVENT,
+                vmware_key=key, notable_score=score,
+            )
+        )
+
+
+async def _score_state_and_history(settings) -> tuple[str, list[str]]:
+    """状態と、登録済みの通知の並び。履歴と送信待ちが同じ数であることも確かめる。"""
+    async with session_scope(settings=settings) as session:
+        state = (await session.scalars(select(AlertState))).one()
+        history = list(await session.scalars(select(AlertHistory.state).order_by(AlertHistory.id)))
+        outbox_rows = (await session.scalars(select(AlertNotificationOutbox))).all()
+        assert len(outbox_rows) == len(history)
+        return state.state, history
+
+
+async def test_event_score_stays_resolved_without_a_newer_event(database):
+    """手で解消した後、窓に残る数え終えたイベントだけでは発火も通知もしない（Issue #698）。"""
+    settings, _ = database
+    rule_id, evaluator = await _event_score_rule(settings)
+    await _ingest_score_event(settings, 1, utc_now() - timedelta(minutes=5))
+    await evaluator.evaluate_all()
+    assert await _score_state_and_history(settings) == ("firing", ["firing"])
+
+    await evaluator.resolve_event_alert_manually(rule_id, _SCORE_EVENT)
+    for _ in range(2):
+        assert (await evaluator.evaluate_all()).firings == 0
+    assert await _score_state_and_history(settings) == ("resolved", ["firing", "resolved"])
+
+
+async def test_event_score_absorbed_event_does_not_refire_after_manual_resolve(database):
+    """再通知の間隔の中で、知らせずに数えたイベントも、解消の後の発火の理由にしない（Issue #698）。"""
+    settings, _ = database
+    rule_id, evaluator = await _event_score_rule(settings)
+    await _ingest_score_event(settings, 1, utc_now() - timedelta(minutes=5))
+    await evaluator.evaluate_all()
+    await _ingest_score_event(settings, 2, utc_now() - timedelta(minutes=3))
+    await evaluator.evaluate_all()
+    assert await _score_state_and_history(settings) == ("firing", ["firing"])
+
+    await evaluator.resolve_event_alert_manually(rule_id, _SCORE_EVENT)
+    assert (await evaluator.evaluate_all()).firings == 0
+    assert await _score_state_and_history(settings) == ("resolved", ["firing", "resolved"])
+
+
+async def test_event_score_refires_for_an_event_before_the_resolve_ingested_after_it(database):
+    """解消の直前に起きて直後に取り込んだイベントは、再通知の間隔の中でも発火して通知する（Issue #698）。"""
+    settings, _ = database
+    rule_id, evaluator = await _event_score_rule(settings)
+    await _ingest_score_event(settings, 1, utc_now() - timedelta(minutes=5))
+    await evaluator.evaluate_all()
+    before_resolve = utc_now() - timedelta(minutes=1)
+    await evaluator.resolve_event_alert_manually(rule_id, _SCORE_EVENT)
+    await _ingest_score_event(settings, 2, before_resolve)
+
+    assert (await evaluator.evaluate_all()).firings == 1
+    assert await _score_state_and_history(settings) == ("firing", ["firing", "resolved", "firing"])
+    async with session_scope(settings=settings) as session:
+        assert (await session.scalars(select(AlertState))).one().resolved_at is None
+
+
+@pytest.mark.parametrize(
+    ("vcenter_name", "behind"),
+    [("late", timedelta(minutes=3)), ("vc", timedelta(0))],
+    ids=["other-vcenter-older", "same-time"],
+)
+async def test_event_score_does_not_refire_for_a_late_event_at_or_before_the_counted_time(
+    database, vcenter_name, behind
+):
+    """今の基準の限界: 数え終えた時刻以前のイベントは、解消の後に初めて届いても発火しない（Issue #698）。"""
+    settings, _ = database
+    rule_id, evaluator = await _event_score_rule(settings)
+    async with session_scope(settings=settings) as session:
+        session.add(VCenter(name="late", host="late.test", username="u", password="p"))
+    counted = utc_now() - timedelta(minutes=5)
+    await _ingest_score_event(settings, 1, counted)
+    await evaluator.evaluate_all()
+    await evaluator.resolve_event_alert_manually(rule_id, _SCORE_EVENT)
+    await _ingest_score_event(settings, 2, counted - behind, score=90, vcenter_name=vcenter_name)
+
+    assert (await evaluator.evaluate_all()).firings == 0
+    assert await _score_state_and_history(settings) == ("resolved", ["firing", "resolved"])
+
+
+async def test_event_score_counted_time_does_not_go_back(database):
+    """しきい値を上げて最新のイベントが外れても、数えた時刻は戻らず、戻した後に再発火しない（Issue #698）。"""
+    settings, _ = database
+    rule_id, evaluator = await _event_score_rule(settings)
+    await _ingest_score_event(settings, 1, utc_now() - timedelta(minutes=5), score=90)
+    await _ingest_score_event(settings, 2, utc_now() - timedelta(minutes=3), score=70)
+    await evaluator.evaluate_all()
+
+    async def set_threshold(value: int) -> None:
+        async with session_scope(settings=settings) as session:
+            rule = await session.get(AlertRule, rule_id)
+            rule.config = {**rule.config, "threshold": value}
+
+    await set_threshold(80)
+    await evaluator.evaluate_all()
+    await evaluator.resolve_event_alert_manually(rule_id, _SCORE_EVENT)
+    await set_threshold(60)
+    assert (await evaluator.evaluate_all()).firings == 0
+    assert await _score_state_and_history(settings) == ("resolved", ["firing", "resolved"])
+
+
+def _after_state_read(monkeypatch, action) -> None:
+    """次に ``alert_states`` を読んだ直後（書く前）に、``action`` を 1 回だけ別のセッションで確定させる。"""
+    original = AsyncSession.execute
+    pending = [action]
+
+    async def execute(self, statement, *args, **kwargs):
+        result = await original(self, statement, *args, **kwargs)
+        if pending and str(statement).startswith("SELECT alert_states."):
+            await pending.pop()()
+        return result
+
+    monkeypatch.setattr(AsyncSession, "execute", execute)
+
+
+async def _firing_with_an_uncounted_event(settings, *, renotify: bool) -> tuple[int, AlertEvaluator, datetime]:
+    """発火中の行と、まだ数えていない新しいイベント。``renotify`` なら再通知の間隔を過ぎている。"""
+    rule_id, evaluator = await _event_score_rule(settings)
+    await _ingest_score_event(settings, 1, utc_now() - timedelta(minutes=30))
+    await evaluator.evaluate_all()
+    if renotify:
+        async with session_scope(settings=settings) as session:
+            state = (await session.scalars(select(AlertState))).one()
+            state.last_notified_at = utc_now() - timedelta(minutes=20)
+    newer = utc_now() - timedelta(minutes=1)
+    await _ingest_score_event(settings, 2, newer)
+    return rule_id, evaluator, newer
+
+
+@pytest.mark.parametrize("renotify", [True, False], ids=["renotify", "absorb"])
+async def test_event_score_defers_when_manual_resolve_commits_after_its_read(database, monkeypatch, renotify):
+    """評価が読んだ後に手動の解消が確定したら、書かずに次の評価に回し、そこで発火して通知する（Issue #698）。"""
+    settings, _ = database
+    rule_id, evaluator, newer = await _firing_with_an_uncounted_event(settings, renotify=renotify)
+    _after_state_read(monkeypatch, lambda: evaluator.resolve_event_alert_manually(rule_id, _SCORE_EVENT))
+
+    assert (await evaluator.evaluate_all()).firings == 0
+    assert await _score_state_and_history(settings) == ("resolved", ["firing", "resolved"])
+    async with session_scope(settings=settings) as session:
+        assert as_utc((await session.scalars(select(AlertState))).one().fired_at) < newer
+
+    assert (await evaluator.evaluate_all()).firings == 1
+    assert await _score_state_and_history(settings) == ("firing", ["firing", "resolved", "firing"])
+
+
+@pytest.mark.parametrize("renotify", [True, False], ids=["renotify", "absorb"])
+async def test_event_score_evaluation_commits_before_the_manual_resolve_writes(database, monkeypatch, renotify):
+    """手動の解消が読んだ後に評価が確定したら、評価の後に解消した形になり、同じイベントで再発火しない。"""
+    settings, _ = database
+    rule_id, evaluator, newer = await _firing_with_an_uncounted_event(settings, renotify=renotify)
+    _after_state_read(monkeypatch, evaluator.evaluate_all)
+
+    await evaluator.resolve_event_alert_manually(rule_id, _SCORE_EVENT)
+    expected = ("resolved", ["firing", *(["firing"] if renotify else []), "resolved"])
+    assert await _score_state_and_history(settings) == expected
+    async with session_scope(settings=settings) as session:
+        assert as_utc((await session.scalars(select(AlertState))).one().fired_at) == newer
+    assert (await evaluator.evaluate_all()).firings == 0
+    assert await _score_state_and_history(settings) == expected
+
+
+@pytest.mark.parametrize("renotify", [True, False], ids=["renotify", "absorb"])
+async def test_event_score_updates_the_state_row_once(database, renotify):
+    """条件つきの UPDATE の後に、ORM の flush が条件なしの UPDATE を重ねない。"""
+    settings, _ = database
+    _, evaluator, newer = await _firing_with_an_uncounted_event(settings, renotify=renotify)
+    updates: list[str] = []
+
+    def record(_conn, _cursor, statement, *_args) -> None:
+        if statement.startswith("UPDATE alert_states"):
+            updates.append(statement)
+
+    async with session_scope(settings=settings) as session:
+        notified_before = as_utc((await session.scalars(select(AlertState))).one().last_notified_at)
+    engine = get_engine(settings=settings).sync_engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        await evaluator.evaluate_all()
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert len(updates) == 1 and "alert_states.state = " in updates[0]
+    async with session_scope(settings=settings) as session:
+        state = (await session.scalars(select(AlertState))).one()
+        assert (state.state, as_utc(state.fired_at)) == ("firing", newer)
+        # 再通知の間隔は last_notified_at から数える。通知したときだけ進む。
+        assert (as_utc(state.last_notified_at) > notified_before) is renotify
+        histories = list(await session.scalars(select(AlertHistory).order_by(AlertHistory.id)))
+    assert len(histories) == (2 if renotify else 1)
+    if renotify:
+        assert as_utc(histories[-1].occurred_at) == newer

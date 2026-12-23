@@ -72,21 +72,27 @@ def event_score_should_notify(
     now: datetime,
     cooldown_minutes: int,
 ) -> bool:
-    """イベントスコアアラートの再通知許可判定（クールダウン）。
+    """イベントスコアアラートの発火・再通知の許可判定。
+
+    resolved の後は、最後に数えたイベントより新しいイベントがあるときだけ許可する（Issue #698）。解消の時刻とは
+    比べない。vCenter とアプリの時計のずれに左右され、解消の直前に起きて直後に取り込んだイベントを見落とすため。
 
     Args:
-        current_state: 現在のアラート状態。未評価（None）または resolved 後は最初の検知として通知許可。
+        current_state: 現在のアラート状態。未評価（None）は最初の検知として通知許可。resolved 後はクールダウンを見ない。
         last_notified_at: 直近通知時刻。
         last_qualifying_at: 集約済み qualifying の最新発生時刻。
-        last_fired_qualifying_at: 直近通知時点の qualifying 発生時刻（firing 中の fired_at）。
+        last_fired_qualifying_at: 最後に数えた qualifying の発生時刻（``AlertState.fired_at``）。
+            クールダウン中に通知せず数えたイベントを含み、手動の解消では変わらない。
         now: 判定基準時刻。
         cooldown_minutes: firing 連続時の再通知までの最短間隔。
 
     Returns:
         通知すべきとき True。
     """
-    if current_state is None or current_state == "resolved":
+    if current_state is None:
         return True
+    if current_state == "resolved":
+        return last_fired_qualifying_at is None or last_qualifying_at > last_fired_qualifying_at
     if last_notified_at is None:
         return True
     if last_fired_qualifying_at is not None and last_qualifying_at <= last_fired_qualifying_at:
