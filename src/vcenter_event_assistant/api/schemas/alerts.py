@@ -11,6 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, UUID4, model_validator
 
 from vcenter_event_assistant.services.alerting.alert_eval_common import EVENT_PATTERN_GROUPINGS
+from vcenter_event_assistant.services.alerting.metric_run import MAX_DURATION_MINUTES, METRIC_DURATION_KEYS
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 
 
@@ -43,6 +44,14 @@ def validate_alert_rule_config(rule_type: str, cfg: dict) -> dict:
     # まとめ方（Issue #573 の PR F）は障害パターンのルールだけの設定。ほかの種類では効かないので受け付けない。
     if rule_type != "event_pattern" and "grouping" in cfg:
         raise ValueError("config.grouping is only for event_pattern rules")
+    # 続いた時間の条件（Issue #576 の PR A1）はメトリクスのルールだけの設定。まとめ方と同じく、ほかの種類では断る。
+    for key in METRIC_DURATION_KEYS:
+        if key not in cfg:
+            continue
+        if rule_type != "metric_threshold":
+            raise ValueError(f"config.{key} is only for metric_threshold rules")
+        if type(cfg[key]) is not int or not 0 <= cfg[key] <= MAX_DURATION_MINUTES:
+            raise ValueError(f"metric_threshold config.{key} must be an integer in 0..{MAX_DURATION_MINUTES}")
     if rule_type == "metric_threshold":
         if "metric_key" not in cfg or not isinstance(cfg.get("metric_key"), str) or not cfg["metric_key"].strip():
             raise ValueError("metric_threshold config requires non-empty string metric_key")

@@ -2,6 +2,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Annotated, Any, get_args
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -37,6 +38,7 @@ from vcenter_event_assistant.services.alert_evidence_report import CaptureState,
 from vcenter_event_assistant.services.alert_history_read import AlertHistoryTarget, resolve_alert_history_targets
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.alerting.alert_eval_common import MANUALLY_RESOLVABLE_RULE_TYPES
+from vcenter_event_assistant.services.alerting.metric_run import METRIC_DURATION_KEYS, expected_read_range
 from vcenter_event_assistant.services.incident_timeline_snapshot import alert_rule_captures_evidence
 from vcenter_event_assistant.settings import Settings
 
@@ -137,10 +139,28 @@ def config_update_value(config: dict) -> ColumnElement:
     )
 
 
-def _config_for_save(body: AlertRuleCreate) -> dict:
+def _validated_config(rule_type: str, config: dict, settings: Settings) -> dict:
+    """種類ごとの検証に、設定（環境変数）に照らした検証を足す。"""
+    validated = validate_alert_rule_config(rule_type, config)
+    # 生データの保持より長い範囲を読む条件は、点が足りず発火も解消もできない（Issue #576 の計画書 2.1）。
+    if any(validated.get(key) for key in METRIC_DURATION_KEYS):
+        needed = expected_read_range(
+            validated,
+            window=timedelta(seconds=settings.effective_metric_staleness_window_seconds),
+            interval=timedelta(seconds=settings.perf_sample_interval_seconds),
+        )
+        if needed > timedelta(days=settings.metric_retention_days):
+            raise ValueError(
+                f"for_minutes / resolve_minutes needs {needed / timedelta(minutes=1):g} minutes of samples, "
+                f"longer than METRIC_RETENTION_DAYS ({settings.metric_retention_days})"
+            )
+    return validated
+
+
+def _config_for_save(body: AlertRuleCreate, settings: Settings) -> dict:
     try:
         ensure_alert_rule_config_json(body.config)
-        return validate_alert_rule_config(body.rule_type, body.config)
+        return _validated_config(body.rule_type, body.config, settings)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -150,8 +170,9 @@ async def create_alert_rule(
     body: AlertRuleCreate,
     session: AsyncSession = Depends(get_session),
     actor: AuditActor = Actor,
+    settings: Settings = Depends(get_app_settings),
 ):
-    config = _config_for_save(body)
+    config = _config_for_save(body, settings)
     # 同名のルールがないかチェック
     res = await session.execute(select(AlertRule.id).where(AlertRule.name == body.name))
     if res.scalar_one_or_none():
@@ -190,6 +211,7 @@ async def patch_alert_rule(
     body: AlertRuleUpdate,
     session: AsyncSession = Depends(_alert_rule_update_session, scope="function"),
     actor: AuditActor = Actor,
+    settings: Settings = Depends(get_app_settings),
 ):
     changes = body.model_dump(exclude={"revision"}, exclude_none=True)
     criteria = [AlertRule.id == rule_id, AlertRule.revision == body.revision]
@@ -202,7 +224,7 @@ async def patch_alert_rule(
         value = config_update_value(body.config)
         for rule_type in get_args(AlertRuleType):
             try:
-                config = validate_alert_rule_config(rule_type, body.config)
+                config = _validated_config(rule_type, body.config, settings)
             except ValueError as exc:
                 config_errors[rule_type] = str(exc)
                 continue
@@ -267,8 +289,9 @@ async def import_alert_rules(
     body: AlertRulesImportRequest,
     session: AsyncSession = Depends(get_session),
     actor: AuditActor = Actor,
+    settings: Settings = Depends(get_app_settings),
 ) -> AlertRulesImportResponse:
-    configs = [_config_for_save(rule) for rule in body.rules]
+    configs = [_config_for_save(rule, settings) for rule in body.rules]
     names_in_file = [rule.name for rule in body.rules]
     if len(names_in_file) != len(set(names_in_file)):
         raise HTTPException(

@@ -4,7 +4,9 @@ SQLAlchemy の SQLite のコンパイラは ``get_from_hint_text`` が ``None`` 
 ヒントを出力しない。これを 1 回だけ差し替え、``INDEXED BY `` で始まるヒントだけを FROM の表の後ろに出す
 （それ以外は今までどおり出さない。方言を指定しない ``with_hint`` も SQLite のコンパイラに届くため）。
 
-ヒントは ``select`` ごとに付き、別名（``aliased``）の表や PostgreSQL には付かない。
+ヒントは ``select`` ごとに付く。表（``Model.__table__``）に付けたヒントは、その別名（``aliased``）には伝わらない。別名に
+固定したいときは、``with_hint`` に別名そのものを渡す（``services/alerting/alert_eval_metric.py``）。PostgreSQL に付けない
+よう、``dialect_name="sqlite"`` を渡す。
 
 ほかの方法を使わない理由:
 

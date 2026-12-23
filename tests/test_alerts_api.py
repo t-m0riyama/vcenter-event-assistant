@@ -1002,3 +1002,66 @@ def test_config_update_keeping_capture_evidence_compiles_for_each_dialect(dialec
     # 欄を送ったときは、そのまま置き換える（今の値を読まない）。
     sent = update(AlertRule).values(config=config_update_value({"capture_evidence": False}))
     assert "CASE" not in str(sent.compile(dialect=sqlite.dialect()))
+
+
+_METRIC_RULE = {
+    "name": "CPU", "rule_type": "metric_threshold", "alert_level": "warning",
+    "config": {"metric_key": "host.cpu.usage_pct", "threshold": 90},
+}
+
+
+async def _statuses(client: AsyncClient, base: dict, config: dict) -> list[int]:
+    """同じ設定で、作成・変更・読み込みを試したときの状態コード。変更の元のルールは ``base``。"""
+    created = await client.post("/api/alerts/rules", json={**base, "name": "created", "config": config})
+    stored = (await client.post("/api/alerts/rules", json={**base, "name": "patched"})).json()
+    patched = await client.patch(
+        f"/api/alerts/rules/{stored['id']}", json={"revision": stored["revision"], "config": config},
+    )
+    imported = await client.post(
+        "/api/alerts/rules/import", json={"rules": [{**base, "name": "imported", "config": config}]},
+    )
+    return [created.status_code, patched.status_code, imported.status_code]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["for_minutes", "resolve_minutes"])
+@pytest.mark.parametrize(("value", "ok"), [
+    (0, True), (1, True), (1440, True),
+    (-1, False), (1441, False), (5.0, False), (True, False), ("10", False), (None, False),
+])
+async def test_metric_duration_accepts_whole_minutes_in_range(client: AsyncClient, key, value, ok):
+    """続いた時間の条件（Issue #576 の PR A1）は 0〜1440 の整数だけ。作成・変更・読み込みで同じ。"""
+    config = {**_METRIC_RULE["config"], key: value}
+    assert await _statuses(client, _METRIC_RULE, config) == ([201, 200, 200] if ok else [422] * 3)
+    stored = [r["config"] for r in (await client.get("/api/alerts/rules")).json()]
+    assert stored.count(config) == (3 if ok else 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["for_minutes", "resolve_minutes"])
+@pytest.mark.parametrize(("rule_type", "config"), [
+    ("event_score", {"threshold": 60}),
+    ("event_pattern", {"pattern_ids": ["pdl"], "cooldown_minutes": 10}),
+])
+async def test_metric_duration_is_rejected_on_other_rule_types(client: AsyncClient, rule_type, config, key):
+    base = {"name": "Other", "rule_type": rule_type, "alert_level": "warning", "config": config}
+    assert await _statuses(client, base, {**config, key: 0}) == [422] * 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["for_minutes", "resolve_minutes"])
+@pytest.mark.parametrize(("env", "value", "ok"), [
+    # 保持 1 日（1440 分）。切れ目の幅は、既定の鮮度の窓 15 分か、収集の間隔の 3 倍。
+    ({}, 1425, True),
+    ({}, 1426, False),
+    ({"METRIC_STALENESS_WINDOW_SECONDS": "3600"}, 1381, False),
+    ({"METRIC_STALENESS_WINDOW_SECONDS": "60"}, 1426, False),
+])
+async def test_metric_duration_beyond_the_retention_is_rejected(client, monkeypatch, key, env, value, ok):
+    """読む範囲（指定の時間 ＋ 切れ目の幅）が保持期間を超えると測れないので、保存のときに断る。"""
+    monkeypatch.setenv("METRIC_RETENTION_DAYS", "1")
+    for name, setting in env.items():
+        monkeypatch.setenv(name, setting)
+    get_settings.cache_clear()
+    config = {**_METRIC_RULE["config"], key: value}
+    assert await _statuses(client, _METRIC_RULE, config) == ([201, 200, 200] if ok else [422] * 3)

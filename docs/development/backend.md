@@ -146,6 +146,15 @@
 - **有効な AlertRule が 1 件以上**必要（設定 → アラート、有効チェック ON）。
 - `metric_threshold` ルールの `config.metric_key` は、DB に保存されるキーと **完全一致** させる（CPU 利用率の例: `host.cpu.usage_pct`）。`GET /api/metrics/keys` またはグラフタブのキー一覧を参照する。UI 旧既定の `cpu.usage.average` ではサンプルにヒットしない。
 - `metric_threshold` の `AlertState.context_key` は **`{vcenter_id}:{entity_moid}`** 形式（vCenter 間の MoRef 衝突を避ける）。鮮度上限（`METRIC_STALENESS_WINDOW_SECONDS`、未設定時は `PERF_SAMPLE_INTERVAL_SECONDS * 3`）を超えたサンプルは評価対象外。`firing` 中に鮮度切れすると **`stale`** へ遷移し、初回のみ通知する。
+- **`metric_threshold` の続いた時間の条件**（Issue #576 の PR A1。設計は [計画書](../plans/2026-12-22-alert-conditions-and-webhook.md) の 2.1）
+  - `config.for_minutes` は、しきい値以上がこの分だけ続いたら発火する条件、`config.resolve_minutes` は、しきい値未満がこの分だけ続いたら解消する条件。どちらも任意で、0〜1440 の整数。省略と 0 は条件なし（1 点で発火・解消）。例: `{"metric_key": "host.cpu.usage_pct", "threshold": 90, "for_minutes": 10, "resolve_minutes": 10}`
+  - 次は 422。範囲の外や整数でない値、ほかの種類のルールに付けたとき、読む範囲（長いほうの時間 ＋ 鮮度上限と収集の間隔の 3 倍の長いほう）が `METRIC_RETENTION_DAYS` を超えるとき。`PATCH` は `config` を置き換えるので、送らなければ条件は外れる。読み込みはファイルのとおりに置き換える。
+  - 続いた時間は状態に持たず、評価のたびに `metric_samples` から測る（再起動で測り直しにならない）。最新の点からさかのぼり、同じ側の点が続く最初の点から**最新の点まで**を長さとする。隣り合う点の間が「鮮度上限」と「普段の間隔の 3 倍」の長いほうを超えたら、そこで切れる。普段の間隔は、新しい 20 点の間隔の短いほうから 4 分の 1 の値。
+  - 収集の揺れのため、収集の間隔の 1 割（既定 30 秒）までの不足を許す。`for_minutes` が収集の間隔より短くても、2 点以上が要る。
+  - `stale` からは、しきい値以上の点が 1 つ届けば発火に戻して通知する。未満の点が届いて `resolve_minutes` に足りないときは、通知せずに `firing` に戻して解消を待つ。
+  - 点の間隔が鮮度上限より長い系列（30 分おきのプラグインの指標など）では、解消を待つ間、点が届いてから鮮度上限を過ぎるたびに `stale` になり、次の点で `firing` に戻る。`stale` の間は概要の発火中に出ない。通知は 1 回だけで、発火の通知をはさまない 2 回目からの `stale` は知らせない（通知履歴の最後の行で判定する）。そのため、`firing` に戻った後にしきい値以上へ戻っても、続いて収集が止まっても、新しい通知は出ない。
+  - `fired_at` は発火と判定したときの最新の点の時刻。超え始めの時刻と続いた時間は通知の本文（`details`）に書く。始まりが読んだ範囲に無いときは「少なくとも N 分」とする。
+  - 計算は `services/alerting/metric_run.py`、読み取りは `services/alerting/alert_eval_metric.py`。時間の条件で結果が変わる系列だけを、まとめてさかのぼって読む。
 - 発火の確認は **通知履歴**（`GET /api/alerts/history`、画面の「通知履歴」タブ）。評価で状態と通知履歴・永続送信予定を同時に保存し、別の配送ジョブが送信・再送する。メールは `SMTP_HOST` と `ALERT_EMAIL_TO` が設定されているときのみ送信される（未設定時は `channel=none`, `success=null` として履歴に記録される）。
 - 評価完了時に INFO ログ `alert evaluation complete rules_enabled=N firings=M resolutions=R` が出る。`firings=0` が続く場合は閾値・キー・収集データを見直す。
 - 既に `firing` 状態の metric ルールは、条件が続いても **新規通知は出ない**（エンティティごとの状態更新のみ）。回復後に再度閾値超えで firing する。
