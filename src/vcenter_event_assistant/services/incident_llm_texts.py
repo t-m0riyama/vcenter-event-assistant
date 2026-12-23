@@ -28,6 +28,8 @@ from vcenter_event_assistant.services.page_cursor import InvalidCursor, decode_c
 MAX_LLM_TEXTS_PER_INCIDENT = 200
 #: 上限に達したときの 409 の符号（``X-VEA-Error-Code``）。プレビューの期限切れ（``preview_expired``）と分ける。
 LLM_TEXT_LIMIT_ERROR_CODE = "incident_llm_text_limit"
+#: 文が無いときの 404 の文（1 件・削除・経過への写しで同じ）。
+LLM_TEXT_NOT_FOUND_MESSAGE = "生成した文が見つかりません"
 
 # 一覧で返す列。本文と根拠の JSON は読まない。
 SUMMARY_COLUMNS = (

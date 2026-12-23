@@ -97,6 +97,11 @@ describe('TimelineLlmSummary', () => {
     expect(api.previewIncidentLlmText).toHaveBeenCalledWith(otherId, expect.anything(), expect.any(AbortSignal))
   })
 
+  it('紐付けた記録だけでなく、紐付けていない対象も入る期間の手掛かりを送ることを書く', async () => {
+    await renderReady()
+    expect(screen.getByText(/その期間のタイムラインの手掛かりを匿名化して.*紐付けていない対象の出来事も入ります。/)).toBeInTheDocument()
+  })
+
   it('送る内容と元の名前の対応を分けて出し、元の名前は送る内容の欄に出さない', async () => {
     await renderReady()
     pressPreview()

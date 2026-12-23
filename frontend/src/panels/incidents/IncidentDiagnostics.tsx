@@ -8,6 +8,7 @@ import type {
 import type { IncidentDetail } from '../../api/schemas/incidents'
 import { toErrorMessage } from '../../utils/errors'
 import { DiagnosticRunDialog } from './DiagnosticRunDialog'
+import { incidentRowId, revealIncidentRow } from './revealIncidentRow'
 
 type Selection = { command: DiagnosticCommandInput; reference: DiagnosticCommandRef; candidateTarget?: string; targets: Settings['targets']; triggerId: string }
 type Settings = { catalog: Awaited<ReturnType<typeof fetchDiagnosticCommands>>; targets: Awaited<ReturnType<typeof listDiagnosticTargets>> }
@@ -191,11 +192,7 @@ export function IncidentDiagnostics({ incident, active, canRun, writeBusy, forma
                   return (
                     <span key={`${kind}-${link_id}`}>
                       {index > 0 && ' ・ '}
-                      <button type="button" className="timeline-link incident-link-button--compact" onClick={() => {
-                        const row = document.getElementById(`incident-${incidentId}-${kind}-${link_id}`)
-                        row?.focus({ preventScroll: true })
-                        row?.scrollIntoView({ block: 'nearest' })
-                      }}>{label}{occurredAt && `（${format(occurredAt)}）`}</button>
+                      <button type="button" className="timeline-link incident-link-button--compact" onClick={() => revealIncidentRow(incidentRowId(incidentId, kind, link_id))}>{label}{occurredAt && `（${format(occurredAt)}）`}</button>
                     </span>
                   )
                 })}
@@ -303,7 +300,7 @@ function DiagnosticResult({ run, format }: { run: DiagnosticRun; format: (iso: s
   }, [open, output, error, run.incident_id, run.id])
 
   return (
-    <li>
+    <li id={incidentRowId(run.incident_id, 'diagnostic', run.id)} tabIndex={-1}>
       <details onToggle={(event) => setOpen(event.currentTarget.open)}>
         <summary>
           <strong>{run.command_title}</strong>{' ・ '}{run.host_name}{' ・ '}

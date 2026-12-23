@@ -54,7 +54,7 @@ EVENT_TYPE_KEYS = {"event_type", "event_types", "context_key"}
 # 送ってよい決まった値（型の Literal と、材料の一覧の値）。目印の材料に出るものだけを並べる。
 LISTED_VALUES = {
     "HostSystem", "VirtualMachine", "Datastore", "error", "critical", "warning", "info", "firing", "event_score",
-    "open", "note", "change", "custom", "esxi", "succeeded", "event", "alert", "log", "metric", "manual",
+    "open", "note", "llm", "change", "custom", "esxi", "succeeded", "event", "alert", "log", "metric", "manual",
     "vmkernel", "primary", "host", "ok",
 }
 
@@ -63,7 +63,7 @@ CANARIES = [
     "CANARY-VCNAME", "canary-vchost.example.jp", "CANARY-VCUSER",
     "CANARY-ENT-HOST.example.jp", "CANARY-ENT-VM", "CANARY-EVMSG", "10.99.88.77", "00:50:56:aa:bb:cc",
     "CANARY-USER@vsphere.local", "CANARY-DS", "canary@mail.example", "https://canary.example/x",
-    "CANARY-TITLE", "CANARY-SUMMARY", "CANARY-ASSIGNEE", "CANARY-CREATOR", "CANARY-NOTE",
+    "CANARY-TITLE", "CANARY-SUMMARY", "CANARY-ASSIGNEE", "CANARY-CREATOR", "CANARY-NOTE", "CANARY-LLMCOPY",
     "CANARY-RULE", "CANARY-LOGHOST", "CANARY-LOGMSG", "CANARY-CMDLINE", "CANARY-CMDREF", "CANARY-CMDTITLE",
     "CANARY-PARAM", "CANARY-STDOUT", "CANARY-STDERR", "CANARY-SSHUSER", "CANARY-DIAGHOST", "CANARY-OPNOTE",
     "CANARY-SAVED-ENT", "CANARY-SAVED-VC", "CANARY-SAVED-USER", "CANARY-LABEL", "CANARY-COPY-VC", "CANARY-ALERTNAME",
@@ -173,6 +173,9 @@ async def _seed() -> UUID:
         s.add_all([
             IncidentEntry(incident_id=incident_id, kind="note", body="CANARY-NOTE esx1-canary 10.99.88.77",
                           author="CANARY-CREATOR", created_at=now),
+            # 生成した文を経過へ写した行（PR F1）。本文は、もう一度 LLM に送らない。
+            IncidentEntry(incident_id=incident_id, kind="llm", body="CANARY-LLMCOPY esx1-canary 10.99.88.77",
+                          author="CANARY-CREATOR", created_at=now),
             IncidentEntry(incident_id=incident_id, kind="change", body="件名を「CANARY-TITLE」から「CANARY-TITLE2」に変えました。",
                           author="CANARY-CREATOR", created_at=now),
         ])
@@ -265,6 +268,10 @@ async def test_canaries_do_not_reach_what_is_sent(enabled, client, scope):
     assert all(row.payload[key] for key in ("events", "alerts", "logs", "diagnostic_runs", "entries", "saved_results"))
     assert len(row.payload["saved_results"]) == 1 and data["unreadable_saved_results"] == 0
     assert row.payload["timelines"][0]["items"]
+    # 経過へ写した文は、種類と時刻と書いた人のトークンだけを送り、本文は対応表にも入らない（計画書 2.2）。
+    [copied] = [entry for entry in row.payload["entries"] if entry["kind"] == "llm"]
+    assert set(copied) == {"kind", "author", "created_at"} and TOKEN.fullmatch(copied["author"])
+    assert "CANARY-LLMCOPY" not in json.dumps([row.reverse_map, data["token_map"]], ensure_ascii=False)
     # トークンの形を含む名前は、対応表にも入らない。
     assert "evil__LM_HOST_001__name" not in {item["original"] for item in data["token_map"]}
 

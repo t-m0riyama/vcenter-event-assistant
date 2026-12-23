@@ -1,12 +1,13 @@
 import './LlmResult.css'
 
-import { type Ref, useId } from 'react'
+import { type ReactNode, type Ref, useId } from 'react'
 
-import type { IncidentLlmText } from '../../api/schemas/incidentLlmTexts'
+import type { IncidentLlmEvidence, IncidentLlmText } from '../../api/schemas/incidentLlmTexts'
 import { TimelineLink } from '../../components/TimelineLink'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { INCIDENT_LLM_KIND_LABELS } from '../incidents/incidentLabels'
 
+export type LlmSectionKey = keyof IncidentLlmText['body']
 const SECTIONS = [
   ['period_summary', '期間のまとめ'],
   ['suspects', '疑う点'],
@@ -16,18 +17,29 @@ const SECTIONS = [
 /** 根拠の ref は種類と ID だけで vCenter・対象を持たない（名前を残さないため）ので、時刻の前後だけで開く。 */
 const LINK_TITLE = 'タイムラインで開きます（今のタイムラインの条件を置き換えます）'
 
-/**
- * LLM が作った文（Issue #555 の PR E2）。区画ごとの文と、文ごとの根拠の行を出す。
- * 文は文字のまま描画する（Markdown や HTML として解釈しない。計画書 9.6）。
- */
-export function LlmResult({ text, dropped, timeZone, headingRef }: {
+export type LlmResultProps = {
   text: IncidentLlmText
   /** 根拠が無い・形が崩れていたため保存しなかった出力の項目の数（生成の応答だけにある。保存した文を読み直したときは null）。 */
   dropped: number | null
   timeZone: string
   /** 送り終えたときに読み上げの位置を移す先（見出し）。 */
   headingRef?: Ref<HTMLHeadingElement>
-}) {
+  /** 根拠の出し方を差し替える（インシデントの詳細では、紐付けた行へ移る）。undefined を返した根拠は、既定の出し方にする。 */
+  renderEvidence?: (item: IncidentLlmEvidence) => ReactNode | undefined
+  /** 根拠のリンクの説明。`renderEvidence` と一緒に差し替える。 */
+  evidenceHint?: string
+  /** 文のある区画の下に出す操作（インシデントの詳細の「写す」）。 */
+  sectionActions?: (key: LlmSectionKey, label: string, text: IncidentLlmText) => ReactNode
+}
+
+/**
+ * LLM が作った文（Issue #555 の PR E2）。区画ごとの文と、文ごとの根拠の行を出す。
+ * 文は文字のまま描画する（Markdown や HTML として解釈しない。計画書 9.6）。
+ */
+export function LlmResult({
+  text, dropped, timeZone, headingRef, renderEvidence, sectionActions,
+  evidenceHint = '根拠のリンクを開くと、今のタイムラインの期間と条件を、その行の時刻の前後に置き換えます。',
+}: LlmResultProps) {
   const headingId = useId()
   const evidence = new Map(text.evidence.map((item) => [item.id, item]))
   return (
@@ -42,9 +54,7 @@ export function LlmResult({ text, dropped, timeZone, headingRef }: {
       {dropped !== null && dropped > 0 && (
         <p className="hint">LLM の出力のうち {dropped} 件は、根拠が無い・形が崩れていたため表示していません。</p>
       )}
-      <p className="hint">
-        {'根拠のリンクを開くと、今のタイムラインの期間と条件を、その行の時刻の前後に置き換えます。'}
-      </p>
+      <p className="hint">{evidenceHint}</p>
       {SECTIONS.map(([key, label]) => {
         const sentences = text.body[key]
         const id = `${headingId}-${key}`
@@ -70,9 +80,9 @@ export function LlmResult({ text, dropped, timeZone, headingRef }: {
                         return (
                           <span key={ref}>
                             {refIndex > 0 && '・'}
-                            {item?.occurred_at_utc
+                            {(item && renderEvidence?.(item)) ?? (item?.occurred_at_utc
                               ? <TimelineLink at={item.occurred_at_utc} ariaLabel={`根拠 ${label} をタイムラインで見る`} title={LINK_TITLE}>{label}</TimelineLink>
-                              : <span>{label}</span>}
+                              : <span>{label}</span>)}
                           </span>
                         )
                       })}
@@ -81,6 +91,7 @@ export function LlmResult({ text, dropped, timeZone, headingRef }: {
                 ))}
               </ol>
             )}
+            {sentences.length > 0 && sectionActions?.(key, label, text)}
           </div>
         )
       })}

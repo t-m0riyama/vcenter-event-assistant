@@ -681,6 +681,17 @@ def test_link_body_is_sent_only_when_it_is_the_fixed_sentences() -> None:
     assert "CANARY-NOTE-7f3a" not in text and "メモの秘密" not in text
 
 
+@pytest.mark.parametrize("body", [
+    "イベント 3 件を追加しました。", "状態を「対応中」から「様子見」に変えました。", "要約を更新しました。",
+])
+def test_llm_copy_body_is_not_sent_even_when_it_looks_like_an_automatic_record(body: str) -> None:
+    """生成した文の写し（``kind="llm"``）の本文は、自動の記録の定型の文と同じでも送らない（PR F1）。"""
+    payload, reverse_map = _copies(entries=[_entry(1, "llm", body)])
+    [entry] = payload["entries"]
+    assert entry["kind"] == "llm" and "body" not in entry and "changes" not in entry
+    assert body not in json.dumps([payload, reverse_map], ensure_ascii=False)
+
+
 def test_change_body_sends_only_parsed_enum_values() -> None:
     body = (
         "状態を「対応中」から「様子見」に変えました。重大度を「未設定」から「critical」に変えました。"
