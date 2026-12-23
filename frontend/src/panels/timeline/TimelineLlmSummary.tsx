@@ -708,7 +708,7 @@ export function TimelineLlmSummary({
     <section className="timeline-records__frame timeline-llm-summary" aria-labelledby={headingId}>
       <h3 id={headingId} className="timeline-section-title" ref={headingRef} tabIndex={-1}>LLM で要約</h3>
       <p className="hint">
-        {'インシデントに紐付けた記録を匿名化して LLM に送る内容を作り、確かめてから送ります。LLM の文は原因を断定するものではありません。'}
+        {'インシデントに紐付けた記録と、その期間のタイムラインの手掛かりを匿名化して、LLM に送る内容を作り、確かめてから送ります。手掛かりには、紐付けていない対象の出来事も入ります。LLM の文は原因を断定するものではありません。'}
       </p>
       <div className="timeline-llm-summary__fields">
         {listError && <p className="error-banner" role="alert">{listError}</p>}

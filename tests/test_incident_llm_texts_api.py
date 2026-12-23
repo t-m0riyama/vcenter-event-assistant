@@ -32,6 +32,7 @@ from vcenter_event_assistant.services.incident_llm_texts import (
     save_llm_text,
 )
 from vcenter_event_assistant.services.page_cursor import encode_cursor
+from vcenter_event_assistant.settings import get_settings
 
 pytestmark = pytest.mark.asyncio
 
@@ -693,6 +694,21 @@ async def test_copy_to_entries_by_role(open_client, role, expected):
         response = await client.post(_entries_path(incident_id), json={"body": "写し", "llm_text_id": text_id})
     assert response.status_code == expected
     assert len(await _entries(incident_id)) == (1 if expected == 201 else 0)
+
+
+async def test_saved_texts_are_readable_and_copyable_while_the_feature_is_off(monkeypatch, client):
+    """機能を無効にしても、保存済みの文は読めて、写せて、消せる（計画書 7.1・5.5。既定は有効）。"""
+    monkeypatch.setenv("INCIDENT_LLM_SUMMARY_ENABLED", "false")
+    get_settings.cache_clear()
+    assert (await client.get("/api/config")).json()["incident_llm_summary_enabled"] is False
+    incident_id = await _incident()
+    [text_id] = await _add(_text(incident_id))
+    for path in (_path(incident_id), ACROSS):
+        assert [item["id"] for item in (await client.get(path)).json()["items"]] == [text_id]
+    assert (await client.get(_path(incident_id, text_id))).json()["body"]
+    copied = await client.post(_entries_path(incident_id), json={"body": "写し", "llm_text_id": text_id})
+    assert (copied.status_code, copied.json()["kind"]) == (201, "llm")
+    assert (await client.delete(_path(incident_id, text_id))).status_code == 204
 
 
 async def test_copy_body_keeps_the_note_length_limit(client):

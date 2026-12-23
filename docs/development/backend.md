@@ -377,6 +377,7 @@
   - `LLM_DIGEST_*`
   - `LLM_CHAT_*`
   - `LLM_ANONYMIZATION_ENABLED`
+  - `INCIDENT_LLM_SUMMARY_ENABLED`（既定 `true`。インシデントの LLM の要約。6.2）
   - `LANGSMITH_*`
 
 値の既定やバリデーションは `settings.py` を一次情報として確認してください。
@@ -471,7 +472,7 @@ Issue #555 の PR C1 で、表 2 つ（移行 `a555c1b2c3d4`）と、期限切�
   - 写しの本文は、もう一度 LLM に送らない。生成の材料には、メモと同じく、行の種類・時刻・書いた人のトークンだけが入る。
   - `INCIDENT_LLM_SUMMARY_ENABLED` に関係なく使える（保存済みの文を写すだけで、LLM を呼ばない）。
   - 要約欄への写しには専用の API が無い。画面が文を入力欄に入れ、既存の `PATCH /incidents/{id}` で保存する。
-- **設定（PR D1）:** `INCIDENT_LLM_SUMMARY_ENABLED`（既定 `false`）。`GET /config` に `incident_llm_summary_enabled`・`incident_llm_summary_available`（有効・LLM が設定済み・匿名化が有効）・`incident_llm_summary_timeout_seconds`（チャットのプロファイルの時間切れ）を足した。
+- **設定（PR D1、既定は PR F3 で真にした）:** `INCIDENT_LLM_SUMMARY_ENABLED`（既定 `true`）。`false` にするとプレビューと生成が 404 になり、保存した文の一覧・1 件・削除・経過への写しは使える。LLM の設定はチャットのプロファイルを使うので、`LLM_DIGEST_*` だけを設定した環境でも使える（`services/llm/llm_profile.py`）。運用での影響は [運用ガイドの 4.4](../operations/backend-operations.md#44-インシデントの-llm-の要約既定で有効)。`GET /config` に `incident_llm_summary_enabled`・`incident_llm_summary_available`（有効・LLM が設定済み・匿名化が有効）・`incident_llm_summary_timeout_seconds`（チャットのプロファイルの時間切れ）を足した。
 - **カーソル:** `encode_cursor`・`decode_cursor`・`InvalidCursor` は `services/page_cursor.py` に移した（対象の状態の API のモジュールからも同じものを import する）。状態の表を読むモジュールを import しないためである。
 - **テスト:** `tests/test_incident_llm_preview_canaries.py`（本物の組み立てで目印が送る構造に出ないこと、送る文字列の形、DB のドライバのログ）、`tests/test_incident_llm_preview_api.py`（プレビューの権限・断る応答・区画・期間・一時保存・並行・削除の失敗・送る値と画面の値の一致）、`tests/test_incident_llm_previews_purge.py`（期限の境界、0 件、多数、取り消し、制約、連鎖の削除）、`tests/test_scheduler_job_options.py`（登録と間隔）、`tests/test_db_session_migrations.py` の `test_incident_llm_tables_migration_round_trip`（移行の上げ下げ。形は `__table__` から作って比べる。PostgreSQL でも CI の auth-postgres で流れる）。`tests/test_incident_llm_texts_api.py`（ロールごとの権限、一覧の並びとページ送り、壊れたカーソル、上限の境界と並行、削除と監査、連鎖の削除、経過への写し。並行の保存と写しは SQLite と PostgreSQL）。`tests/test_incident_llm_generate_api.py`（生成の送るもの・保存・1 回だけの消費と割り込みと行のロック・断る応答・失敗・切断・同時実行・すべてのロガーと監査に材料と出力が出ないこと）、`tests/test_incident_llm_generate_real_client.py`（127.0.0.1 の偽の OpenAI 互換サーバーで本物のクライアントの経路を通し、DEBUG のロガーのレベルでもログに材料と出力が出ないこと）。`tests/test_storage_nfs_not_exported.py` で、通知・調査資料の出力・チャット・ダイジェストなどの守る側の入口から、この 2 つのモジュールに import で届かないことを固定する。
 

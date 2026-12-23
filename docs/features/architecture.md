@@ -4,7 +4,7 @@
 
 ## バックエンド
 
-- **役割**: HTTP API（`/api`）、永続化、認証、vCenter およびプラグイン経由の収集、定期ジョブ、環境設定に応じた LLM 呼び出し（ダイジェスト要約・チャット、ベータ）などを担う。
+- **役割**: HTTP API（`/api`）、永続化、認証、vCenter およびプラグイン経由の収集、定期ジョブ、環境設定に応じた LLM 呼び出し（ダイジェスト要約・チャット・インシデントの要約、ベータ）などを担う。
 - **実装の所在**: [`src/vcenter_event_assistant/`](../../src/vcenter_event_assistant/)（エントリは [`main.py`](../../src/vcenter_event_assistant/main.py) の `create_app()`）。
 - **主要要素**: **FastAPI**、**SQLAlchemy**（`DATABASE_URL` で **PostgreSQL** または **SQLite**）、**pyVmomi** による vCenter 接続、**コレクタレジストリ**（組み込みコレクタと外部パッケージ、リモートログは SSH）、**APScheduler** による定期ジョブ、アプリ内蔵のログイン（Cookie セッション、ローカルユーザーと **AD / LDAP**）とロール（admin / operator / viewer）による認可。本番ではビルド済みの `frontend/dist` を同一プロセスから配信できる。
 
@@ -48,7 +48,7 @@ flowchart TB
   BE -->|手動収集| VC
   BE -->|ログイン| Dir
   Sched -->|アラートメール| SMTP
-  BE -.->|ダイジェストとチャット| LLM
+  BE -.->|ダイジェスト・チャット・要約| LLM
   BE -.->|チャットの検索| Search
 ```
 
