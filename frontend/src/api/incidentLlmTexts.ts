@@ -1,6 +1,7 @@
 import { ZodError } from 'zod'
 
-import { ApiError, apiGet, apiPost, apiQuery } from '../api'
+import { ApiError, apiDelete, apiGet, apiPost, apiQuery } from '../api'
+import { anySignal, timeoutSignal } from '../utils/abortSignals'
 import { toErrorMessage } from '../utils/errors'
 import type { AppConfig } from './schemas'
 import {
@@ -61,6 +62,9 @@ export async function getIncidentLlmText(incidentId: string, textId: number, sig
   return incidentLlmTextSchema.parse(await apiGet<unknown>(`${textsPath(incidentId)}/${textId}`, signal))
 }
 
+/** 保存した文の 1 件を消す（admin）。経過や要約欄に写した文は残る。 */
+export const deleteIncidentLlmText = (incidentId: string, textId: number) => apiDelete(`${textsPath(incidentId)}/${textId}`)
+
 /**
  * 集計の枠の取り合い（`aggregation_busy` の 503。タイムラインの読み込みや自動更新と重なった）か。
  * LLM が未設定の 503（`llm_not_configured`）と、符号の無い 503 は真にならない。
@@ -71,6 +75,7 @@ export function isAggregationBusy(error: unknown): boolean {
 
 /** 保存した文の一覧・1 件・プレビューを読む要求を待つ時間（frontend.md の時間切れ）。 */
 export const INCIDENT_LLM_READ_TIMEOUT_MS = 30_000
+export const incidentLlmReadSignal = (signal: AbortSignal) => anySignal([signal, timeoutSignal(INCIDENT_LLM_READ_TIMEOUT_MS)])
 const READ_TIMEOUT = '30 秒以内に応答がありませんでした。'
 /** 応答の形が合わない（`input_sha256`・`server_time` を返さない古いサーバー）。検査の細目は出さない。 */
 export const INCIDENT_LLM_OLD_SERVER = 'サーバーの版が古いため、この機能は使えません。管理者にサーバーの更新を確かめてもらってください。'

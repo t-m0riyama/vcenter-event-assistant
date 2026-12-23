@@ -4,133 +4,28 @@ import { memo, useEffect, useId, useRef, useState } from 'react'
 
 import { ApiError } from '../../api'
 import {
-  getIncidentLlmText, INCIDENT_LLM_OLD_SERVER, INCIDENT_LLM_READ_TIMEOUT_MS, incidentLlmReadErrorMessage,
-  listIncidentLlmTextsAcross,
+  INCIDENT_LLM_OLD_SERVER, incidentLlmReadErrorMessage, incidentLlmReadSignal, listIncidentLlmTextsAcross,
 } from '../../api/incidentLlmTexts'
-import type { IncidentLlmText, IncidentLlmTextAcrossItem } from '../../api/schemas/incidentLlmTexts'
+import type { IncidentLlmTextAcrossItem } from '../../api/schemas/incidentLlmTexts'
 import { ListState } from '../../components/ListState'
-import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { useListLoad } from '../../hooks/useListLoad'
 import { incidentHash } from '../../routing/incidentHash'
-import { anySignal, timeoutSignal } from '../../utils/abortSignals'
-import { INCIDENT_LLM_KIND_LABELS, INCIDENT_STATUS_BADGES, INCIDENT_STATUS_LABELS } from '../incidents/incidentLabels'
-import { LlmResult } from '../timeline/LlmResult'
-
-const readSignal = (signal: AbortSignal) => anySignal([signal, timeoutSignal(INCIDENT_LLM_READ_TIMEOUT_MS)])
-
-const textErrorMessage = (error: unknown) => error instanceof ApiError && error.status === 404
-  ? 'この文は見つかりません。削除された可能性があります。「一覧を読み直す」で確かめてください。'
-  : incidentLlmReadErrorMessage(error)
+import { INCIDENT_STATUS_BADGES, INCIDENT_STATUS_LABELS } from '../incidents/incidentLabels'
+import { SavedLlmTextRow } from '../incidents/SavedLlmTextRow'
 
 /** 続きの失敗の文。カーソルを断られた（422）ときは、同じカーソルで押し直しても直らないので、読み直しを案内する。 */
 const moreErrorMessage = (error: unknown) => error instanceof ApiError && error.status === 422
   ? 'この続きは読めなくなりました。「一覧を読み直す」で先頭から読み直してください。'
   : incidentLlmReadErrorMessage(error)
 
-/** 一覧の 1 行。開いたときに本文を読む。開閉と本文は行が持つので、一覧を読み直しても、残っている行は開いたままになる。 */
-function SavedLlmTextRow({ item, timeZone, toggleId }: { item: IncidentLlmTextAcrossItem; timeZone: string; toggleId: string }) {
-  const regionId = useId()
-  const [open, setOpen] = useState(false)
-  /** 保存した文は書き換わらないので、一度読んだら閉じても持ち続ける。 */
-  const [text, setText] = useState<IncidentLlmText | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [loading, setLoading] = useState(false)
-  const request = useRef<AbortController | null>(null)
-  const heading = useRef<HTMLHeadingElement>(null)
-  const retryButton = useRef<HTMLButtonElement>(null)
-  /**
-   * 再試行で読めると「再試行」のボタンが消えるので、読み上げの位置を文の見出しへ移す。応答が届いたときに、まだその
-   * ボタンにフォーカスがあるときだけ移す（待つ間に移った入力欄などから奪わない）。
-   */
-  const focusHeading = useRef(false)
-  useEffect(() => () => request.current?.abort(), [])
-  useEffect(() => {
-    if (!text || !focusHeading.current) return
-    focusHeading.current = false
-    heading.current?.focus()
-  }, [text])
-
-  const read = async () => {
-    const controller = new AbortController()
-    request.current = controller
-    setLoading(true)
-    try {
-      const data = await getIncidentLlmText(item.incident_id, item.id, readSignal(controller.signal))
-      if (controller.signal.aborted) return
-      focusHeading.current = retryButton.current !== null && document.activeElement === retryButton.current
-      setText(data)
-      setError(null)
-    } catch (err) {
-      if (controller.signal.aborted) return
-      setError(textErrorMessage(err))
-    }
-    setLoading(false)
-  }
-
-  const toggle = () => {
-    if (open) {
-      request.current?.abort()
-      setLoading(false)
-      setError(null)
-      setOpen(false)
-      return
-    }
-    setOpen(true)
-    if (!text) void read()
-  }
-
-  const time = (iso: string) => formatIsoInTimeZone(iso, timeZone)
-  const kind = INCIDENT_LLM_KIND_LABELS[item.kind]
-  const shortId = item.incident_id.slice(0, 8)
-  const action = open ? '文を閉じる' : '文を開く'
+/** 一覧の 1 行。インシデントの件名（詳細へのリンク）と状態を足す。 */
+function AcrossRow({ item, timeZone, toggleId }: { item: IncidentLlmTextAcrossItem; timeZone: string; toggleId: string }) {
+  const name = `${item.incident_title}（ID ${item.incident_id.slice(0, 8)}）`
   return (
-    <li className="saved-llm-texts__row">
-      <div className="saved-llm-texts__row-head">
-        <div className="saved-llm-texts__info">
-          <p className="saved-llm-texts__title">
-            <strong>{kind}</strong>{' '}
-            <a className="timeline-link" href={incidentHash(item.incident_id)} title="インシデントの詳細を開きます">
-              {item.incident_title}（ID {shortId}）
-            </a>{' '}
-            <span className={INCIDENT_STATUS_BADGES[item.incident_status]}>{INCIDENT_STATUS_LABELS[item.incident_status]}</span>
-          </p>
-          <p className="hint saved-llm-texts__meta">生成: {time(item.generated_at)}（{item.generated_by}）</p>
-          <p className="hint saved-llm-texts__meta">期間: {time(item.period_from)} ～ {time(item.period_to)}</p>
-        </div>
-        <button
-          id={toggleId}
-          type="button"
-          className="btn btn--gray"
-          aria-expanded={open}
-          aria-controls={open ? regionId : undefined}
-          aria-label={`${action}: ${kind}・${item.incident_title}（ID ${shortId}）・生成 ${time(item.generated_at)}`}
-          onClick={toggle}
-        >
-          {action}
-        </button>
-      </div>
-      {open && (
-        <div id={regionId} aria-busy={loading ? 'true' : undefined}>
-          {error !== null && (
-            <div className="error-banner" role="alert">
-              <p>文を取得できませんでした。{error}</p>
-              <button
-                ref={retryButton}
-                type="button"
-                className="btn btn--gray"
-                aria-disabled={loading ? 'true' : undefined}
-                onClick={() => { if (!loading) void read() }}
-              >
-                {loading ? '文を読み込み中…' : '文の取得を再試行'}
-              </button>
-            </div>
-          )}
-          {loading && error === null && <p className="hint">文を読み込み中…</p>}
-          {text && <LlmResult text={text} dropped={null} timeZone={timeZone} headingRef={heading} />}
-        </div>
-      )}
-      <p className="visually-hidden" role="status">{open && text ? '文を表示しました。' : ''}</p>
-    </li>
+    <SavedLlmTextRow item={item} timeZone={timeZone} toggleId={toggleId} context={name}>
+      <a className="timeline-link" href={incidentHash(item.incident_id)} title="インシデントの詳細を開きます">{name}</a>{' '}
+      <span className={INCIDENT_STATUS_BADGES[item.incident_status]}>{INCIDENT_STATUS_LABELS[item.incident_status]}</span>
+    </SavedLlmTextRow>
   )
 }
 
@@ -184,7 +79,7 @@ export const SavedLlmTexts = memo(function SavedLlmTexts({ active, timeZone }: {
             let cursor: string | null = null
             try {
               do {
-                const page = await listIncidentLlmTextsAcross(cursor, readSignal(signal))
+                const page = await listIncidentLlmTextsAcross(cursor, incidentLlmReadSignal(signal))
                 if (page === null) return { ...EMPTY, unsupported: true, announce: false }
                 read.push(...page.items)
                 cursor = page.next_cursor
@@ -213,7 +108,7 @@ export const SavedLlmTexts = memo(function SavedLlmTexts({ active, timeZone }: {
     setMore({ loading: true, error: null })
     setAnnounce('')
     try {
-      const page = await listIncidentLlmTextsAcross(next, readSignal(controller.signal))
+      const page = await listIncidentLlmTextsAcross(next, incidentLlmReadSignal(controller.signal))
       if (controller.signal.aborted) return
       if (page === null) throw new Error(INCIDENT_LLM_OLD_SERVER)
       if (page.next_cursor === null && document.activeElement === moreButton.current) {
@@ -263,7 +158,7 @@ export const SavedLlmTexts = memo(function SavedLlmTexts({ active, timeZone }: {
       >
         <ul className="saved-llm-texts__list" aria-labelledby={headingId}>
           {items.map((item) => (
-            <SavedLlmTextRow key={item.id} item={item} timeZone={timeZone} toggleId={toggleId(item.id)} />
+            <AcrossRow key={item.id} item={item} timeZone={timeZone} toggleId={toggleId(item.id)} />
           ))}
         </ul>
         {more.error !== null && (

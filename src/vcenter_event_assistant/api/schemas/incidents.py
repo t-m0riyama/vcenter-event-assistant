@@ -6,14 +6,14 @@ from datetime import datetime
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
 from vcenter_event_assistant.api.schemas.base import UtcDateTime
 from vcenter_event_assistant.api.schemas.diagnostics import DiagnosticRunRead
 from vcenter_event_assistant.services.incidents import IncidentDetails, IncidentPage, IncidentStatus, LinkOutcome
 
 IncidentLevel = Literal["critical", "error", "warning"]
-EntryKind = Literal["note", "change", "link", "diagnostic"]
+EntryKind = Literal["note", "llm", "change", "link", "diagnostic"]
 MAX_LINK_REQUEST = 100
 
 
@@ -99,7 +99,13 @@ class IncidentPatch(IncidentRequest):
 
 
 class EntryCreate(IncidentRequest):
+    """経過の追加。``llm_text_id`` があれば、生成した文の写し（``kind="llm"``）として保存する（Issue #555 の PR F1）。
+
+    ``llm_text_id`` は同じインシデントの文があることを確かめるためだけに使い、行には残さない（計画書 5.5）。
+    """
+
     body: str = Field(max_length=4000)
+    llm_text_id: StrictInt | None = None
 
     @field_validator("body")
     @classmethod

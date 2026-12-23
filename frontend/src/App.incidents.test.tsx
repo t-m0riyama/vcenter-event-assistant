@@ -362,6 +362,19 @@ describe('App のインシデント画面', () => {
     expect(requestsTo(diagnosticPath)).toHaveLength(1)
   })
 
+  it('LLM の文を写した経過の行に「LLM の文（写し）」と出す', async () => {
+    latest = {
+      ...INCIDENT_DETAIL,
+      entries: [...INCIDENT_DETAIL.entries, {
+        id: 3, incident_id: INCIDENT_ID, kind: 'llm', body: '写した文の本文',
+        author: 'デモ管理者', created_at: AT, deleted_at: null, deleted_by: null,
+      }],
+    }
+    renderApp()
+    const row = (await screen.findByText('写した文の本文')).closest('li')!
+    expect(within(row).getByText('LLM の文（写し）')).toBeVisible()
+  })
+
   it('実行の応答が切れ、最初の読み直しに結果がなくても保存後に表示する', async () => {
     const dialog = await openRun()
     runRequest = async () => { throw new TypeError('接続が切断されました') }

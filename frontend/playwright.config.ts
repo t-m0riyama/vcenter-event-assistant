@@ -41,8 +41,9 @@ const baseURL =
 const useExistingServerOnly = process.env.PLAYWRIGHT_USE_EXISTING_SERVER === '1'
 
 /**
- * インシデントの LLM の要約（Issue #555）の E2E だけは、機能を有効にした別のサーバーで流す。モックのモード
- * （外部の LLM を呼ばない）で、認証は無効にする（ログインの状態を分けずに済み、認証が無効のときの注記も確かめられる）。
+ * インシデントの LLM の要約（Issue #555）の E2E だけは、別のサーバーで流す。機能は既定で有効だが、LLM が未設定では
+ * 使えないので、モックのモード（外部の LLM を呼ばない）にする。認証は無効にする（ログインの状態を分けずに済み、認証が
+ * 無効のときの注記も確かめられる）。
  * ほかの spec のサーバーの設定は変えない。
  */
 const llmPort = process.env.E2E_LLM_PORT ?? String(Number(port) + 1)
@@ -104,7 +105,7 @@ export default defineConfig({
           VEA_BOOTSTRAP_ADMIN_PASSWORD: E2E_PASSWORD,
         },
       }, {
-        command: `DATABASE_URL=sqlite+aiosqlite:///:memory: SCHEDULER_ENABLED=false MOCK_MODE=true VEA_AUTH_ENABLED=false INCIDENT_LLM_SUMMARY_ENABLED=true uv run uvicorn vcenter_event_assistant.main:create_app --factory --host 127.0.0.1 --port ${llmPort}`,
+        command: `DATABASE_URL=sqlite+aiosqlite:///:memory: SCHEDULER_ENABLED=false MOCK_MODE=true VEA_AUTH_ENABLED=false uv run uvicorn vcenter_event_assistant.main:create_app --factory --host 127.0.0.1 --port ${llmPort}`,
         cwd: repoRoot,
         url: `${llmBaseURL}/health`,
         // 隣の番号のポートで別の作業ツリーのサーバーが動いていても、黙ってつながらない（起動できずに落ちる）。

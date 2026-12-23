@@ -14,6 +14,7 @@ import {
 } from '../../api/schemas/incidentLlmTexts'
 import { useAuth } from '../../auth/useAuth'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
+import { incidentHash } from '../../routing/incidentHash'
 import { anySignal, timeoutSignal } from '../../utils/abortSignals'
 import { toErrorMessage } from '../../utils/errors'
 import { INCIDENT_LLM_KIND_LABELS, INCIDENT_STATUS_LABELS } from '../incidents/incidentLabels'
@@ -46,11 +47,13 @@ const MATCHES_SHOWN = 10
 /** setTimeout が待てる最も長い時間（これを超えるとすぐに呼ばれる）。 */
 const MAX_TIMER_MS = 2 ** 31 - 1
 
-/** 保存した文を後から読む場所（チャットのタブ。Issue #555 の PR G）。 */
-const SAVED_NOTE = '保存した文は、画面を離れたり読み直したりした後も、チャットのタブの「保存した要約」で読めます。'
+/** 保存した文を後から読む場所（Issue #555 の PR F2a・G）。 */
+const SAVED_NOTE = '保存した文は、画面を離れたり読み直したりした後も、インシデントの詳細とチャットのタブの「保存した要約」で読めます。'
 
 type Choice = { incidentId: string; kind: IncidentLlmKind; scope: IncidentLlmTargetScope }
 type Item = IncidentList['items'][number]
+/** 選択肢に出す項目。一覧（新しい順に 50 件）に無いインシデントも、詳細から渡されれば選べる。 */
+export type LlmIncident = Pick<Item, 'id' | 'title' | 'status' | 'started_at' | 'created_at'>
 /**
  * 応答が届かなかった生成（インシデントごと）。保存した文が見つかるか、生成が終わるはずの時刻（`deadline`、端末の時計）を
  * 過ぎてから探して見つからず利用者が送り直す準備を選ぶまで、そのインシデントでは送る内容を作らせない（二重に送らない）。
@@ -95,8 +98,13 @@ const isMatch = (target: Uncertain) => (item: IncidentLlmTextSummary) => !target
 const oldestFirst = (a: IncidentLlmTextSummary, b: IncidentLlmTextSummary) =>
   Date.parse(a.generated_at) - Date.parse(b.generated_at) || a.id - b.id
 
+/** 保存した文の一覧（インシデントの詳細）へのリンク。 */
+function SavedTextsLink({ incidentId }: { incidentId: string }) {
+  return <a className="timeline-link" href={incidentHash(incidentId)}>インシデントの詳細で「保存した要約」を見る</a>
+}
+
 /** 同じ件名を見分けられるよう、開始の時刻（無ければ作成の時刻）と短い ID を添える。 */
-function incidentChoiceLabel(item: Item, timeZone: string): string {
+function incidentChoiceLabel(item: LlmIncident, timeZone: string): string {
   const at = item.started_at ? `開始 ${formatIsoInTimeZone(item.started_at, timeZone)}` : `作成 ${formatIsoInTimeZone(item.created_at, timeZone)}`
   return `${item.title}（${at}・ID ${item.id.slice(0, 8)}）`
 }
@@ -113,6 +121,7 @@ function incidentChoiceLabel(item: Item, timeZone: string): string {
  */
 export function TimelineLlmSummary({
   vcenters, timeoutSeconds, timeZone = 'UTC', active = true, incidentsRevision = 0, timelineLoading = false,
+  incidentToSelect = null, onIncidentSelected,
 }: {
   vcenters: readonly { id: string; name: string }[]
   /** サーバーの LLM の時間切れ（`GET /config` の `incident_llm_summary_timeout_seconds`）。画面はこれに 60 秒を足して待つ。 */
@@ -124,6 +133,9 @@ export function TimelineLlmSummary({
   incidentsRevision?: number
   /** タイムラインを読み込んでいる間は、同じ集計の枠を取り合うので、プレビューを作らない。 */
   timelineLoading?: boolean
+  /** インシデントの詳細から渡された、選ぶインシデント。受け取ったら `onIncidentSelected` を呼ぶ。 */
+  incidentToSelect?: LlmIncident | null
+  onIncidentSelected?: () => void
 }) {
   const { me } = useAuth()
   const authEnabled = me.auth_enabled
@@ -132,6 +144,10 @@ export function TimelineLlmSummary({
   const headingId = useId()
   const [list, setList] = useState<IncidentList | null>(null)
   const [listError, setListError] = useState<string | null>(null)
+  /** 詳細から渡されたインシデント。一覧に無くても選択肢に残す（見つからない 404 で外す）。 */
+  const [given, setGiven] = useState<LlmIncident | null>(null)
+  const givenRef = useRef(given)
+  useEffect(() => { givenRef.current = given }, [given])
   const [listRevision, setListRevision] = useState(0)
   const [choice, setChoice] = useState<Choice>({ incidentId: '', kind: 'investigation_summary', scope: 'all' })
   const [preview, setPreview] = useState<IncidentLlmPreview | null>(null)
@@ -259,6 +275,12 @@ export function TimelineLlmSummary({
     setListError(null)
     setListRevision((n) => n + 1)
   }, [])
+  /** 選んでいたインシデントが消えていた。渡された分も外して、一覧で確かめ直す。 */
+  const forgetIncident = () => {
+    givenRef.current = null
+    setGiven(null)
+    reloadList()
+  }
 
   useEffect(() => {
     const controller = new AbortController()
@@ -270,7 +292,8 @@ export function TimelineLlmSummary({
         // 選んでいたインシデントが一覧から消えたら、選択を外す（失敗の文は残す）。
         const current = choiceRef.current
         // 送っている間は、送った先の表示を消さない（応答を受けてから出す）。
-        if (!sendingRef.current && current.incidentId !== '' && !data.items.some((item) => item.id === current.incidentId)) {
+        if (!sendingRef.current && current.incidentId !== '' && current.incidentId !== givenRef.current?.id
+          && !data.items.some((item) => item.id === current.incidentId)) {
           setChoice({ ...current, incidentId: '' })
           discard({ keepError: true })
         }
@@ -388,7 +411,7 @@ export function TimelineLlmSummary({
       }),
       (err: unknown) => settle(() => {
         setError(incidentLlmPreviewErrorMessage(err))
-        if (err instanceof ApiError && err.status === 404 && err.detail === 'Incident not found') reloadList()
+        if (err instanceof ApiError && err.status === 404 && err.detail === 'Incident not found') forgetIncident()
       }),
     )
   }
@@ -441,6 +464,31 @@ export function TimelineLlmSummary({
       else send(next)
     }, REMAKE_DELAY_MS)
   }
+
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  /** 詳細から渡されたインシデントを選び、区画の見出しへ移る。送っている・探している間は、選択を替えない。 */
+  const takeIncident = useEffectEvent((incident: LlmIncident) => {
+    onIncidentSelected?.()
+    if (incident.id !== choice.incidentId) {
+      if (sendingRef.current || searching) {
+        setError(`送っているか、保存した文を探しているため、「${incident.title}」に切り替えていません。終わってから選び直してください。`)
+      } else {
+        choose({ incidentId: incident.id })
+        setGiven(incident)
+      }
+    }
+    headingRef.current?.focus({ preventScroll: true })
+    headingRef.current?.scrollIntoView({ block: 'start' })
+  })
+  useEffect(() => {
+    if (active && incidentToSelect) takeIncident(incidentToSelect)
+  }, [active, incidentToSelect])
+  // タイムラインの読み込みが終わると上の区画が伸びるので、まだ見出しにいれば合わせ直す。
+  useEffect(() => {
+    if (!timelineLoading && headingRef.current !== null && document.activeElement === headingRef.current) {
+      headingRef.current.scrollIntoView({ block: 'start' })
+    }
+  }, [timelineLoading])
 
   const sendAfterTimeline = useEffectEvent(() => {
     const next = afterTimeline.current
@@ -612,7 +660,7 @@ export function TimelineLlmSummary({
         if (failure.outcome === 'remake') {
           setError(failure.message)
           focusNext.current = 'error'
-          if (err instanceof ApiError && err.errorCode === 'incident_gone') reloadList()
+          if (err instanceof ApiError && err.errorCode === 'incident_gone') forgetIncident()
           return
         }
         const target: Uncertain = {
@@ -643,7 +691,9 @@ export function TimelineLlmSummary({
       ))}
     </ul>
   )
-  const selected = list?.items.find((item) => item.id === choice.incidentId)
+  const listed: readonly LlmIncident[] = list?.items ?? []
+  const options = given && !listed.some((item) => item.id === given.id) ? [given, ...listed] : listed
+  const selected = options.find((item) => item.id === choice.incidentId)
   const over = preview !== null && preview.estimated_input_tokens > preview.max_input_tokens
   /** 送った後の案内をブラウザに残せるか（プレビューを受け取ったときに確かめる）。 */
   const persistable = useMemo(() => preview !== null && uncertainStorageWritable(owner), [preview, owner])
@@ -656,21 +706,21 @@ export function TimelineLlmSummary({
 
   return (
     <section className="timeline-records__frame timeline-llm-summary" aria-labelledby={headingId}>
-      <h3 id={headingId} className="timeline-section-title">LLM で要約</h3>
+      <h3 id={headingId} className="timeline-section-title" ref={headingRef} tabIndex={-1}>LLM で要約</h3>
       <p className="hint">
-        {'インシデントに紐付けた記録を匿名化して LLM に送る内容を作り、確かめてから送ります。LLM の文は原因を断定するものではありません。'}
+        {'インシデントに紐付けた記録と、その期間のタイムラインの手掛かりを匿名化して、LLM に送る内容を作り、確かめてから送ります。手掛かりには、紐付けていない対象の出来事も入ります。LLM の文は原因を断定するものではありません。'}
       </p>
       <div className="timeline-llm-summary__fields">
-        {listError ? (
-          <p className="error-banner" role="alert">{listError}</p>
-        ) : (
+        {listError && <p className="error-banner" role="alert">{listError}</p>}
+        {/* 一覧を読めなくても、詳細から渡されたインシデントがあれば、何を選んでいるかを見せる。 */}
+        {(!listError || given) && (
           <label>インシデント
-            <select value={choice.incidentId} disabled={list === null || locked} aria-busy={list === null}
+            <select value={choice.incidentId} disabled={(list === null && !given) || locked} aria-busy={list === null && !listError}
               onChange={(event) => choose({ incidentId: event.target.value })}>
               <option value="">
-                {list === null ? '読み込み中…' : list.items.length === 0 ? 'インシデントはありません' : '選択してください'}
+                {list === null ? (listError ? '選択してください' : '読み込み中…') : list.items.length === 0 ? 'インシデントはありません' : '選択してください'}
               </option>
-              {list?.items.map((item) => (
+              {options.map((item) => (
                 <option key={item.id} value={item.id}>
                   {INCIDENT_STATUS_LABELS[item.status]}: {incidentChoiceLabel(item, timeZone)}
                 </option>
@@ -697,7 +747,7 @@ export function TimelineLlmSummary({
       </div>
       {list !== null && list.total > list.items.length && (
         <p className="hint">
-          新しい順に {list.items.length} 件まで出しています。それより古いインシデントは、この版では選べません。
+          新しい順に {list.items.length} 件まで出しています。それより古いインシデントは、インシデントの詳細から開くと選べます。
         </p>
       )}
       <div className="timeline-llm-summary__action">
@@ -754,6 +804,7 @@ export function TimelineLlmSummary({
           {uncertain.matches.length > 1 && (
             <>
               <p>{`条件の合う文が ${uncertain.matches.length} 件あります。どれが今回の文かは分かりません（古い順に出します）。`}</p>
+              <p><SavedTextsLink incidentId={uncertain.incidentId} /></p>
               {matchList(uncertain, uncertain.matches.slice(0, MATCHES_SHOWN))}
               {uncertain.matches.length > MATCHES_SHOWN && (
                 <details className="timeline-llm-summary__more">
@@ -788,6 +839,7 @@ export function TimelineLlmSummary({
           )}
           <LlmResult text={result.text} dropped={result.dropped} timeZone={timeZone} headingRef={resultHeading} />
           <p className="hint">{`この文は保存しました。${SAVED_NOTE}`}</p>
+          <p><SavedTextsLink incidentId={result.text.incident_id} /></p>
         </>
       )}
     </section>
