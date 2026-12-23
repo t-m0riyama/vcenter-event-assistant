@@ -80,3 +80,23 @@ def test_render_stale_alert():
     assert "[STALE]" in subject
     assert "STALE" in body.upper()
     assert "Metric data is outdated" in body
+
+
+def _stale(**context) -> tuple[str, str]:
+    fired_at = datetime(2026, 4, 23, 10, 0, 0, tzinfo=timezone.utc)
+    return NotificationRenderer(get_settings()).render(
+        AlertRule(name="r", rule_type="metric_threshold"),
+        AlertState(state="stale", context_key="host-123", fired_at=fired_at),
+        {"rule_name": "r", "context_key": "host-123", "fired_at": fired_at, "details": "d", **context},
+    )
+
+
+def test_stale_reason_defaults_to_the_metric_text():
+    assert _stale()[1].splitlines()[0] == "Alert is STALE (metric data is outdated)."
+
+
+def test_stale_reason_can_be_given():
+    subject, body = _stale(stale_reason="state has not been observed for 30 minutes")
+    assert subject == "[STALE][warning] r - host-123"
+    assert body.splitlines()[0] == "Alert is STALE (state has not been observed for 30 minutes)."
+    assert "metric data" not in body

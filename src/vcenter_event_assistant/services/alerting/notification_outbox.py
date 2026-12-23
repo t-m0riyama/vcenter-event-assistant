@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from email.utils import make_msgid
 from email.message import EmailMessage
+from typing import Any
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import StatementError
@@ -28,6 +30,7 @@ from vcenter_event_assistant.services.alerting.alert_entity_resolution import (
 )
 from vcenter_event_assistant.services.alerting.alert_eval_common import (
     PendingAlertNotification,
+    alert_target_values,
     as_utc,
     parse_event_pattern_context_key,
     parse_event_pattern_scope,
@@ -74,6 +77,7 @@ def notification_models(
             context_key=pending.context_key,
             fired_at=pending.fired_at,
             resolved_at=pending.resolved_at,
+            **alert_target_values(pending),
         ),
     )
 
@@ -228,15 +232,21 @@ def _is_scope_key(pending: PendingAlertNotification) -> bool:
     return parsed is not None and parse_event_pattern_scope(parsed[1]) is not None
 
 
-async def with_resource_label(session: AsyncSession, pending: PendingAlertNotification) -> PendingAlertNotification:
-    """共通の対象の鍵（Issue #573 の PR F）の通知に、テンプレートの ``resource_label`` を足す。
+def _has_own_label(pending: PendingAlertNotification) -> bool:
+    """鍵とは別の表記を持つ通知か。共通の対象の鍵と、対象を列に持つ通知（鍵に UUID が入る。Issue #576）。"""
+    return pending.vcenter_id is not None or _is_scope_key(pending)
 
-    評価が台数つきの表記を渡したとき（``extra_context`` にあるとき）と、共通の対象の鍵でないとき
+
+async def with_resource_label(session: AsyncSession, pending: PendingAlertNotification) -> PendingAlertNotification:
+    """共通の対象の鍵（Issue #573 の PR F）と、対象を列に持つ通知に、テンプレートの ``resource_label`` を足す。
+
+    評価が台数つきの表記を渡したとき（``extra_context`` にあるとき）と、どちらでもないとき
     （ホストの鍵・ほかの種別）は何もしない。後者は ``extra_context`` も保存する内容も今までと同じになる。
     渡されなかったとき（手動の解消など）は、同じルールと鍵の行の今の表記（今のメンバーの台数）を使い、それも
     無ければ名前を引いた表記（台数なし）にする。最後の通知の表記は、台数が古いことがあるので使わない。
+    対象を列に持つ通知は、行の表記も無ければ足さない（件名は鍵になる）。
     """
-    if "resource_label" in pending.extra_context or not _is_scope_key(pending):
+    if "resource_label" in pending.extra_context or not _has_own_label(pending):
         return pending
     label = await session.scalar(
         select(AlertState.resource_label).where(
@@ -244,11 +254,18 @@ async def with_resource_label(session: AsyncSession, pending: PendingAlertNotifi
         )
     )
     if label is None:
+        if not _is_scope_key(pending):
+            return pending
         parsed = parse_event_pattern_context_key(pending.context_key)
         assert parsed is not None and (scope := parse_event_pattern_scope(parsed[1])) is not None
         labels = await resolve_event_pattern_scope_labels(session, [pending.context_key])
         label = labels.get((parsed[0], scope)) or event_pattern_scope_label(scope)
     return replace(pending, extra_context={**pending.extra_context, "resource_label": label})
+
+
+def _given_target_values(pending: PendingAlertNotification) -> dict[str, Any]:
+    """値のある対象だけ。対象を持たない種類の描画の変数と送信待ちの JSON を、今までと同じにする。"""
+    return {name: value for name, value in alert_target_values(pending).items() if value is not None}
 
 
 async def enqueue_notification(
@@ -262,8 +279,10 @@ async def enqueue_notification(
         alert_level=pending.alert_level,
         state=pending.state,
         context_key=pending.context_key,
-        # 共通の対象の鍵の通知だけ、登録したときの表記を残す（ホストの鍵とほかの種別は NULL のまま）。
-        resource_label=pending.extra_context.get("resource_label") if _is_scope_key(pending) else None,
+        # 鍵とは別の表記を持つ通知だけ、登録したときの表記を残す（ホストの鍵とほかの種別は NULL のまま）。
+        resource_label=pending.extra_context.get("resource_label") if _has_own_label(pending) else None,
+        **alert_target_values(pending),
+        registered_at=now,
         occurred_at=transition_time(pending, now),
         notified_at=now,
         channel="mock" if settings.mock_mode else "email",
@@ -296,6 +315,7 @@ async def enqueue_notification(
         "resolved_at": as_utc(pending.resolved_at) if pending.resolved_at else None,
         "alert_level": pending.alert_level,
         "alert_level_label": alert_level_label_ja(pending.alert_level),
+        **_given_target_values(pending),
         **pending.extra_context,
     }
     try:
@@ -342,6 +362,10 @@ async def enqueue_notification(
                 else None,
                 "extra_context": pending.extra_context,
                 "snapshot_lookback_hours": settings.alert_snapshot_lookback_hours,
+                **{
+                    name: str(value) if isinstance(value, uuid.UUID) else value
+                    for name, value in _given_target_values(pending).items()
+                },
             },
             created_at=now,
             expires_at=now + timedelta(seconds=settings.alert_retry_ttl_seconds),
@@ -352,6 +376,8 @@ async def enqueue_notification(
 
 def pending_from_outbox(row: AlertNotificationOutbox) -> PendingAlertNotification:
     payload = row.notification
+    # 対象のキーは、値の無い通知と、更新の前に作った行には無い。
+    vcenter_id = payload.get("vcenter_id")
     return PendingAlertNotification(
         rule_id=payload["rule_id"],
         rule_name=payload["rule_name"],
@@ -364,6 +390,11 @@ def pending_from_outbox(row: AlertNotificationOutbox) -> PendingAlertNotificatio
         if payload["resolved_at"]
         else None,
         extra_context=payload["extra_context"],
+        vcenter_id=uuid.UUID(vcenter_id) if vcenter_id else None,
+        entity_moid=payload.get("entity_moid"),
+        entity_name=payload.get("entity_name"),
+        condition=payload.get("condition"),
+        stage=payload.get("stage"),
     )
 
 

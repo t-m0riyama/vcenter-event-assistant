@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import uuid
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
@@ -28,8 +29,10 @@ from vcenter_event_assistant.db.models import (
 from vcenter_event_assistant.db.session import get_engine, init_db, reset_db, session_scope
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.alerting.alert_eval_common import (
+    AlertEvaluationDeps,
     PendingAlertNotification,
     as_utc,
+    entity_condition_context_key,
 )
 from vcenter_event_assistant.services.alerting import notification_outbox as outbox
 from vcenter_event_assistant.services.alerting.notification.email_channel import (
@@ -538,3 +541,137 @@ async def test_event_score_updates_the_state_row_once(database, renotify):
     assert len(histories) == (2 if renotify else 1)
     if renotify:
         assert as_utc(histories[-1].occurred_at) == newer
+
+
+async def _new_rule(settings) -> int:
+    await init_db(settings=settings)
+    async with session_scope(settings=settings) as session:
+        rule = AlertRule(name="target", rule_type="event_score", config={})
+        session.add(rule)
+        await session.flush()
+        return rule.id
+
+
+async def test_target_columns_reach_history_payload_and_subject(database):
+    """対象を持つ状態の行（Issue #576 の PR B1a）の値と表記を、履歴・送信待ち・件名へ渡し、読み戻す。"""
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    vcenter_id, now = uuid.uuid4(), utc_now()  # 登録していない vCenter でもよい（外部キーは無い）。
+    # 符号化で 512 文字を超える moid と、512 文字の種別。PostgreSQL でも書ける。
+    target = {"vcenter_id": vcenter_id, "entity_moid": ":" * 256, "entity_name": "esx01", "condition": "e" * 512,
+              "stage": "near"}
+    key = entity_condition_context_key(vcenter_id, target["entity_moid"], target["condition"])
+    async with session_scope(settings=settings) as session:
+        session.add(AlertState(
+            rule_id=rule_id, state="firing", context_key=key, fired_at=now, resource_label="esx01（vc-a）",
+            open_targets=[], **target,
+        ))
+    evaluator = AlertEvaluator(settings)
+    deps = AlertEvaluationDeps(settings=settings)
+    async with session_scope(settings=settings) as session:
+        rule = await session.get(AlertRule, rule_id)
+        state = (await session.scalars(select(AlertState))).one()
+        deps.queue_notify(rule, state, {"details": "d", "resource_label": "esx01（評価の表記）"})
+        await deps.persist_pending(session)
+    # 表記を渡さない手動の解消は、行の表記を使う。
+    await evaluator.resolve_event_alert_manually(rule_id, key)
+
+    async with session_scope(settings=settings) as session:
+        histories = list(await session.scalars(select(AlertHistory).order_by(AlertHistory.id)))
+        rows = list(await session.scalars(
+            select(AlertNotificationOutbox).order_by(AlertNotificationOutbox.history_id)
+        ))
+        assert [row.subject for row in rows] == [
+            "[FIRING][warning] target - esx01（評価の表記）", "[RESOLVED][warning] target - esx01（vc-a）",
+        ]
+        assert [row.resource_label for row in histories] == ["esx01（評価の表記）", "esx01（vc-a）"]
+        for history, row in zip(histories, rows, strict=True):
+            assert {name: getattr(history, name) for name in target} == target
+            assert history.notify_reason is None
+            pending = outbox.pending_from_outbox(row)
+            assert {name: getattr(pending, name) for name in target} == target
+            _, state = outbox.notification_models(pending)
+            assert {name: getattr(state, name) for name in target} == target
+
+
+async def test_registered_at_does_not_move_on_retry(database, monkeypatch):
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    clock = [utc_now()]
+    registered = clock[0]
+    monkeypatch.setattr(outbox, "utc_now", lambda: clock[0])
+    async with session_scope(settings=settings) as session:
+        await outbox.enqueue_notification(session, settings, PendingAlertNotification(
+            rule_id, "target", "event_score", "warning", "firing", "event", registered - timedelta(hours=1), None, {},
+        ))
+    clock[0] += timedelta(minutes=3)
+    with patch.object(EmailChannel, "notify", new=AsyncMock(side_effect=TimeoutError("SMTP unavailable"))):
+        assert (await deliver_notifications(settings)).retrying == 1
+    async with session_scope(settings=settings) as session:
+        history = (await session.scalars(select(AlertHistory))).one()
+        assert history.registered_at is not None and as_utc(history.registered_at) == registered
+        assert as_utc(history.notified_at) == clock[0]
+        # 今の種類の通知は、対象の列を持たない。
+        assert (history.vcenter_id, history.entity_moid, history.entity_name) == (None, None, None)
+        assert (history.condition, history.stage, history.notify_reason) == (None, None, None)
+
+
+async def test_outbox_row_without_target_keys_is_delivered(database):
+    """更新の前に作った送信待ちの行（新しいキーが無い）を読んで送る。"""
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    now = utc_now()
+    async with session_scope(settings=settings) as session:
+        history = AlertHistory(
+            rule_id=rule_id, state="resolved", context_key="event", channel="email", delivery_status="pending",
+            attempt_count=0, notified_at=now, next_attempt_at=now,
+        )
+        session.add(history)
+        await session.flush()
+        session.add(AlertNotificationOutbox(
+            history_id=history.id, subject="s", body="b", from_address="f@example.com", to_address="t@example.com",
+            message_id="<old@example.com>", created_at=now, expires_at=now + timedelta(hours=1), next_attempt_at=now,
+            notification={
+                "rule_id": rule_id, "rule_name": "target", "rule_type": "event_score", "alert_level": "warning",
+                "state": "resolved", "context_key": "event", "fired_at": now.isoformat(),
+                "resolved_at": now.isoformat(), "extra_context": {"details": "d"}, "snapshot_lookback_hours": 2,
+            },
+        ))
+    send = AsyncMock(return_value=NotificationDeliveryOutcome("email", True))
+    with patch.object(EmailChannel, "notify", new=send):
+        assert (await deliver_notifications(settings)).succeeded == 1
+    assert send.await_args.args[1].vcenter_id is None
+    assert send.await_args.args[2:4] == ("s", "b")
+
+
+async def test_new_state_row_defaults(database):
+    """版は 0 から始まり、通知先は「分からない」（SQL の NULL）。JSON の null にしない（E3 の移行が NULL を探す）。"""
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    async with session_scope(settings=settings) as session:
+        for key, extra in (("unset", {}), ("none", {"open_targets": None}), ("empty", {"open_targets": []})):
+            session.add(AlertState(rule_id=rule_id, state="firing", context_key=key, fired_at=utc_now(), **extra))
+    async with session_scope(settings=settings) as session:
+        missing = await session.scalars(
+            select(AlertState.context_key).where(AlertState.open_targets.is_(None)).order_by(AlertState.id)
+        )
+        assert list(missing) == ["unset", "none"]
+        assert list(await session.scalars(select(AlertState.notify_seq))) == [0, 0, 0]
+
+
+async def test_target_without_any_label_falls_back_to_the_key(database):
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    vcenter_id = uuid.uuid4()
+    key = entity_condition_context_key(vcenter_id, None, "Alarm")
+    async with session_scope(settings=settings) as session:
+        session.add(AlertState(
+            rule_id=rule_id, state="firing", context_key=key, fired_at=utc_now(), vcenter_id=vcenter_id,
+            condition="Alarm",
+        ))
+    await AlertEvaluator(settings).resolve_event_alert_manually(rule_id, key)
+    async with session_scope(settings=settings) as session:
+        row = (await session.scalars(select(AlertNotificationOutbox))).one()
+        assert row.subject == f"[RESOLVED][warning] target - {key}"
+        assert "entity_moid" not in row.notification and row.notification["condition"] == "Alarm"
+        assert (await session.scalars(select(AlertHistory))).one().resource_label is None

@@ -20,6 +20,7 @@ from vcenter_event_assistant.services.alerting.alert_eval_common import (
     MANUALLY_RESOLVABLE_RULE_TYPES,
     AlertEvaluationDeps,
     PendingAlertNotification,
+    alert_target_values,
 )
 from vcenter_event_assistant.services.alerting.alert_eval_event_pattern import (
     evaluate_event_pattern_rule,
@@ -72,6 +73,7 @@ def _pending_from_notify_args(
         fired_at=state.fired_at,
         resolved_at=state.resolved_at,
         extra_context=extra_context,
+        **alert_target_values(state),
     )
 
 
@@ -182,7 +184,7 @@ class AlertEvaluator:
                 },
             )
             # 共通の対象の鍵（Issue #573 の PR F）では、鍵に加えて「クラスタ cl01」のような表記を本文に出す。
-            # ホストの鍵とほかの種別では、本文も保存する内容も今までと同じ。
+            # 対象を列に持つ行も、行の表記があれば同じ。ホストの鍵とほかの種別では、本文も保存する内容も今までと同じ。
             labelled = await with_resource_label(session, pending)
             if labelled is not pending:
                 label = labelled.extra_context["resource_label"]

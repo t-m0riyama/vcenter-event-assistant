@@ -112,7 +112,26 @@
 
 障害パターンの判定（`event_patterns/query.py`）は、moid が `@` で始まる `event_entities` の行を材料から除き、WARNING を出す（ルールの設定に関係なく）。
 
-通知を登録したときの表記は `alert_history.resource_label`（NULL を許す Text）に残す。共通の対象の鍵の通知だけが値を持ち、ホストの鍵とほかの種別、列を足す前の行は NULL。通知履歴・インシデントへの写し・タイムラインの行は、値があれば `scope_name`・対象の文にそれを使う。概要の発火中の行は、行の `alert_states.resource_label`（今のメンバーの表記）を使う（下）。
+通知を登録したときの表記は `alert_history.resource_label`（NULL を許す Text）に残す。共通の対象の鍵の通知と、対象を列に持つ通知（下）だけが値を持ち、ホストの鍵とほかの種別、列を足す前の行は NULL。通知履歴・インシデントへの写し・タイムラインの行は、値があれば `scope_name`・対象の文にそれを使う。概要の発火中の行は、行の `alert_states.resource_label`（今のメンバーの表記）を使う（下）。
+
+対象を列に持つ通知（次の項）の表記も、同じ `extra_context` の `resource_label`、`alert_states.resource_label`、`alert_history.resource_label` の経路で渡す。
+
+#### 対象と通知の規則の列
+
+イベントのスコアの対象ごとの鍵・状態のアラート・平常との比較（Issue #576 の ②③④）のために、移行 `a576b1c2d3e4` で足した列。**今の 3 種類のルールは、`registered_at` のほかは使わない**（NULL のまま。`notify_seq` は 0 のまま）。使い方の正本は、計画書 [`2026-12-22-alert-conditions-and-webhook.md`](../plans/2026-12-22-alert-conditions-and-webhook.md) の 2.2 と 2.6。
+
+| 表 | 列 | 意味 |
+|---|---|---|
+| `alert_states`・`alert_history` | `vcenter_id`・`entity_moid`・`entity_name`・`condition`・`stage` | 対象と、イベントの種別か条件の ID、段。`vcenter_id` に外部キーは無い（vCenter を消しても履歴に残る）。`vcenter_id` が NULL の行は、対象を `context_key` から読む |
+| `alert_states` | `last_judged_at`・`candidate_since` | 最後に判定できた時刻と、逆の判定が初めて出た時刻 |
+| `alert_states` | `open_targets` | 発火を知らせて、まだ回復を知らせていない通知先。NULL は「分からない」、`[]` は「どこにも開いていない」 |
+| `alert_states` | `notify_seq` | 行の版 |
+| `alert_history` | `registered_at` | 通知を登録した時刻。どの種類でも登録のときに入れ、配信のやり直しでは変えない。列を足す前の行は NULL |
+| `alert_history` | `notify_reason` | 知らせなかった理由など。NULL は普通の通知 |
+
+- **鍵:** `alert_eval_common.entity_condition_context_key()` で作る。形は `{vcenter_id}:{moid}:{条件}` で、moid と条件の中の `%` を `%25` に、`:` を `%3A` に替える。512 文字を超えたら、vCenter の ID より後ろの全体を `%h` と SHA-256 の 16 進に替える。元に戻せないので鍵は分解せず、対象は列から読む（`parse_metric_context_key`・`parse_event_pattern_context_key` に渡さない）。今の 3 種類の鍵は変えていない。
+- **配送に渡す経路:** 評価が `AlertState` の行の列に値を入れれば、`AlertEvaluationDeps.queue_notify()` と手動の解消が `PendingAlertNotification` に写し、`enqueue_notification()` が `alert_history` の列・描画の変数・送信待ちの JSON に入れる。JSON と描画の変数には、値のある項目だけを入れる。読み戻す `pending_from_outbox()` は `payload.get` を使う（更新の前に作った送信待ちの行と、今の種類の行にはキーが無い）。
+- **`stale` の理由:** テンプレートの変数 `stale_reason`。渡さなければ `metric data is outdated`。メトリクスでない種類は `extra_context` で渡す。
 
 #### まとまりで通知するルール（`grouping`）
 
