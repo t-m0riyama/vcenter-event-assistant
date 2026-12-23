@@ -27,6 +27,10 @@ async function makePreview(page: Page, section: ReturnType<Page['getByRole']>, i
 async function expectPreviewOk(response: Response) {
   expect(response.ok(), `プレビューの応答が ${response.status()}（符号 ${response.headers()['x-vea-error-code'] ?? 'なし'}）でした`).toBe(true)
 }
+// 認証が無効なサーバーでは全員が同じ集計の枠（同時に 1 件）を分け合う。並べて流すと、ほかのテストの読み込みと取り合って
+// 503（aggregation_busy）になるので、このファイルの中では 1 つずつ流す。
+test.describe.configure({ mode: 'default' })
+
 test.beforeAll(async ({ request }) => {
   // 向け先が、機能を有効にして認証を無効にしたサーバーかを確かめる（別のサーバーにつながっていたら分かる文で落とす）。
   const config = (await (await request.get('/api/config')).json()) as { incident_llm_summary_available?: boolean }
@@ -120,7 +124,7 @@ test('送る内容を確かめて LLM に送り、根拠の付いた結果を出
   await expect(result).toBeVisible()
   // 送り終えたら、読み上げの位置を結果の見出しへ移す。
   await expect(result.getByRole('heading', { name: 'LLM の文（調査の要約）' })).toBeFocused()
-  await expect(section).toContainText('この文は保存しました。保存した文は、画面を離れたり読み直したりした後も、チャットのタブの「保存した要約」で読めます。')
+  await expect(section).toContainText('この文は保存しました。保存した文は、画面を離れたり読み直したりした後も、インシデントの詳細とチャットのタブの「保存した要約」で読めます。')
   await expect(section.getByRole('region', { name: '送る内容の確認' })).toHaveCount(0)
   await expect(send).toHaveCount(0)
   await expect(result.getByRole('list', { name: '期間のまとめ' })).toContainText('（モック）')
@@ -139,7 +143,7 @@ test('送る内容を確かめて LLM に送り、根拠の付いた結果を出
   await reopened
   await expect(result).toBeVisible()
 
-  // 読み直しても、保存した文はサーバーに残る（チャットのタブの一覧の E2E は PR F2 で足す）。
+  // 読み直しても、保存した文はサーバーに残る（画面での表示は次のテスト）。
   await page.reload()
   const saved = (await (await page.request.get(`/api/incidents/${id}/llm-texts`)).json()) as {
     items: { id: number; kind: string; input_sha256: string }[]
@@ -149,4 +153,51 @@ test('送る内容を確かめて LLM に送り、根拠の付いた結果を出
   expect(saved.items[0].input_sha256).toBe((generateBodies[0] as { input_sha256: string }).input_sha256)
   const text = (await (await page.request.get(`/api/incidents/${id}/llm-texts/${saved.items[0].id}`)).json()) as { body: { period_summary: { text: string }[] } }
   expect(text.body.period_summary[0].text).toContain('（モック）')
+})
+
+test('保存した文をインシデントの詳細で開き、根拠の行へ移り、経過へ写す。チャットのタブにも出る', async ({ page }) => {
+  const title = `E2E LLM の写し ${Date.now()}`
+  const post = async <T,>(path: string, data: unknown) => {
+    const response = await page.request.post(path, { data, headers: HEADERS })
+    expect(response.ok(), `${path} の応答が ${response.status()} でした`).toBe(true)
+    return (await response.json()) as T
+  }
+  const { incident: { id } } = await post<{ incident: { id: string } }>('/api/incidents', {
+    title, started_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+  })
+  const { items: [event] } = (await (await page.request.get('/api/events?limit=1')).json()) as { items: { id: number; occurred_at: string }[] }
+  await post(`/api/incidents/${id}/events`, { items: [{ id: event.id, occurred_at: event.occurred_at }] })
+
+  // 詳細から、このインシデントを選んだ状態でタイムラインの「LLM で要約」を開く。
+  await page.goto(`/#/incidents/${id}`)
+  const viewLoaded = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/incident-timeline/view')
+  await page.getByRole('button', { name: 'タイムラインの「LLM で要約」を開く' }).click()
+  await viewLoaded
+  const summary = page.getByRole('region', { name: 'LLM で要約', exact: true })
+  await expect(summary.getByRole('combobox', { name: 'インシデント' })).toHaveValue(id)
+  await expect(summary.getByRole('heading', { name: 'LLM で要約', exact: true })).toBeInViewport()
+  await expect(summary.getByRole('button', { name: '送る内容を確かめる' })).toBeEnabled()
+  await expectPreviewOk(await makePreview(page, summary, id))
+  await summary.getByRole('button', { name: 'LLM に送る' }).click()
+  await summary.getByRole('link', { name: 'インシデントの詳細で「保存した要約」を見る' }).click()
+
+  const saved = page.getByRole('region', { name: '保存した要約', exact: true })
+  await saved.getByRole('button', { name: /^文を開く: 調査の要約/ }).click()
+  await saved.getByRole('button', { name: /^根拠 .+ の行へ移る$/ }).first().click()
+  const row = page.locator(`li[id^="incident-${id}-event-"]`)
+  await expect(row).toBeFocused()
+  await expect(row).toBeInViewport()
+
+  await saved.getByRole('button', { name: '期間のまとめを経過の入力欄へ入れる' }).click()
+  const draft = page.getByRole('textbox', { name: '経過に写す文' })
+  await expect(draft).toBeFocused()
+  await draft.fill(`${await draft.inputValue()}\n確かめて写した。`)
+  await page.getByRole('button', { name: '経過へ写す' }).click()
+  const entry = page.locator(`li[id^="incident-${id}-entry-"]`, { hasText: 'LLM の文（写し）' })
+  await expect(entry).toContainText('確かめて写した。')
+  await expect(entry).toBeFocused()
+
+  await page.goto('/#/chat')
+  await expect(page.getByRole('region', { name: '保存した要約', exact: true })
+    .getByRole('link', { name: `${title}（ID ${id.slice(0, 8)}）` })).toBeVisible()
 })

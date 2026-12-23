@@ -65,6 +65,42 @@
   overflow-wrap: anywhere;
 }
 
+/* 根拠や候補の理由から移った行。上に固定したタブの裏に隠さず、フォーカスがある間だけ、どの行かを示す（Issue #555）。 */
+.incident-records > li[tabindex] {
+  scroll-margin-block: calc(var(--main-tabs-height, 44px) + var(--spacing-2)) var(--spacing-2);
+}
+
+.incident-records > li[data-revealed] {
+  outline: 2px solid var(--color-accent-text);
+  outline-offset: 1px;
+  background: var(--color-primary-50);
+}
+
+/* 経過へ写す前に確かめる欄。手で書くメモの欄と見分けられるよう、枠で囲む。 */
+.incident-llm-copy {
+  margin-block: var(--spacing-3);
+  padding: var(--spacing-3);
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-control);
+}
+
+.incident-llm-copy :is(h4, p) {
+  margin: 0;
+}
+
+/* 編集の「保存」や、文の根拠のリンクと詰まらせない。 */
+.incident-llm-open {
+  margin-top: var(--spacing-3);
+}
+
+.incident-llm-texts .llm-result__section > .saved-llm-texts__actions {
+  margin-block: var(--spacing-2) var(--spacing-4);
+}
+
+.incident-llm-texts {
+  margin-block: var(--spacing-4);
+}
+
 .incident-actions {
   display: flex;
   flex-wrap: wrap;

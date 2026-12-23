@@ -61,6 +61,16 @@ def enabled(monkeypatch):
 
 
 @pytest.fixture
+def disabled(monkeypatch):
+    """LLM は設定済みのまま、機能だけを無効にする。"""
+    monkeypatch.setenv("INCIDENT_LLM_SUMMARY_ENABLED", "false")
+    monkeypatch.setenv("LLM_DIGEST_API_KEY", "sk-test")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture
 def builds(monkeypatch) -> list[dict[str, Any]]:
     """組み立ての要求を記録し、空の応答を返す。"""
     calls: list[dict[str, Any]] = []
@@ -130,11 +140,26 @@ async def _preview(client, incident_id: UUID, **body: Any):
 # --- 設定と /config（7.1） ---
 
 
-async def test_config_reports_the_feature_off_by_default(client):
+async def test_config_reports_the_feature_on_by_default(monkeypatch, client):
+    """既定は有効。LLM が未設定なら使えず、ダイジェスト用の LLM だけを設定した環境では使える（PR F3）。"""
+    monkeypatch.delenv("INCIDENT_LLM_SUMMARY_ENABLED", raising=False)
+    get_settings.cache_clear()
+    data = (await client.get("/api/config")).json()
+    assert data["incident_llm_summary_enabled"] is True
+    assert data["incident_llm_summary_available"] is False
+    assert data["incident_llm_summary_timeout_seconds"] > 0
+    monkeypatch.setenv("LLM_DIGEST_API_KEY", "sk-test")
+    get_settings.cache_clear()
+    data = (await client.get("/api/config")).json()
+    assert data["incident_llm_summary_enabled"] is True
+    assert data["incident_llm_summary_available"] is True
+
+
+async def test_config_reports_the_feature_off_when_disabled(disabled, client):
+    """LLM と匿名化が設定済みでも、環境変数で無効にできる。"""
     data = (await client.get("/api/config")).json()
     assert data["incident_llm_summary_enabled"] is False
     assert data["incident_llm_summary_available"] is False
-    assert data["incident_llm_summary_timeout_seconds"] > 0
 
 
 @pytest.mark.parametrize(("env", "available"), [({}, True), ({"LLM_ANONYMIZATION_ENABLED": "false"}, False)])
@@ -150,14 +175,14 @@ async def test_config_reports_available_only_with_anonymization(enabled, monkeyp
 # --- 確かめる順と権限（4.1 の 1、9.5） ---
 
 
-async def test_preview_is_404_while_the_feature_is_off(client, builds):
+async def test_preview_is_404_while_the_feature_is_off(disabled, client, builds):
     incident_id = await _incident(started_at=_now() - timedelta(hours=1))
     assert (await _preview(client, incident_id)).status_code == 404
     assert builds == [] and await _rows() == []
 
 
 @pytest.mark.parametrize("body", [{"kind": "bogus"}, {"kind": "report_draft", "extra": 1}])
-async def test_preview_is_404_before_checking_the_body_while_the_feature_is_off(client, builds, body):
+async def test_preview_is_404_before_checking_the_body_while_the_feature_is_off(disabled, client, builds, body):
     incident_id = await _incident(started_at=_now() - timedelta(hours=1))
     assert (await client.post(_path(incident_id), json=body)).status_code == 404
 

@@ -7,12 +7,15 @@ const integer = z.number().int()
 export const incidentStatusSchema = z.enum(['open', 'monitoring', 'resolved'])
 export const incidentLevelSchema = z.enum(['critical', 'error', 'warning'])
 const title = z.string().max(200).refine((value) => value.trim().length > 0)
+/** 経過の本文と要約欄の上限の字数（サーバーと同じ。画面は `String.length` で数える）。 */
+export const INCIDENT_ENTRY_MAX_LENGTH = 4_000
+export const INCIDENT_SUMMARY_MAX_LENGTH = 20_000
 const fields = {
   title,
   status: incidentStatusSchema,
   level: incidentLevelSchema.nullable(),
   assignee: z.string().refine((value) => Array.from(value).length <= 256).nullable(),
-  summary: z.string().max(20_000),
+  summary: z.string().max(INCIDENT_SUMMARY_MAX_LENGTH),
   started_at: timestamp.nullable(),
 }
 
@@ -43,7 +46,8 @@ export const incidentPatchSchema = z.strictObject({
   revision: uuid,
 })
 export const incidentEntryCreateSchema = z.strictObject({
-  body: z.string().max(4000).refine((value) => value.trim().length > 0),
+  body: z.string().max(INCIDENT_ENTRY_MAX_LENGTH).refine((value) => value.trim().length > 0),
+  llm_text_id: integer.optional(),
 })
 
 const incidentReadSchema = z.object({
@@ -78,7 +82,7 @@ export type EntityIncidents = z.infer<typeof entityIncidentsSchema>
 export const incidentEntrySchema = z.object({
   id: integer,
   incident_id: uuid,
-  kind: z.enum(['note', 'change', 'link', 'diagnostic']),
+  kind: z.enum(['note', 'llm', 'change', 'link', 'diagnostic']),
   body: z.string(),
   author: z.string(),
   created_at: timestamp,

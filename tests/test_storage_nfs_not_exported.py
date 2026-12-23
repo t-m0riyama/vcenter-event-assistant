@@ -289,6 +289,51 @@ def test_guarded_modules_do_not_reach_the_llm_texts():
     assert material_violations(entries, sources, LLM_TEXT_MODULES, LLM_TEXT_ENTRIES) == []
 
 
+# 経過（メモと、生成した文の写し）を名前で参照してよいモジュール（Issue #555 の PR F1）。表のほかに、経過の本文を
+# 持つ詳細（``read_incident_detail``・``IncidentDetails``・``IncidentDetail``・``EntryRead``）も見る。
+INCIDENT_ENTRIES = re.compile(
+    r"\bIncidentEntry\b|\bincident_entries\b|\bread_incident_detail\b|\bIncidentDetails?\b|\bEntryRead\b"
+)
+INCIDENT_ENTRIES_ALLOWED = {
+    "api.routes.incidents",  # 詳細の表示、経過の追加と削除
+    "api.schemas.incidents",  # 詳細と経過の応答の型
+    "db.models",  # 表の定義
+    "dev.diagnostics_seed",  # 開発用のデータ
+    "dev.screenshot_e2e_seed",  # 開発用のデータ
+    "services.diagnostics.runs",  # 診断の実行の記録を足す（読まない）
+    "services.incident_export",  # 調査資料の出力（経過の本文を載せる。LLM には渡さない）
+    "services.incident_llm_preview",  # LLM の材料の元を読む（本文は下の分類で除く）
+    "services.incidents",  # 詳細の読み取りと、自動の記録
+    "services.llm.incident_llm_material",  # 本文を送らない分類（計画書 2.2）
+}
+# 経過の本文を読む関数と型を持つモジュール。間に別のモジュールを挟んだ読みも、import の推移で捕まえる。
+ENTRY_MODULES = frozenset({
+    "api.routes.incidents", "api.schemas.incidents", "services.incident_export", "services.incident_llm_preview",
+    "services.incidents",
+})
+# 届いてよい守る側の入口。チャット・ダイジェスト・通知・調べもの・監査は入れない。
+ENTRY_ENTRIES = frozenset({
+    "services.incident_export",  # 調査資料の出力
+    "services.incident_llm_preview",  # 材料を組み立てる（本文は送らない）
+    "services.incident_llm_generate",  # 保存の関数がインシデントの行のロックを使う（経過は読まない）
+    "services.llm.incident_llm_material",  # 分類のために型の一覧を使う
+    "services.llm.incident_llm_values",  # 種類の一覧（``EntryKind``）を使う
+})
+
+
+def test_only_allowed_modules_reference_the_incident_entries():
+    referencing = {name for name, (_, text) in load_sources().items() if INCIDENT_ENTRIES.search(text)}
+    assert referencing == INCIDENT_ENTRIES_ALLOWED
+
+
+def test_chat_and_digest_do_not_reach_the_incident_entries():
+    sources = load_sources()
+    assert all(module in sources for module in ENTRY_MODULES)
+    entries = guarded_entries(sources)
+    assert ENTRY_ENTRIES <= set(entries)
+    assert material_violations(entries, sources, ENTRY_MODULES, ENTRY_ENTRIES) == []
+
+
 # 発火時の材料（Issue #577）を出力に入れる書式。LLM・チャット・ダイジェスト・通知から import で届かないことを
 # 固定する（材料は LLM に渡さない。PR E1b の決定）。届いてよいのは調査資料の出力の入口だけ。
 EVIDENCE_MODULES = frozenset({"services.alert_evidence_report"})

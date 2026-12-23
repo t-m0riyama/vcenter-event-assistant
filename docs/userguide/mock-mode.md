@@ -117,6 +117,7 @@ MOCK_MODE=1 DATABASE_URL=sqlite+aiosqlite:///./data/vea.dev.db \
 | vCenter 接続・イベント／メトリクス／インベントリ収集 | pyVmomi を使わず合成データを返す |
 | アラートメール | SMTP せず、サーバログに件名などを出し **成功扱い**（通知履歴のチャネルは `mock`） |
 | チャット / ダイジェスト LLM | 決定論的な固定テキスト。外部 LLM・Copilot CLI は呼ばない |
+| タイムラインの **LLM で要約** | LLM が設定済みの扱いになるので、キーが無くても操作が出る。返すのは「（モック）」の付いた固定の文で、外部 LLM・Copilot CLI は呼ばない |
 | WEB 検索（Tavily / Firecrawl） | 固定のデモ結果。実検索 API は呼ばない |
 | LangSmith | トレーシング用コールバックを付けない |
 

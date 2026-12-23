@@ -47,6 +47,7 @@ from vcenter_event_assistant.services.incident_llm_preview import (
     not_sent_fields,
 )
 from vcenter_event_assistant.services.incident_llm_texts import (
+    LLM_TEXT_NOT_FOUND_MESSAGE,
     delete_incident_llm_text,
     get_incident_llm_text,
     incident_exists,
@@ -58,8 +59,6 @@ from vcenter_event_assistant.services.page_cursor import InvalidCursor
 from vcenter_event_assistant.settings import Settings
 
 router = APIRouter(tags=["incident-llm-texts"])
-
-_TEXT_NOT_FOUND = "生成した文が見つかりません"
 
 
 @router.get("/incidents/{id}/llm-texts", dependencies=[RequireViewer])
@@ -74,7 +73,7 @@ async def get_llm_texts(incident_id: IncidentId, session: ReadSession) -> Incide
 async def get_llm_text(incident_id: IncidentId, text_id: int, session: ReadSession) -> IncidentLlmTextRead:
     row = await get_incident_llm_text(session, incident_id, text_id)
     if row is None:
-        raise HTTPException(status_code=404, detail=_TEXT_NOT_FOUND)
+        raise HTTPException(status_code=404, detail=LLM_TEXT_NOT_FOUND_MESSAGE)
     return IncidentLlmTextRead.model_validate(row)
 
 
@@ -85,7 +84,7 @@ async def delete_llm_text(
     """行ごと消す（計画書 13.13）。インシデントの ``updated_at`` と ``revision`` は、生成と同じく変えない。"""
     kind = await delete_incident_llm_text(write.session, write.id, text_id)
     if kind is None:
-        raise HTTPException(status_code=404, detail=_TEXT_NOT_FOUND)
+        raise HTTPException(status_code=404, detail=LLM_TEXT_NOT_FOUND_MESSAGE)
     # 確定してから記録する（``commit_audit`` と同じ順）。本文・根拠・件名・生成した人の名前は記録しない。
     await write.session.commit()
     audit(
