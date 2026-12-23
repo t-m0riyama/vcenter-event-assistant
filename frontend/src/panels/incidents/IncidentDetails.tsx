@@ -22,6 +22,8 @@ import { useTimelineExportActivity } from '../timeline/useTimelineExportActivity
 import { incidentActorName, INCIDENT_STATUS_BADGES, INCIDENT_STATUS_LABELS } from './incidentLabels'
 import { keepEditedFields } from './incidentDetailRefresh'
 import { IncidentDiagnostics } from './IncidentDiagnostics'
+import { IncidentLlmTexts } from './IncidentLlmTexts'
+import { incidentRowId } from './revealIncidentRow'
 
 const STALE_MESSAGE = 'ほかの人が更新しました。再読み込みしてください'
 const ENTRY_KIND_LABELS: Record<IncidentDetail['entries'][number]['kind'], string> = {
@@ -87,13 +89,15 @@ function incidentDeleteConfirm(title: string): ConfirmOptions {
 
 export type IncidentDraftHandle = { hasDraft: () => boolean }
 
-export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDiagnosticDialog, onChange, onDeleted, onMissing, onOpenSnapshot, onWrite }: {
+export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDiagnosticDialog, onChange, onRefresh, onDeleted, onMissing, onOpenSnapshot, onWrite }: {
   ref?: Ref<IncidentDraftHandle>
   incident: IncidentDetail
   active: boolean
   canRunDiagnostics: boolean
   onDiagnosticDialog: (open: boolean) => void
   onChange: (detail: IncidentDetail) => void
+  /** 詳細を、操作を止めずに裏で読み直す。読めなければ false。 */
+  onRefresh: () => Promise<boolean>
   /** 書き込みの始めと終わりに呼ぶ。親は、これより前に始めた読み直しの応答を捨てる。 */
   onWrite?: () => void
   onDeleted: () => void
@@ -236,6 +240,9 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
         </>
       )}
 
+      <IncidentLlmTexts key={incident.id} incident={incident} active={active} canDelete={canDelete} timeZone={timeZone}
+        onReload={onRefresh} onMissing={onMissing} />
+
       <IncidentDiagnostics incident={incident} active={active} canRun={canRunDiagnostics} writeBusy={busy}
         format={format} refresh={(signal) => reload(false, signal)} onWrite={onWrite}
         onMissing={onMissing} onDialogOpenChange={onDiagnosticDialog} />
@@ -280,7 +287,7 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
       <h3>紐付けたイベント</h3>
       <Records empty="紐付けたイベントはありません。">
         {incident.events.map((event) => (
-          <li key={event.id} id={`incident-${incident.id}-event-${event.id}`} tabIndex={-1}>
+          <li key={event.id} id={incidentRowId(incident.id, 'event', event.id)} tabIndex={-1}>
             <strong>{event.event_type}</strong>
             <div className="hint">{[format(event.occurred_at), event.vcenter_name, event.entity_name || event.entity_moid, event.user_name].filter(Boolean).join(' ・ ')}</div>
             <div className="incident-actions"><SeverityBadge severity={event.severity} /><ScoreBadge score={event.notable_score} /></div>
@@ -311,7 +318,7 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
       <h3>紐付けた通知</h3>
       <Records empty="紐付けた通知はありません。">
         {incident.alerts.map((alert) => (
-          <li key={alert.id} id={`incident-${incident.id}-alert-${alert.id}`} tabIndex={-1}>
+          <li key={alert.id} id={incidentRowId(incident.id, 'alert', alert.id)} tabIndex={-1}>
             <strong>{alert.rule_name || `ルール #${alert.rule_id}`}</strong>
             <div className="hint">{[format(alert.occurred_at), alert.vcenter_name, alert.entity_name || alert.context_key].filter(Boolean).join(' ・ ')}</div>
             <div className="incident-actions">
@@ -330,7 +337,7 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
       <h3>紐付けたログ</h3>
       <Records empty="紐付けたログはありません。">
         {incident.logs.map((log) => (
-          <li key={log.id} id={`incident-${incident.id}-log-${log.id}`} tabIndex={-1}>
+          <li key={log.id} id={incidentRowId(incident.id, 'log', log.id)} tabIndex={-1}>
             <strong>{log.host}</strong>
             <div className="hint">
               {[
@@ -378,7 +385,7 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
       <h3>紐付けたスナップショット</h3>
       <Records empty="紐付けたスナップショットはありません。">
         {incident.snapshots.map((snapshot) => (
-          <li key={snapshot.id}>
+          <li key={snapshot.id} id={incidentRowId(incident.id, 'snapshot', snapshot.id)} tabIndex={-1}>
             <strong className="incident-text">{snapshot.operator_note}</strong>
             <div className="hint">{format(snapshot.from_time)} ～ {format(snapshot.to_time)}（保存 {format(snapshot.created_at)}）</div>
             <div className="incident-actions">
