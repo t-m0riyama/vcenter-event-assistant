@@ -39,7 +39,7 @@ VALUES = {
 
 
 async def _observe(vid: uuid.UUID, at: datetime) -> None:
-    """2 つのホストの、時刻のずれ・止まった NTP・届かないマウントを、``at`` の同期が記録した形で残す。"""
+    """1 台のホストの、時刻のずれ・止まった NTP・届かないマウントを、``at`` の同期が記録した形で残す。"""
     async with session_scope() as session:
         await session.execute(delete(InventoryEntityState).where(InventoryEntityState.vcenter_id == vid))
         await session.merge(InventorySyncState(
@@ -50,16 +50,17 @@ async def _observe(vid: uuid.UUID, at: datetime) -> None:
             vcenter_id=vid, mount_first_success_at=at, mount_last_started_at=at, mount_last_success_at=at,
         ))
         known = set(await session.scalars(select(InventoryObject.moid).where(InventoryObject.vcenter_id == vid)))
-        for moid, name in (("host-1", "esx01"),):
-            if moid not in known:
-                session.add(InventoryObject(vcenter_id=vid, moid=moid, name=name, entity_type="HostSystem", first_seen_at=at))
-            session.add_all([
-                InventoryEntityState(
-                    vcenter_id=vid, moid=moid, entity_type="HostSystem", entity_name=name, key=key, element=element,
-                    format=1, value=value, value_hash="h", verified_at=at,
-                )
-                for (key, element), value in VALUES.items()
-            ])
+        if "host-1" not in known:
+            session.add(InventoryObject(
+                vcenter_id=vid, moid="host-1", name="esx01", entity_type="HostSystem", first_seen_at=at,
+            ))
+        session.add_all([
+            InventoryEntityState(
+                vcenter_id=vid, moid="host-1", entity_type="HostSystem", entity_name="esx01", key=key, element=element,
+                format=1, value=value, value_hash="h", verified_at=at,
+            )
+            for (key, element), value in VALUES.items()
+        ])
 
 
 @pytest.fixture
@@ -189,7 +190,7 @@ async def test_manual_resolve_is_refused(client: AsyncClient, fired) -> None:
     response = await client.post("/api/alerts/states/resolve", json={
         "rule_id": rule["id"], "context_key": row["context_key"],
     })
-    assert response.status_code in (400, 409, 422), response.text
+    assert response.status_code == 400, response.text
     assert (await _get(client, "/api/dashboard/attention"))["firing_alerts"] == 3
 
 
@@ -274,5 +275,5 @@ async def test_recorded_mock_states_fire_through_the_real_sync(client: AsyncClie
             )).all()
     finally:
         bind_settings(get_settings())
-    assert {condition for condition, _, _ in rows} >= {"time_skew", "ntp_not_running"}
+    assert {condition for condition, _, _ in rows} == {"time_skew", "ntp_not_running", "mount_inaccessible"}
     assert all(state == "firing" and label.endswith("（mock-demo-vc）") for _, state, label in rows)

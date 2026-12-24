@@ -347,8 +347,9 @@ async def test_rows_carry_the_target_and_the_text_hides_the_key(world: World) ->
     text_of_resolved = "\n".join(body for _, body in resolved)
     assert "ホストの時刻と vCenter の差は 0.50 秒です（しきい値 30 秒）" in text_of_resolved
     async with session_scope() as session:
-        payloads = [str(row.notification["extra_context"]) for row in await session.scalars(select(AlertNotificationOutbox))]
-    shown = "\n".join([text_ for mail in mails for text_ in mail] + payloads)
+        notifications = [row.notification for row in await session.scalars(select(AlertNotificationOutbox))]
+    assert "CANARY" not in str(notifications)  # 鍵と vCenter の ID は、照合のために JSON に入る
+    shown = "\n".join([text_ for mail in mails for text_ in mail] + [str(item["extra_context"]) for item in notifications])
     assert not [word for word in ("CANARY", str(VC), "host%3A1", "metric data") if word in shown]
 
 
