@@ -90,23 +90,18 @@ async def read_host_conditions(
     found: dict[Unit, HostCondition] = {}
     if not time_conditions and not mounts:
         return found
-    # 同期の記録を、値より先に読む。逆だと、間に終わった同期の後で、読んだばかりの値が持ち越しに見える。
+    # 同期の記録を、値より先に読む。逆だと、間に終わった同期の後で、読んだばかりの値が持ち越しに見える。時刻と NTP は、
+    # 観測の時刻をその値の行から取るので、間に次の回が保存されても、持ち越した値が新しい観測にはならない。
     vcenters = (await session.execute(
         select(
             VCenter.id, VCenter.name, InventorySyncState.last_started_at, InventorySyncState.last_success_at,
-            InventorySyncState.state_last_started_at, InventoryStorageSyncState.mount_last_started_at,
-            InventoryStorageSyncState.mount_first_success_at, InventoryStorageSyncState.mount_last_success_at,
-            InventoryStorageSyncState.mount_last_warning_at,
+            InventorySyncState.state_last_started_at,
         )
         .outerjoin(InventorySyncState, InventorySyncState.vcenter_id == VCenter.id)
-        .outerjoin(InventoryStorageSyncState, InventoryStorageSyncState.vcenter_id == VCenter.id)
         .where(VCenter.is_enabled.is_(True))
         .order_by(VCenter.name)
     )).all()
-    for (
-        vcenter_id, vcenter_name, seen_at, sync_success_at, state_started_at, mount_started_at, mount_first_at,
-        mount_success_at, mount_warning_at,
-    ) in vcenters:
+    for vcenter_id, vcenter_name, seen_at, sync_success_at, state_started_at in vcenters:
         # ``last_started_at`` は失敗した同期でも進む（``state_*`` と ``mount_*`` は成功だけ）。最後の同期が失敗なら、
         # ホストが今も残っているかは分からない。
         if seen_at is None or sync_success_at is None or as_utc(sync_success_at) < as_utc(seen_at):
@@ -132,19 +127,11 @@ async def read_host_conditions(
                         threshold_seconds=count_field(value, "threshold_seconds") if condition == "time_skew" else None,
                     )
         if mounts:
-            counts = await _mount_counts(session, vcenter_id, mount_started_at)
+            record, counts = await _mount_counts(session, vcenter_id)
             total = sum(count.total for count in counts.values())
-            # 記録を読んだ後に次の回が保存されていたら、行の時刻のほうが新しい。1 回の観測を 2 回に数えない。
-            observed_at = max(
-                (as_utc(at) for at in (mount_started_at, *(count.last_verified_at for count in counts.values())) if at),
-                default=None,
-            )
-            # 読めなかったマウントは、前の行が無ければ行が作られず、警告だけが残る（警告の種類は分けていない）。
-            warned = mount_warning_at is not None and (
-                mount_success_at is None or as_utc(mount_warning_at) >= as_utc(mount_success_at)
-            )
+            observed_at = record.started_at
             for moid in (live.keys() | counts.keys()) - removed:
-                count = counts.get(moid, _MountCount(None, None, 0, 0, 0))
+                count = counts.get(moid, _MountCount(None, 0, 0, 0))
                 judgement = StateJudgement.UNKNOWN
                 # 記録の状態は一度成功すれば ok のままなので、最後の成功が古ければ、判定の関数を呼ばずに不明にする。
                 # 行の無いホストは、消えたのかもしれない。ホストの一覧が古ければ、同じく決めない。
@@ -154,12 +141,12 @@ async def read_host_conditions(
                     )
                 known = judgement is not StateJudgement.UNKNOWN
                 # 切断中のホストの読めなかったマウントは警告にも出ないので、行が 0 件なら警告が無くても疑う。
-                doubtful = judgement is StateJudgement.NOT_MET and (warned or not count.total)
+                doubtful = judgement is StateJudgement.NOT_MET and (record.warned or not count.total)
                 found[vcenter_id, moid, MOUNT_CONDITION] = HostCondition(
                     vcenter_name, live.get(moid) or count.name, judgement,
                     observed_at=observed_at if known else None,
                     host_seen_at=as_utc(seen_at) if known and not count.total and seen_at else None,
-                    recorded_since=as_utc(mount_first_at) if doubtful and mount_first_at else None,
+                    recorded_since=record.first_success_at if doubtful else None,
                     inaccessible_mounts=count.inaccessible,
                 )
     return found
@@ -206,7 +193,6 @@ async def _time_rows(
 @dataclass(frozen=True)
 class _MountCount:
     name: str | None
-    last_verified_at: datetime | None
     total: int
     inaccessible: int
     not_met: int
@@ -216,28 +202,48 @@ class _MountCount:
         return self.total - self.inaccessible - self.not_met
 
 
-async def _mount_counts(
-    session: AsyncSession, vcenter_id: UUID, started_at: datetime | None,
-) -> dict[str, _MountCount]:
-    """ホストごとの、マウントの行の数。行は多いので、判定は DB の中で行う（``judge_mount_row`` と同じ条件）。
+@dataclass(frozen=True)
+class _MountRecord:
+    """マウントのジョブの記録。どれも、まだ成功していなければ None・偽。"""
 
-    該当と非該当だけを数え、残り（null、持ち越した行）を不明とする。
+    # 最後に成功した観測の読み始め。
+    started_at: datetime | None = None
+    first_success_at: datetime | None = None
+    # 最後の読み取りに警告がある。読めなかったマウントは、前の行が無ければ行が作られず、警告だけが残る（警告の種類は
+    # 分けていない）。
+    warned: bool = False
+
+
+async def _mount_counts(session: AsyncSession, vcenter_id: UUID) -> tuple[_MountRecord, dict[str, _MountCount]]:
+    """ジョブの記録と、ホストごとのマウントの行の数。行は多いので、判定は DB の中で行う（``judge_mount_row`` と同じ条件）。
+
+    該当と非該当だけを数え、残り（null、持ち越した行）を不明とする。**記録と行は 1 つの問い合わせで読む。** 分けると、
+    間に次の回が保存されたとき、持ち越した行を前の回の基準で数え、次の回の観測とみなしてしまう。
     """
-    if started_at is None:
-        return {}
-    state = InventoryEntityState
+    state, sync = InventoryEntityState, InventoryStorageSyncState
     mounted, accessible = state.value["mounted"].as_boolean(), state.value["accessible"].as_boolean()
-    current = state.verified_at >= started_at
-    rows = await session.execute(
+    current = state.verified_at >= sync.mount_last_started_at
+    rows = (await session.execute(
         select(
-            state.moid, func.min(state.entity_name), func.max(state.verified_at), func.count(),
+            sync.mount_last_started_at, sync.mount_first_success_at, sync.mount_last_success_at,
+            sync.mount_last_warning_at, state.moid, func.min(state.entity_name), func.count(state.id),
             func.sum(case((and_(current, mounted.is_(True), accessible.is_(False)), 1), else_=0)),
             func.sum(case((and_(current, or_(mounted.is_(False), accessible.is_(True))), 1), else_=0)),
         )
-        .where(state.vcenter_id == vcenter_id, state.key == "storage.mount")
-        .group_by(state.moid)
-    )
-    return {
-        moid: _MountCount(name or None, verified_at, total, int(met), int(not_met))
-        for moid, name, verified_at, total, met, not_met in rows
-    }
+        .select_from(sync)
+        .outerjoin(state, and_(state.vcenter_id == sync.vcenter_id, state.key == "storage.mount"))
+        .where(sync.vcenter_id == vcenter_id)
+        .group_by(sync.vcenter_id, state.moid)
+    )).all()
+    record = _MountRecord()
+    counts: dict[str, _MountCount] = {}
+    for started_at, first_at, success_at, warning_at, moid, name, total, met, not_met in rows:
+        # 記録の列は、どの行も同じ。
+        record = _MountRecord(
+            as_utc(started_at) if started_at else None,
+            as_utc(first_at) if first_at else None,
+            warning_at is not None and (success_at is None or as_utc(warning_at) >= as_utc(success_at)),
+        )
+        if moid is not None:  # マウントの行が 1 件も無いときは、記録だけの行が返る
+            counts[moid] = _MountCount(name or None, total, int(met), int(not_met))
+    return record, counts
