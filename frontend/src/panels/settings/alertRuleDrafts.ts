@@ -53,6 +53,7 @@ export interface AlertRuleDraftSource {
     pattern_ids?: string[]
     grouping?: unknown
     capture_evidence?: unknown
+    key_by?: unknown
     for_minutes?: unknown
     resolve_minutes?: unknown
   }
@@ -84,6 +85,11 @@ export function groupingOf(config: AlertRuleDraftSource['config']): AlertRuleGro
 /** 発火の時点の材料を保存する設定か。サーバーが集めるのと同じく、値が true そのもののときだけ真。 */
 export function capturesEvidence(config: AlertRuleDraftSource['config']): boolean {
   return config.capture_evidence === true
+}
+
+/** アラートの分け方（`key_by`。Issue #576）が、サーバーの受け付ける値か。イベントスコアのルールだけの設定。 */
+export function hasUsableKeyBy({ rule_type, config }: Pick<AlertRuleDraftSource, 'rule_type' | 'config'>): boolean {
+  return rule_type === 'event_score' && (config.key_by === 'event_type' || config.key_by === 'entity')
 }
 
 /** サーバのルールを、編集欄に出す値の形にする。 */

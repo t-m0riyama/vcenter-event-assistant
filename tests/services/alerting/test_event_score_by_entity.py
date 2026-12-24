@@ -217,6 +217,18 @@ async def test_repeats_only_for_a_newer_event_after_the_interval(world) -> None:
     assert await world.evaluate(10) == (0, 0)
 
 
+@pytest.mark.parametrize("cooldown", [1_500_000_000_000, 1e300], ids=["over-timedelta", "float"])
+async def test_huge_interval_notifies_once_and_never_repeats(world, cooldown) -> None:
+    """API は再通知の間隔の上限を決めていない。表せない大きさでも、最初の発火は知らせる。"""
+    await world.config(cooldown_minutes=cooldown)
+    await world.event()
+    assert await world.evaluate() == (1, 0)
+    world.now += timedelta(minutes=30)
+    await world.event()
+    assert await world.evaluate() == (0, 0)
+    assert await world.history() == [("firing", None)]
+
+
 async def test_absorbed_event_does_not_refire_after_manual_resolve(world) -> None:
     await world.event()
     await world.evaluate()

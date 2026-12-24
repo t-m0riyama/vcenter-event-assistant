@@ -421,3 +421,25 @@ describe('続いた時間の条件: 編集', () => {
     expect(edit.getByText('保存されている値は使えないため、条件なしとして判定しています。')).toBeInTheDocument()
   })
 })
+
+describe('保存済みの使えない key_by（Issue #576 の PR B2b）', () => {
+  it.each([
+    ['metric_threshold', { ...METRIC, key_by: 'entity' }, METRIC],
+    ['event_pattern', { pattern_ids: [], cooldown_minutes: 10, key_by: 'event_type' }, { pattern_ids: [] }],
+    ['event_score', { threshold: 60, key_by: 'host' }, { threshold: 60 }],
+    ['event_score', { threshold: 60, key_by: null }, { threshold: 60 }],
+    ['event_score', { threshold: 60, key_by: ['entity'] }, { threshold: 60 }],
+    // 使える値は残す
+    ['event_score', { threshold: 60, key_by: 'entity' }, { threshold: 60, key_by: 'entity' }],
+    ['event_score', { threshold: 60, key_by: 'event_type' }, { threshold: 60, key_by: 'event_type' }],
+  ])('%s の %j は、設定を保存するときに使えない値だけを外す', async (rule_type, config, kept) => {
+    const bodies = serve([rule(config, { rule_type })])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    const { edit } = await openRow(/^CPU、/)
+    const metric = rule_type === 'metric_threshold'
+    change(edit.getByLabelText(metric ? 'CPU のしきい値' : /再通知間隔/), '80')
+    fireEvent.click(edit.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(bodies('PATCH')).toHaveLength(1))
+    expect(bodies('PATCH')[0].config).toEqual({ ...kept, ...(metric ? { threshold: 80 } : { cooldown_minutes: 80 }) })
+  })
+})

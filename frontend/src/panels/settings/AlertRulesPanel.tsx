@@ -40,6 +40,7 @@ import {
   markAlertRuleDraftConflict,
   reconcileAlertRuleDrafts,
   groupingOf,
+  hasUsableKeyBy,
   samePatternIds,
   type AlertLevel,
   type AlertRuleGrouping,
@@ -506,6 +507,8 @@ export function AlertRulesPanel({
       // 前の版で入った時間のキーは、ほかの種類では効かず、残すと 422 になる。欄が無いので、設定を送るときに外す。
       for (const field of DURATION_FIELDS) delete nextConfig[field]
     }
+    // key_by（Issue #576 の PR B2b）も同じ。前の版で入った使えない値と、イベントスコア以外の種類の key_by を外す。
+    if (!hasUsableKeyBy(rule)) delete nextConfig.key_by
     if (rule.rule_type !== 'metric_threshold' && edits.cooldown_minutes !== undefined) {
       nextConfig.cooldown_minutes = edits.cooldown_minutes
       configEdited = true

@@ -30,6 +30,9 @@ from vcenter_event_assistant.services.alerting.alert_eval_event_score_config imp
 )
 from vcenter_event_assistant.services.alerting.notify_rules import FiringCandidate, close_silently, register_firings
 
+# ``timedelta`` で表せる最大の分。API は再通知の間隔の上限を決めていないので、超えたらここまでに丸める。
+_MAX_COOLDOWN_MINUTES = timedelta.max // timedelta(minutes=1)
+
 # (vCenter, 主な対象の moid。無ければ空, イベントの種別)
 _Unit = tuple[UUID, str, str]
 
@@ -173,6 +176,6 @@ async def evaluate_by_entity(
                 _candidate(rule, key, changed[key], states.get(key), latest[changed[key]], events[changed[key]])
                 for key in event_ids
             ],
-            cooldown=timedelta(minutes=config.cooldown_minutes), load_details=load_details,
+            cooldown=timedelta(minutes=min(config.cooldown_minutes, _MAX_COOLDOWN_MINUTES)), load_details=load_details,
         )
     return firings, resolutions

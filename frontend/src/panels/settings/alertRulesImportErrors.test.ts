@@ -48,6 +48,16 @@ describe('通知のまとめ方（grouping）のエラー', () => {
   })
 })
 
+describe('アラートの分け方（key_by）のエラー（Issue #576 の PR B2b）', () => {
+  // 文は tests/test_event_score_by_entity_flow.py で固定している。
+  it.each([
+    ['config.key_by is only for event_score rules', 'key_by はイベントスコア（event_score）のルールだけに指定できます。ほかの種類のルールからは key_by を消してください。'],
+    ['event_score config.key_by must be "event_type" or "entity"', 'key_by は "event_type"（イベント種別ごと）か "entity"（対象ごと）で指定してください。'],
+  ])('HTTP 422 の詳細を日本語にする: %s', (detail, message) => {
+    expect(formatAlertRulesImportApiError(new ApiError('m', 422, null, null, detail))).toBe(message)
+  })
+})
+
 describe('続いた時間の条件のエラー（Issue #576 の A2）', () => {
   it('HTTP 422 の詳細を日本語にする', () => {
     const error = new ApiError('m', 422, null, null, 'metric_threshold config.for_minutes must be an integer in 0..1440')

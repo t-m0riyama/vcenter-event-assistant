@@ -130,16 +130,32 @@ async def test_evaluated_rows_reach_every_reader_without_the_key(client: AsyncCl
     shown.append(report.split("## 紐付けた通知\n", 1)[1].split("\n## ", 1)[0])
     assert not [text for text in shown if str(vid) in text or str(other) in text]
 
-    # 外部の LLM に送る材料には、鍵・UUID・表記・本文が入らない
+    # 外部の LLM に送る材料には、鍵・UUID・表記・本文・知らせなかった理由が入らない。間隔の中の再発火の行も足して確かめる
+    await _event(vid, "host-1", minutes_ago=2)
+    [rule] = await _get(client, "/api/alerts/rules")
+    resolved = await client.post("/api/alerts/states/resolve", json={"rule_id": rule["id"], "context_key": row["context_key"]})
+    assert resolved.status_code == 204
+    await _event(vid, "host-1", minutes_ago=1)
+    assert await _evaluate() == 0
+    [unsent] = [item for item in (await _get(client, "/api/alerts/history"))["items"] if item.get("notify_reason")]
+    assert unsent["notify_reason"] == "cooldown"
+    response = await client.post(f"/api/incidents/{incident['id']}/alerts", json={
+        "items": [{"id": unsent["id"], "occurred_at": unsent["occurred_at"]}],
+    })
+    assert response.status_code in (200, 201), response.text
     preview = await client.post(f"/api/incidents/{incident['id']}/llm-texts/preview", json={
         "kind": "investigation_summary", "target_scope": "all",
     })
     assert preview.status_code == 200, preview.text
     payload = preview.json()["payload"]
     sent = json.dumps(payload, ensure_ascii=False)
-    assert not [text for text in (str(vid), str(other), "vc01", "esx01", "host-1", "（", "CANARY", "stage", "切断") if text in sent]
+    assert not [text for text in (str(vid), str(other), "vc01", "esx01", "host-1", "（", "CANARY", "stage", "切断", "notify_reason", "cooldown", "再通知", "送って",
+                                  unsent["context_key"]) if text in sent]
     alerts = [item for timeline in payload["timelines"] for item in timeline["items"] if item["kind"] == "alert"]
     assert alerts and all(item["ref"]["event_type"] == EVENT for item in alerts)
+    assert len(payload["alerts"]) == 4  # 紐付けた 4 件（知らせなかった行を含む）
+    # 発火 4 件と回復 1 件。知らせなかった行もタイムラインの材料に入っている
+    assert len(alerts) == 5
     get_settings.cache_clear()
 
 
@@ -233,7 +249,13 @@ async def test_key_by_is_validated_on_create_patch_and_import(client: AsyncClien
         "revision": stored["revision"], "config": config,
     })
     assert patched.status_code == (200 if ok else 422), patched.text
-    assert (await client.post("/api/alerts/rules/import", json={"rules": [rule]})).status_code == (200 if ok else 422)
+    imported = await client.post("/api/alerts/rules/import", json={"rules": [rule]})
+    assert imported.status_code == (200 if ok else 422)
+    if not ok:  # 画面（alertRulesImportErrors.ts）がこの文を照合する
+        assert imported.json()["detail"] == (
+            'event_score config.key_by must be "event_type" or "entity"' if rule_type == "event_score"
+            else "config.key_by is only for event_score rules"
+        )
     if ok:
         assert patched.json()["config"] == config
         assert {row["config"].get("key_by") for row in await _get(client, "/api/alerts/rules")} == {config["key_by"]}

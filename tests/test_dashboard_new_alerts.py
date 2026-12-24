@@ -26,12 +26,14 @@ async def _rule(name: str = "cpu-high", rule_type: str = "event_score") -> int:
         return rule.id
 
 
-async def _history(rule_id: int, state: str, minutes: int, context_key: str = "ctx") -> int:
+async def _history(
+    rule_id: int, state: str, minutes: int, context_key: str = "ctx", notify_reason: str | None = None,
+) -> int:
     async with session_scope() as session:
         row = AlertHistory(
             rule_id=rule_id, alert_level="critical", state=state, context_key=context_key,
             occurred_at=BASE + timedelta(minutes=minutes), notified_at=BASE + timedelta(minutes=minutes),
-            channel="none", success=None, delivery_status="skipped",
+            channel="none", success=None, delivery_status="skipped", notify_reason=notify_reason,
         )
         session.add(row)
         await session.flush()
@@ -150,6 +152,31 @@ async def test_new_fired_time_part_is_newest_by_time_and_id(client: AsyncClient)
     ).json()["new_fired"]
     assert fired["total"] == 22
     assert [item["id"] for item in fired["items"]] == list(reversed(same_time))[:20]
+
+
+@pytest.mark.parametrize("reason", ["cooldown", "rate_limit"])
+async def test_new_fired_after_the_id_skips_only_cooldown(client: AsyncClient, reason: str) -> None:
+    """再通知の間隔の中の発火は、後ろに普通の発火があっても数えない。上限で送らなかった発火は数える（Issue #576）。"""
+    rule_id = await _rule()
+    old = await _history(rule_id, "firing", 0, "ctx-old")
+    unsent = await _history(rule_id, "firing", 1, "ctx-unsent", reason)
+    normal = await _history(rule_id, "firing", 2, "ctx-normal")
+    fired = (await client.get("/api/dashboard/attention", params={"fired_after_id": old})).json()["new_fired"]
+    expected = [normal] if reason == "cooldown" else [normal, unsent]
+    assert (fired["total"], [item["id"] for item in fired["items"]]) == (len(expected), expected)
+
+
+@pytest.mark.parametrize("reason", ["cooldown", "rate_limit"])
+async def test_new_fired_after_the_time_skips_only_cooldown(client: AsyncClient, reason: str) -> None:
+    """id が基準以下で時刻が新しい行（時刻の側）でも同じ。"""
+    rule_id = await _rule()
+    unsent = await _history(rule_id, "firing", 5, "ctx-unsent", reason)
+    normal = await _history(rule_id, "firing", 6, "ctx-normal")
+    fired = (await client.get("/api/dashboard/attention", params={
+        "fired_after_id": normal, "fired_after_at": (BASE + timedelta(minutes=1)).isoformat(),
+    })).json()["new_fired"]
+    expected = [normal] if reason == "cooldown" else [normal, unsent]
+    assert (fired["total"], [item["id"] for item in fired["items"]]) == (len(expected), expected)
 
 
 @pytest.mark.asyncio
