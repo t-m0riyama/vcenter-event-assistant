@@ -1081,7 +1081,7 @@ class AlertState(Base):
     # 発火を知らせて、まだ回復を知らせていない通知先の名前（同 2.6）。NULL は「分からない」、[] は「どこにも開いて
     # いない」。None を代入しても JSON の null にせず、SQL の NULL にする。
     open_targets: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
-    # 行の版。この版を使う評価と手動の解消は、行を変えるたびに 1 増やす（同 2.6）。まだどの種類も使わない。
+    # 行の版。この版を使う評価と手動の解消は、行を変えるたびに 1 増やす（同 2.6）。使うのは対象を列に持つ行だけ。
     notify_seq: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
     rule: Mapped["AlertRule"] = relationship(back_populates="states")

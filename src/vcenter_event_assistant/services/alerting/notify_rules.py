@@ -1,4 +1,4 @@
-"""通知の規則（Issue #576 の計画書 2.6。②③④⑤ に共通）。まだどの種類のルールも使わない。
+"""通知の規則（Issue #576 の計画書 2.6。②③④⑤ に共通）。使うのは、対象ごとの ``event_score`` のルールだけ。
 
 知らせた事実は履歴、受け側から見た開閉は ``open_targets``、行の版と送った順は ``notify_seq`` で表す。
 状態の行は ``write_state`` だけで変える。属性に代入すると、id だけを条件に flush され、版の比較をすり抜ける。
@@ -143,8 +143,11 @@ class FiringCandidate:
 async def register_firings(
     deps: AlertEvaluationDeps, session: AsyncSession, rule: AlertRule, candidates: Sequence[FiringCandidate], *,
     cooldown: timedelta | None = None, targets: Sequence[str] = (EMAIL_TARGET,),
+    load_details: Callable[[Sequence[FiringCandidate]], Awaitable[Mapping[str, str]]] | None = None,
 ) -> int:
     """1 回の評価の発火をまとめて受け、行を変えて通知と履歴を登録する。送った件数を返す。
+
+    ``load_details`` は、送ると決まった分の本文（鍵ごとの ``details``）を読む。省く分の本文を読まないため。
 
     ``cooldown`` は再通知の間隔（②）。段の進みと、先の時刻の通知（時計を戻したとき）には掛けない。``targets`` は、ルールの通知先のうち設定にあるもの。
     """
@@ -176,8 +179,11 @@ async def register_firings(
     if sent:
         limited |= await _unreported_keys(session, rule.id)
         omitted = len(limited - {candidate.state.context_key for candidate in sent})
+        details = {} if load_details is None else await load_details(sent)
         for candidate in sent:
             context = dict(candidate.extra_context)
+            if candidate.state.context_key in details:
+                context["details"] = details[candidate.state.context_key]
             if omitted and candidate is sent[-1]:
                 note = f"ほかに {omitted} 件が発火しています。画面で確かめてください"
                 context |= {"details": f"{context.get('details', '')}\n{note}".strip(), "omitted_count": omitted}

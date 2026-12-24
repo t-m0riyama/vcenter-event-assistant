@@ -934,3 +934,14 @@ it('知らせなかった行は、理由を見える文字で出し、SMTP 未�
     null, null, null, null, null, 'SMTP 未設定',
   ])
 })
+
+it('発火を知らせていない行の解消では、回復通知を送らないと書く（Issue #576 の PR B2b）', async () => {
+  vi.mocked(apiGet).mockResolvedValue({ total: 1, items: [
+    { ...base, id: 1, rule_type: 'event_score', delivery_status: 'skipped', notify_reason: 'rate_limit', can_resolve: true, resolves_silently: true },
+  ] })
+  show()
+  fireEvent.click(await screen.findByRole('button', { name: '解消' }))
+  const dialog = await screen.findByRole('alertdialog', { name: 'アラートの解消' })
+  expect(dialog).toHaveTextContent('今回の発火を知らせていないため、回復通知は送りません。通知履歴には残ります。')
+  expect(dialog).not.toHaveTextContent('回復通知を登録します')
+})

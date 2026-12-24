@@ -1,4 +1,4 @@
-"""通知の規則（Issue #576 の計画書 2.6。PR B2a）。どの種類のルールもまだ使わないので、部品を直接呼ぶ。
+"""通知の規則（Issue #576 の計画書 2.6。PR B2a）。部品を直接呼ぶ（評価を通すのは ``test_event_score_by_entity.py``）。
 
 PostgreSQL は ``VEA_TEST_POSTGRES_URL`` が専用のテスト DB を指すときだけ流す（自分のスキーマを作って消す）。
 """

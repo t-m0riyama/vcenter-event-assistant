@@ -39,6 +39,7 @@ from vcenter_event_assistant.services.alert_history_read import AlertHistoryTarg
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.alerting.alert_eval_common import MANUALLY_RESOLVABLE_RULE_TYPES
 from vcenter_event_assistant.services.alerting.metric_run import METRIC_DURATION_KEYS, expected_read_range
+from vcenter_event_assistant.services.alerting.notify_rules import AlertStateChanged
 from vcenter_event_assistant.services.incident_timeline_snapshot import alert_rule_captures_evidence
 from vcenter_event_assistant.settings import Settings
 
@@ -351,10 +352,12 @@ async def _capturing_names(session: AsyncSession, names: list[str]) -> set[str]:
     return {name for name, config in rows if alert_rule_captures_evidence(config)}
 
 def _history_item_to_read(
-    item: AlertHistory, target: AlertHistoryTarget, firing_keys: set[tuple[int, str]],
+    item: AlertHistory, target: AlertHistoryTarget, open_targets: dict[tuple[int, str], list[str] | None],
     evidence: CaptureState | None = None,
 ) -> AlertHistoryRead:
     rule_type = item.rule.rule_type if item.rule else ""
+    key = (item.rule_id, item.context_key)
+    can_resolve = rule_type in MANUALLY_RESOLVABLE_RULE_TYPES and key in open_targets
     return AlertHistoryRead(
         evidence_snapshot_id=str(evidence.snapshot_id) if evidence else None,
         evidence_status=evidence.capture_status if evidence else None,
@@ -387,9 +390,9 @@ def _history_item_to_read(
         attempt_count=item.attempt_count,
         last_attempt_at=item.last_attempt_at,
         next_attempt_at=item.next_attempt_at,
-        can_resolve=(
-            rule_type in MANUALLY_RESOLVABLE_RULE_TYPES and (item.rule_id, item.context_key) in firing_keys
-        ),
+        can_resolve=can_resolve,
+        # NULL（分からない）の行は、ルールの通知先へ送る。[] だけが「どこにも知らせていない」。
+        resolves_silently=can_resolve and open_targets[key] == [],
     )
 
 
@@ -414,11 +417,12 @@ async def list_alert_history(
     )
     items = list(res.scalars().all())
 
-    firing_keys: set[tuple[int, str]] = set()
+    # 発火中の行の鍵と、発火を知らせた先
+    open_targets: dict[tuple[int, str], list[str] | None] = {}
     rule_ids = {item.rule_id for item in items}
     if rule_ids:
         firing_res = await session.execute(
-            select(AlertState.rule_id, AlertState.context_key)
+            select(AlertState.rule_id, AlertState.context_key, AlertState.open_targets)
             .join(AlertRule, AlertRule.id == AlertState.rule_id)
             .where(
                 AlertState.state == "firing",
@@ -426,7 +430,7 @@ async def list_alert_history(
                 AlertState.rule_id.in_(rule_ids),
             )
         )
-        firing_keys = {(row.rule_id, row.context_key) for row in firing_res.all()}
+        open_targets = {(row.rule_id, row.context_key): row.open_targets for row in firing_res.all()}
 
     targets = await resolve_alert_history_targets(session, items, settings.perf_sample_interval_seconds)
     # 発火時の材料の行（PR F2a）。ページの ID で 1 本だけ引き、材料そのものは読まない。
@@ -435,7 +439,7 @@ async def list_alert_history(
         for state in await read_capture_states(session, history_ids=[item.id for item in items])
     }
     return AlertHistoryListResponse(
-        items=[_history_item_to_read(item, targets[item.id], firing_keys, evidence.get(item.id)) for item in items],
+        items=[_history_item_to_read(item, targets[item.id], open_targets, evidence.get(item.id)) for item in items],
         total=total,
     )
 
@@ -452,6 +456,12 @@ async def resolve_alert_state(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except AlertStateChanged as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="アラートの状態が続けて変わったため、解消できませんでした。通知履歴を確認して、もう一度解消してください。",
+            headers={"X-VEA-Error-Code": "alert_state_changed"},
+        ) from exc
 
 
 @router.post(

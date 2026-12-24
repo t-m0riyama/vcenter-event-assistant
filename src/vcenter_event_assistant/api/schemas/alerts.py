@@ -11,6 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, UUID4, model_validator
 
 from vcenter_event_assistant.services.alerting.alert_eval_common import EVENT_PATTERN_GROUPINGS
+from vcenter_event_assistant.services.alerting.alert_eval_event_score_config import EVENT_SCORE_KEY_BY
 from vcenter_event_assistant.services.alerting.metric_run import MAX_DURATION_MINUTES, METRIC_DURATION_KEYS
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 
@@ -52,6 +53,12 @@ def validate_alert_rule_config(rule_type: str, cfg: dict) -> dict:
             raise ValueError(f"config.{key} is only for metric_threshold rules")
         if type(cfg[key]) is not int or not 0 <= cfg[key] <= MAX_DURATION_MINUTES:
             raise ValueError(f"metric_threshold config.{key} must be an integer in 0..{MAX_DURATION_MINUTES}")
+    # アラートの分け方（Issue #576 の PR B2b）はイベントスコアのルールだけの設定。省略は種別ごと。
+    if "key_by" in cfg:
+        if rule_type != "event_score":
+            raise ValueError("config.key_by is only for event_score rules")
+        if cfg["key_by"] not in EVENT_SCORE_KEY_BY:
+            raise ValueError('event_score config.key_by must be "event_type" or "entity"')
     if rule_type == "metric_threshold":
         if "metric_key" not in cfg or not isinstance(cfg.get("metric_key"), str) or not cfg["metric_key"].strip():
             raise ValueError("metric_threshold config requires non-empty string metric_key")
@@ -162,6 +169,8 @@ class AlertHistoryRead(BaseModel):
     last_attempt_at: datetime | None = None
     next_attempt_at: datetime | None = None
     can_resolve: bool = False
+    # 解消しても回復通知を送らない（発火をどこにも知らせていない。Issue #576 の計画書 2.6）。送る行ではキーが無い。
+    resolves_silently: bool = Field(default=False, exclude_if=lambda value: not value)
     # 発火時の材料の行（Issue #577 の PR F2a）。通知に結び付いた行が無ければ null・false（再通知・回復の行など）。
     # 理由は材料の行の ``capture_error``（``skipped``・``failed`` の理由。``pending``・``partial`` でも、やり直し中の
     # 行では直近の失敗が入る。理由があることは失敗を意味しない）。

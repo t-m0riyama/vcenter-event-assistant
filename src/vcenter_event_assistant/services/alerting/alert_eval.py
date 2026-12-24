@@ -35,6 +35,11 @@ from vcenter_event_assistant.services.alerting.notification_outbox import (
     enqueue_notification,
     with_resource_label,
 )
+from vcenter_event_assistant.services.alerting.notify_rules import (
+    AlertStateChanged,
+    register_closing,
+    retry_if_changed,
+)
 from vcenter_event_assistant.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -106,6 +111,9 @@ class AlertEvaluator:
                     firings, resolutions = await evaluator_fn(deps, rule)
                 summary.firings += firings
                 summary.resolutions += resolutions
+            except AlertStateChanged:
+                # 評価が読んだ後に手動の解消が確定した。想定内で、次の評価でやり直す（例外の文は鍵なので書かない）。
+                logger.info("alert state changed during evaluation; deferred rule_id=%s", rule.id)
             except Exception as e:
                 logger.error(
                     "Error evaluating rule %s (%s): %s",
@@ -132,7 +140,14 @@ class AlertEvaluator:
         await self.resolve_event_alert_manually(rule_id, context_key)
 
     async def resolve_event_alert_manually(self, rule_id: int, context_key: str) -> None:
-        """イベントの発火中アラートを手動で解消し、回復通知を登録する。"""
+        """イベントの発火中アラートを手動で解消し、回復通知を登録する。
+
+        対象を列に持つ行（Issue #576）では、評価と重なったら読み直してやり直す。3 回続けて重なったら
+        ``AlertStateChanged`` を出す。発火を知らせていない行では、回復を送らずに履歴だけを残す。
+        """
+        await retry_if_changed(lambda: self._resolve_once(rule_id, context_key))
+
+    async def _resolve_once(self, rule_id: int, context_key: str) -> None:
         async with session_scope(settings=self._settings) as session:
             rule = await session.get(AlertRule, rule_id)
             if rule is None:
@@ -152,6 +167,17 @@ class AlertEvaluator:
             state = res.scalar_one_or_none()
             if state is None:
                 raise LookupError("no firing alert state for this rule and context")
+
+            if state.vcenter_id is not None:
+                # 鍵は UUID を含むので、表記と条件で書く。
+                label = state.resource_label or state.entity_name or state.entity_moid
+                target = " / ".join(part for part in (label, state.condition) if part)
+                deps = AlertEvaluationDeps(settings=self._settings, enqueue=self._enqueue_notification)
+                await register_closing(
+                    deps, session, rule, state, to="resolved",
+                    extra_context={"details": f"Alert manually resolved for: {target or context_key}"},
+                )
+                return
 
             now = datetime.now(timezone.utc)
             state.state = "resolved"
@@ -184,7 +210,7 @@ class AlertEvaluator:
                 },
             )
             # 共通の対象の鍵（Issue #573 の PR F）では、鍵に加えて「クラスタ cl01」のような表記を本文に出す。
-            # 対象を列に持つ行も、行の表記があれば同じ。ホストの鍵とほかの種別では、本文も保存する内容も今までと同じ。
+            # ホストの鍵とほかの種別では、本文も保存する内容も今までと同じ。
             labelled = await with_resource_label(session, pending)
             if labelled is not pending:
                 label = labelled.extra_context["resource_label"]

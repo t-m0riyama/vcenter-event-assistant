@@ -13,10 +13,15 @@ from vcenter_event_assistant.db.models import AlertRule, AlertState, EventRecord
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.alerting.alert_eval_common import AlertEvaluationDeps, as_utc
 from vcenter_event_assistant.services.alerting.alert_eval_event_score_config import (
+    EVENT_SCORE_KEY_BY,
     event_eval_window_start,
     event_score_should_notify,
     merge_latest_qualifying_by_event_type,
     parse_event_score_rule_config,
+)
+from vcenter_event_assistant.services.alerting.alert_eval_event_score_entity import (
+    close_rows_silently,
+    evaluate_by_entity,
 )
 
 logger = logging.getLogger("vcenter_event_assistant.services.alerting.alert_eval")
@@ -50,6 +55,11 @@ async def evaluate_event_score_rule(
     if parsed is None:
         logger.warning("event_score rule=%s id=%s: invalid config", rule.name, rule.id)
         return 0, 0
+    if parsed.by_entity:
+        return await evaluate_by_entity(deps, rule, parsed)
+    if rule.config.get("key_by", "event_type") not in EVENT_SCORE_KEY_BY:
+        # 前の版の API は知らない項目を断らなかった。飛ばすと知らせが止まるので、今までと同じ種別ごとで続ける。
+        logger.warning("event_score rule=%s id=%s: unknown key_by; evaluated by event type", rule.name, rule.id)
 
     settings = deps.settings
     lookback_hours = settings.alert_event_eval_lookback_hours
@@ -58,7 +68,6 @@ async def evaluate_event_score_rule(
     threshold = parsed.threshold
     cooldown = parsed.cooldown_minutes
     firings = 0
-    resolutions = 0
 
     async with session_scope(settings=deps.settings) as session:
         res = await session.execute(
@@ -93,6 +102,10 @@ async def evaluate_event_score_rule(
 
         res = await session.execute(select(AlertState).where(AlertState.rule_id == rule.id))
         states = {state.context_key: state for state in res.scalars().all()}
+        # 対象ごとから種別ごとに戻したルールの、対象ごとの行（``vcenter_id`` がある）を閉じる。
+        resolutions = await close_rows_silently(deps, session, rule, [
+            state for state in states.values() if state.vcenter_id is not None and state.state == "firing"
+        ])
 
         for event_type, last_at in merged.items():
             last_at = as_utc(last_at)

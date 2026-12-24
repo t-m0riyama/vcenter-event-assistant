@@ -2,8 +2,9 @@
 
 - 行はタイムラインと同じ ``entity_alert_row_condition``（対象の列か、鍵の完全一致の ``IN`` とルールの種類の組）で引く。
 - 行の数え方は概要の発火中のアラートとタブの印と同じ（``state = 'firing'`` かつ有効なルール）。``stale`` は出さない。
-- ``enabled_rule_count`` は、対象の鍵を持ちうる種類（``metric_threshold``・``event_pattern``）の有効なルールだけを数える。
-  対象を列に持つルール（Issue #576 の ②③④）は、その設定か種類を受け付ける PR（B2b・C1b・D1）で数に足す。
+- ``enabled_rule_count`` は、対象の鍵を持ちうるルール（``metric_threshold``・``event_pattern``・対象ごとの
+  ``event_score``）の有効なものだけを数える。状態のアラートと平常との比較（Issue #576 の ③④）は、その種類を受け付ける
+  PR（C1b・D1）で数に足す。
 - 並びは発火の新しい順、同じなら ``AlertState.id`` の順。
 """
 
@@ -12,10 +13,11 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.db.models import AlertRule, AlertState, VCenter
+from vcenter_event_assistant.services.alerting.alert_eval_event_score_config import EVENT_SCORE_KEY_BY_ENTITY
 from vcenter_event_assistant.services.alerting.entity_alert_keys import (
     EVENT_PATTERN_RULE_TYPE,
     METRIC_RULE_TYPE,
@@ -23,7 +25,11 @@ from vcenter_event_assistant.services.alerting.entity_alert_keys import (
 )
 from vcenter_event_assistant.services.dashboard_attention import FIRING_ALERT_CONDITIONS
 
-ENTITY_RULE_TYPES = (METRIC_RULE_TYPE, EVENT_PATTERN_RULE_TYPE)
+# 1 つの対象のアラートを持ちうるルール。種別ごとの ``event_score`` は、有っても対象を確かめない。
+_ENTITY_RULES = or_(
+    AlertRule.rule_type.in_((METRIC_RULE_TYPE, EVENT_PATTERN_RULE_TYPE)),
+    and_(AlertRule.rule_type == "event_score", AlertRule.config["key_by"].as_string() == EVENT_SCORE_KEY_BY_ENTITY),
+)
 
 
 @dataclass(frozen=True)
@@ -41,11 +47,8 @@ async def read_entity_alerts(session: AsyncSession, vcenter_id: uuid.UUID, entit
     """
     if await session.get(VCenter, vcenter_id) is None:
         return None
-    # 対象の鍵を持ちうる種類（指標のしきい値と障害パターン）だけを数える。event_score などは有っても対象を確かめない
     enabled = await session.scalar(
-        select(func.count())
-        .select_from(AlertRule)
-        .where(AlertRule.is_enabled.is_(True), AlertRule.rule_type.in_(ENTITY_RULE_TYPES))
+        select(func.count()).select_from(AlertRule).where(AlertRule.is_enabled.is_(True), _ENTITY_RULES)
     )
     rows = (
         await session.execute(

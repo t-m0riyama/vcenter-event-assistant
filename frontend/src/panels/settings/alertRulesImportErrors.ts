@@ -7,6 +7,9 @@ import { formatJsonFileParseError, zodIssuePathKey } from './importExport/format
 const GROUPING_MESSAGE = 'grouping は "host"（ホストごと）か "shared"（まとめて通知）で指定してください。'
 const GROUPING_RULE_TYPE_MESSAGE =
   'grouping は障害パターン（event_pattern）のルールだけに指定できます。ほかの種類のルールからは grouping を消してください。'
+const KEY_BY_MESSAGE = 'key_by は "event_type"（イベント種別ごと）か "entity"（対象ごと）で指定してください。'
+const KEY_BY_RULE_TYPE_MESSAGE =
+  'key_by はイベントスコア（event_score）のルールだけに指定できます。ほかの種類のルールからは key_by を消してください。'
 
 /** アラートルール import 時の JSON パースエラーメッセージ。 */
 export function formatAlertRulesFileParseError(err: unknown): string {
@@ -75,6 +78,8 @@ export function formatAlertRulesImportApiError(err: unknown): string {
       if (unknown) return `未定義の障害パターン ID が指定されています（${unknown}）。`
       if (detailText?.includes('config.grouping must be')) return GROUPING_MESSAGE
       if (detailText?.includes('config.grouping is only for event_pattern')) return GROUPING_RULE_TYPE_MESSAGE
+      if (detailText?.includes('config.key_by must be')) return KEY_BY_MESSAGE
+      if (detailText?.includes('config.key_by is only for event_score')) return KEY_BY_RULE_TYPE_MESSAGE
       const duration = durationImportError(detailText)
       if (duration) return duration
       return 'サーバーが送信内容を検証できませんでした。ルールの値（name、rule_type、alert_level、config）を確認してください。'
