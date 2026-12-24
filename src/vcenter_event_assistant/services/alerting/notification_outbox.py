@@ -129,6 +129,8 @@ def _evidence_target(pending: PendingAlertNotification, config: dict) -> AlertEv
             context_key=pending.context_key,
             rule_config=config,
             fired_at=as_utc(pending.fired_at),
+            vcenter_id=pending.vcenter_id,
+            entity_moid=pending.entity_moid,
         )
     except Exception as exc:
         logger.error(

@@ -93,7 +93,8 @@ async def read_firing_alerts(session: AsyncSession, perf_sample_interval_seconds
                 # 持つので、配信のやり直しで時刻が進んだ前の発火の通知や、解消の通知の表記は当たらない。表記の
                 # 無い行（列を足す前の行）は NULL で、台数の無い名前を出す。
                 rule.rule_type, state.context_key, rule.config, state.fired_at,
-                state.resource_label if rule.rule_type == "event_pattern" else None,
+                state.resource_label if rule.rule_type == "event_pattern" or state.vcenter_id is not None else None,
+                state.vcenter_id, state.entity_moid, state.entity_name,
             )
             for state, rule in rows
         ],

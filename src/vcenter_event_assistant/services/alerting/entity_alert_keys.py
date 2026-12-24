@@ -5,7 +5,8 @@
 - 鍵は前置きの検索ではなく、完全一致の ``IN`` で引く。moid はコロンを含み得る（``parse_event_pattern_context_key``）ので、
   前置き ``{vc}:x:`` で引くと、別の対象 ``x:y`` の鍵に一致してしまう。
 - 鍵とルールの種類を組にして条件に入れる。metric の鍵と event_pattern の鍵を取り違えない。
-- ``event_score`` は vCenter も対象も持たないので含めない。vCenter の無い旧形式の metric の鍵も含めない。
+- 対象を列に持つ行（Issue #576。``vcenter_id`` が NULL でない）は、種類によらず列の完全一致で引き、鍵では引かない。
+- 鍵がイベントの種別だけの ``event_score`` は vCenter も対象も持たないので含めない。vCenter の無い旧形式の metric の鍵も含めない。
 - event_pattern は、ホストの鍵に加えて、その moid をクラスタとする共通の鍵（Issue #573 の ``grouping: "shared"``）も引く。
   moid が共通の対象の印（``@``）で始まるときは、event_pattern の鍵を作らない。
 """
@@ -17,7 +18,7 @@ from typing import Any
 
 from sqlalchemy import ColumnElement, and_, or_
 
-from vcenter_event_assistant.db.models import AlertRule
+from vcenter_event_assistant.db.models import AlertHistory, AlertRule, AlertState
 from vcenter_event_assistant.services.alerting.alert_eval_common import (
     EventPatternScope,
     event_pattern_context_key,
@@ -62,4 +63,14 @@ def entity_alert_condition(
             and_(AlertRule.rule_type == rule_type, context_key == keys[0] if len(keys) == 1 else context_key.in_(keys))
             for rule_type, keys in by_type.items()
         )
+    )
+
+
+def entity_alert_row_condition(
+    model: type[AlertHistory] | type[AlertState], vcenter_id: uuid.UUID, entity_moid: str
+) -> ColumnElement[bool]:
+    """``model`` の行を対象で絞る条件。対象を列に持つ行は列で、ほかの行は鍵で当てる。``AlertRule`` との結合が要る。"""
+    return or_(
+        and_(model.vcenter_id == vcenter_id, model.entity_moid == entity_moid),
+        and_(model.vcenter_id.is_(None), entity_alert_condition(model.context_key, vcenter_id, entity_moid)),
     )

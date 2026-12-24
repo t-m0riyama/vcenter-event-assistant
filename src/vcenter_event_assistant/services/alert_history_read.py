@@ -41,6 +41,9 @@ class AlertHistoryTarget:
     scope_kind: EventPatternScopeKind | None = None
     scope_value: str | None = None
     scope_name: str | None = None
+    # 対象を列に持つ行（Issue #576）の、通知に出した表記（「esx01（vc01）」など）。名前の無い行（vCenter の単位など）で
+    # 鍵の代わりに出す。
+    target_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -54,6 +57,10 @@ class AlertTargetSource:
     # 共通の対象の鍵の通知を登録したときの表記（台数つき、``AlertHistory.resource_label``）。あれば
     # ``scope_name`` にそのまま使い、通知した文面と同じ表記にする（Issue #573 の PR F2）。
     resource_label: str | None = None
+    # 対象の列（Issue #576 の計画書 2.2）。``vcenter_id`` があれば対象は列から読み、鍵は分解しない。
+    vcenter_id: uuid.UUID | None = None
+    entity_moid: str | None = None
+    entity_name: str | None = None
 
 
 async def _resolve_metric_entities(
@@ -80,6 +87,11 @@ def _target(
     pattern_entities: Mapping[EventPatternEntityKey, ResolvedEntity],
     scope_labels: Mapping[EventPatternScopeKey, str],
 ) -> AlertHistoryTarget:
+    if source.vcenter_id is not None:
+        return AlertHistoryTarget(
+            source.vcenter_id, source.entity_moid or None, source.entity_name or None,
+            target_label=source.resource_label or None,
+        )
     vcenter_id: uuid.UUID | None = None
     entity_moid: str | None = None
     entity_name: str | None = None
@@ -111,8 +123,9 @@ async def resolve_alert_targets(
     session: AsyncSession, sources: Sequence[AlertTargetSource], perf_sample_interval_seconds: int,
 ) -> list[AlertHistoryTarget]:
     """アラートごとの対象（vCenter・moid・名前）を、渡した順に返す。"""
-    entities = await _resolve_metric_entities(session, sources, perf_sample_interval_seconds)
-    pattern_keys = [source.context_key for source in sources if source.rule_type == "event_pattern"]
+    keyed = [source for source in sources if source.vcenter_id is None]
+    entities = await _resolve_metric_entities(session, keyed, perf_sample_interval_seconds)
+    pattern_keys = [source.context_key for source in keyed if source.rule_type == "event_pattern"]
     pattern_entities = await resolve_event_pattern_entities(session, pattern_keys)
     scope_labels = await resolve_event_pattern_scope_labels(session, pattern_keys)
     return [_target(source, entities, pattern_entities, scope_labels) for source in sources]
@@ -128,6 +141,9 @@ async def resolve_alert_history_targets(
             item.rule.config if item.rule else None,
             item.occurred_at,
             item.resource_label,
+            item.vcenter_id,
+            item.entity_moid,
+            item.entity_name,
         )
         for item in items
     ]

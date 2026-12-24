@@ -171,20 +171,25 @@ class AlertEvidenceTarget:
 
 def alert_evidence_target(
     *, rule_type: str, context_key: str, rule_config: Any, fired_at: datetime,
+    vcenter_id: uuid.UUID | None = None, entity_moid: str | None = None,
 ) -> AlertEvidenceTarget:
     """通知の対象から、材料のタイムラインを絞る条件を作る。DB は読まない。
 
+    - 対象を列に持つ通知（``vcenter_id`` を渡したとき。Issue #576）: その vCenter と moid。moid が無ければ vCenter だけ。
+      鍵は分解しない。
     - ``metric_threshold``: 指標の対象（vCenter と moid）。通知履歴の「タイムラインで見る」と同じ。
     - ``event_pattern``: vCenter だけで絞り、moid では絞らない（ホストの鍵も、まとまりの鍵も）。moid で絞ると
       検知に使ったイベント（HA のフェイルオーバーのクラスタのイベントなど）が一覧から消える。通知履歴の
       「タイムラインで見る」も同じ理由で moid を渡さない（``AlertHistoryPanel.tsx``）。計画書 4.6 を改めた。
     - そのほかの種類と、鍵を読めない行: 絞らない。
     """
+    if vcenter_id is not None:
+        return AlertEvidenceTarget(vcenter_id, entity_moid or None)
     if rule_type == "metric_threshold":
         probe = metric_probe(context_key, rule_config, fired_at)
         if probe is not None:
-            vcenter_id, moid = probe[0], probe[1]
-            return AlertEvidenceTarget(vcenter_id, moid if len(moid) <= _ENTITY_MOID_MAX else None)
+            moid = probe[1]
+            return AlertEvidenceTarget(probe[0], moid if len(moid) <= _ENTITY_MOID_MAX else None)
     elif rule_type == "event_pattern":
         parsed = parse_event_pattern_context_key(context_key)
         if parsed is not None:

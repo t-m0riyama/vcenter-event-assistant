@@ -44,6 +44,9 @@ class EntityAlertRow(BaseModel):
     alert_level: str = Field(description="critical / error / warning")
     context_key: str
     fired_at: datetime
+    # 対象を列に持つ行（Issue #576）だけに入る。イベントの種別か条件の ID と、段。値の無い行ではキーごと無い。
+    condition: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    stage: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("fired_at", mode="before")
     @classmethod

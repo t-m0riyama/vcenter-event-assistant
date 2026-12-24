@@ -110,7 +110,7 @@ from vcenter_event_assistant.services.alerting.alert_eval_common import (
     parse_event_pattern_context_key,
     parse_event_pattern_scope,
 )
-from vcenter_event_assistant.services.alerting.entity_alert_keys import entity_alert_condition
+from vcenter_event_assistant.services.alerting.entity_alert_keys import entity_alert_row_condition
 from vcenter_event_assistant.services.chat.aggregation_limiter import (
     AggregationBusy,
     AggregationLimitExceeded,
@@ -2075,6 +2075,8 @@ async def _collect_alerts(session: AsyncSession, scope: _Scope) -> _Collected:
       誤った対象に紐付けないよう名前は解決しない。
     - ``event_pattern``: ``context_key`` の vCenter と moid で、保持されている最新のイベントの対象名を引く。
     - ``event_score``: ``context_key`` はイベント種別。対象と vCenter は持たない。
+    - 対象を列に持つ行（Issue #576。``vcenter_id`` が NULL でない）は、種類によらず対象も絞り込みも列で決め、鍵は
+      分解しない。上の 3 つと下の鍵の規則は、NULL の行だけに当てる。
     - vCenter の絞り込みは行数の上限より前に SQL で行う。event_score は vCenter を持たないので
       全 vCenter にまたがる情報として残し、旧形式の metric の key は取り違えを避けるため除く。
     - moid の指定は metric_threshold と event_pattern の key の完全一致で SQL で絞る。名前だけの指定は解決後の名前に当てる。
@@ -2090,6 +2092,10 @@ async def _collect_alerts(session: AsyncSession, scope: _Scope) -> _Collected:
             AlertHistory.state,
             AlertHistory.context_key,
             AlertHistory.resource_label,
+            AlertHistory.vcenter_id,
+            AlertHistory.entity_moid,
+            AlertHistory.entity_name,
+            AlertHistory.condition,
             AlertHistory.rule_id,
             AlertRule.name.label("rule_name"),
             AlertRule.rule_type,
@@ -2104,17 +2110,23 @@ async def _collect_alerts(session: AsyncSession, scope: _Scope) -> _Collected:
         .limit(scope.max_rows + 1)
     )
     if scope.entity_moid is not None and scope.vcenter_id is not None:
-        stmt = stmt.where(entity_alert_condition(AlertHistory.context_key, scope.vcenter_id, scope.entity_moid))
+        stmt = stmt.where(entity_alert_row_condition(AlertHistory, scope.vcenter_id, scope.entity_moid))
     elif scope.vcenter_id is not None:
         # 対象を持つアラートは、行数の上限より前に vCenter で絞る。
-        # event_score は vCenter にまたがる情報として残す。
+        # 対象を列に持たない event_score は vCenter にまたがる情報として残す。
         stmt = stmt.where(
             or_(
+                AlertHistory.vcenter_id == scope.vcenter_id,
                 and_(
-                    AlertRule.rule_type.in_(("metric_threshold", "event_pattern")),
-                    AlertHistory.context_key.startswith(f"{scope.vcenter_id}:", autoescape=True),
+                    AlertHistory.vcenter_id.is_(None),
+                    or_(
+                        and_(
+                            AlertRule.rule_type.in_(("metric_threshold", "event_pattern")),
+                            AlertHistory.context_key.startswith(f"{scope.vcenter_id}:", autoescape=True),
+                        ),
+                        AlertRule.rule_type == "event_score",
+                    ),
                 ),
-                AlertRule.rule_type == "event_score",
             )
         )
     rows = (await session.execute(stmt)).all()
@@ -2123,13 +2135,13 @@ async def _collect_alerts(session: AsyncSession, scope: _Scope) -> _Collected:
 
     # metric_threshold の対象を、アラートの時刻ごとにまとめて解決する（N+1 にしない）。
     probes = collect_metric_probes(
-        (row.rule_type, row.context_key, row.rule_config, row.occurred_at) for row in rows
+        (row.rule_type, row.context_key, row.rule_config, row.occurred_at) for row in rows if row.vcenter_id is None
     )
     resolved = await resolve_metric_entities_at(
         session, probes, lookback=scope.metric_name_lookback
     )
 
-    pattern_keys = [row.context_key for row in rows if row.rule_type == "event_pattern"]
+    pattern_keys = [row.context_key for row in rows if row.rule_type == "event_pattern" and row.vcenter_id is None]
     pattern_entities = await resolve_event_pattern_entities(session, pattern_keys)
     scope_labels = await resolve_event_pattern_scope_labels(session, pattern_keys)
     entries: list[TimelineEntry] = []
@@ -2140,7 +2152,7 @@ async def _collect_alerts(session: AsyncSession, scope: _Scope) -> _Collected:
             and row.rule_type in ("metric_threshold", "event_pattern")
             and entry.vcenter_id != scope.vcenter_id
         ):
-            # SQL でも絞っているが、旧形式の key（vCenter 不明）もここで確実に除く。
+            # SQL でも絞っているが（対象を列に持つ行はそれで足りる）、旧形式の key（vCenter 不明）もここで確実に除く。
             continue
         if scope.entity_moid is None and scope.entity and not entity_matches(entry.entity_name, scope.entity):
             continue
@@ -2173,7 +2185,21 @@ def _alert_entry(
     entity_name: str | None = None
     entity_type: str | None = None
     detail: str | None = None
-    if row.rule_type == "metric_threshold":
+    if row.vcenter_id is not None:
+        # 対象を列に持つ行（Issue #576）。鍵は分解せず、応答にも LLM の材料にも出さない（UUID と moid が入る）。
+        vcenter_id, entity_name = row.vcenter_id, row.entity_name or None
+        moid = row.entity_moid or None
+        ref["entity_moid"] = moid
+        by_event_type = row.rule_type == "event_score"
+        if by_event_type:
+            ref["event_type"] = row.condition
+        target = (f"{entity_name} ({moid})" if entity_name and moid else entity_name or moid) or row.resource_label
+        parts = (
+            f"{'イベント種別' if by_event_type else '条件'}: {row.condition}" if row.condition else None,
+            f"対象: {target}" if target else None,
+        )
+        detail = " / ".join(part for part in parts if part) or None
+    elif row.rule_type == "metric_threshold":
         metric_key = metric_key_of(row.rule_config)
         if metric_key is not None:
             ref["metric_key"] = metric_key
