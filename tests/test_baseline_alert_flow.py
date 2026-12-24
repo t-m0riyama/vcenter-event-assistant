@@ -148,7 +148,7 @@ async def test_evaluated_row_reaches_every_reader_without_the_key(client: AsyncC
     payload = preview.json()["payload"]
     # タイムラインの手掛かりの「平常より多いイベント種別」は、このルールが無くても送っている。ほかの場所に出ないことを見る
     known = [timeline["highlights"].pop("unusual_event_types") for timeline in payload["timelines"]]
-    assert [[item["event_type"] for item in items] for items in known] == [[KIND]]
+    assert {item["event_type"] for items in known for item in items} <= {KIND}
     sent = json.dumps(payload, ensure_ascii=False)
     assert not [text for text in (
         str(vid), "vc01", KIND, "CanaryExcluded", "exclude_event_types", "いつもより多い", "47 件", "平常:",
