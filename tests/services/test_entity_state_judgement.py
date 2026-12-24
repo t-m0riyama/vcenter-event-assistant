@@ -147,14 +147,20 @@ def test_ntp(value, no_servers, not_running):
         (True, True, NOT_MET),
         (False, True, NOT_MET),
         (False, False, NOT_MET),
-        # どちらかが読めていなければ不明（計画書 2.3 の表は、両方が真か偽で読めていることを求める）。
+        # 片方が読めていなくても、マウントしていないか届くと分かれば、当たらないと決まる。
+        (False, None, NOT_MET),
+        (None, True, NOT_MET),
+        (False, MISSING, NOT_MET),
+        (MISSING, True, NOT_MET),
+        # もう片方しだいで当たりうる。
         (True, None, UNKNOWN),
         (None, False, UNKNOWN),
-        (None, True, UNKNOWN),
-        (False, None, UNKNOWN),
         (None, None, UNKNOWN),
         (True, MISSING, UNKNOWN),
         (MISSING, False, UNKNOWN),
+        # 真偽値でない値は、読めなかったのと同じに扱う。
+        (True, 0, UNKNOWN),
+        ("true", False, UNKNOWN),
     ],
 )
 def test_mount_row(mounted, accessible, expected):
@@ -166,24 +172,36 @@ def test_mount_row_without_a_value():
 
 
 @pytest.mark.parametrize(
-    ("recording", "inaccessible", "unknown", "expected"),
+    ("recording", "vcenter_rows", "inaccessible", "unknown", "expected"),
     [
-        ("ok", 1, 0, MET),
-        ("ok", 1, 3, MET),  # 読めない行があっても、届かない行が 1 つあれば該当
-        ("ok", 0, 0, NOT_MET),  # 全部読めて届く。行が 0 件のときも同じ
-        ("ok", 0, 1, UNKNOWN),
-        # ジョブがまだ成功していなければ、行が 0 件でも「届かないマウントは無い」とは言えない。
-        ("not_recorded", 0, 0, UNKNOWN),
-        ("not_recorded", 0, 1, UNKNOWN),
-        ("not_recorded", 1, 0, MET),  # 要注意のホストの一覧も、この行を理由に出す
+        ("ok", 9, 1, 0, MET),
+        ("ok", 9, 1, 3, MET),  # 読めない行があっても、届かない行が 1 つあれば該当
+        ("ok", 1, 1, 0, MET),
+        # ホストの行が全部読めて届く。ホストの行が 0 件でも、vCenter のほかの行があれば同じ。
+        ("ok", 9, 0, 0, NOT_MET),
+        ("ok", 1, 0, 0, NOT_MET),
+        ("ok", 9, 0, 1, UNKNOWN),
+        # vCenter 全体で 0 件なら、応答の欠けで行が消えたのかもしれない。
+        ("ok", 0, 0, 0, UNKNOWN),
+        # ジョブがまだ成功していなければ、「届かないマウントは無い」とは言えない。
+        ("not_recorded", 9, 0, 0, UNKNOWN),
+        ("not_recorded", 9, 0, 1, UNKNOWN),
+        ("not_recorded", 9, 1, 0, MET),  # 要注意のホストの一覧も、この行を理由に出す
         # ジョブを止めているときの行は、止まった古い値。
-        ("disabled", 0, 0, UNKNOWN),
-        ("disabled", 0, 1, UNKNOWN),
-        ("disabled", 1, 0, UNKNOWN),
+        ("disabled", 9, 0, 0, UNKNOWN),
+        ("disabled", 9, 0, 1, UNKNOWN),
+        ("disabled", 9, 1, 0, UNKNOWN),
+        # 想定外の状態は、黙って非該当（回復の側）にしない。
+        ("stale", 9, 0, 0, UNKNOWN),
+        ("stale", 9, 1, 0, UNKNOWN),
+        ("", 9, 0, 0, UNKNOWN),
     ],
 )
-def test_mount_inaccessible(recording, inaccessible, unknown, expected):
-    assert judge_mount_inaccessible(recording, inaccessible=inaccessible, unknown=unknown) is expected
+def test_mount_inaccessible(recording, vcenter_rows, inaccessible, unknown, expected):
+    judgement = judge_mount_inaccessible(
+        recording, vcenter_rows=vcenter_rows, inaccessible=inaccessible, unknown=unknown
+    )
+    assert judgement is expected
 
 
 def test_a_judgement_cannot_be_used_as_a_truth_value():

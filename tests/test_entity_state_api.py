@@ -1498,6 +1498,7 @@ async def test_attention_hosts_mounts_agree_with_the_judgement(state_client, sta
             moid for moid, row in rows.items()
             if judge_mount_inaccessible(
                 recording,
+                vcenter_rows=len(rows),
                 inaccessible=int(row is StateJudgement.MET),
                 unknown=int(row is StateJudgement.UNKNOWN),
             ) is StateJudgement.MET

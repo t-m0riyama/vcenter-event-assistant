@@ -14,12 +14,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from enum import Enum
 from typing import Any, Literal, NoReturn
 
 RecordingStatus = Literal["disabled", "not_recorded", "ok"]
-StateValue = Mapping[str, Any] | None
+StateValue = dict[str, Any] | None
 
 
 class StateJudgement(Enum):
@@ -105,32 +104,39 @@ def judge_ntp_not_running(ntp: StateValue) -> StateJudgement:
 def judge_mount_row(mount: StateValue) -> StateJudgement:
     """マウント 1 つ（``storage.mount`` の 1 行）が、マウントしていて届かないか。
 
-    どちらかの項目が読めていなければ、もう片方の値によらず不明にする（計画書 2.3 の表）。要注意のホストの
-    一覧は、行が多いので同じ条件を SQL で絞る。変えるときは両方を変える。
+    マウントしていないか、届くと分かれば、もう片方が不明でも非該当にする。要注意のホストの一覧は、行が
+    多いので「該当」と同じ条件を SQL で絞る。変えるときは両方を変える。
     """
     mounted = flag_field(mount, "mounted")
     accessible = flag_field(mount, "accessible")
+    if mounted is False or accessible is True:
+        return StateJudgement.NOT_MET
     if mounted is None or accessible is None:
         return StateJudgement.UNKNOWN
-    return _judge(mounted and not accessible)
+    return StateJudgement.MET
 
 
 def judge_mount_inaccessible(
-    recording: RecordingStatus, *, inaccessible: int, unknown: int
+    recording: RecordingStatus, *, vcenter_rows: int, inaccessible: int, unknown: int
 ) -> StateJudgement:
     """1 台のホストに、届かないマウントがあるか。
 
-    ``recording`` はマウントのジョブの記録の状態、``inaccessible`` と ``unknown`` は ``judge_mount_row`` が
-    該当・不明になる行の数。行をすべて読まずに、数だけを SQL で集計しても渡せる。
+    ``recording`` はマウントのジョブの記録の状態、``vcenter_rows`` は vCenter 全体のマウントの行の数、
+    ``inaccessible`` と ``unknown`` は、そのホストの行のうち ``judge_mount_row`` が該当・不明になる行の数。
+    行をすべて読まずに、数だけを SQL で集計しても渡せる。
 
-    行が 0 件でも、ジョブが成功していれば非該当にする（届かないデータストアをホストから外したとき）。
+    ホストの行が 0 件でも、ジョブが成功していて、vCenter にほかの行があれば非該当にする（届かない
+    データストアをホストから外したとき）。vCenter 全体で 0 件なら不明にする。データストアが 0 件の応答が
+    2 回続くと、保存の側が全部の行を消して成功として記録するので、外したのか見えなくなったのかが
+    分からないためである。
+
     ``recording`` は、一度成功したジョブがその後ずっと失敗していても ``ok`` のままである。最後の成功が古い
     ときは、行が 0 件でも不明なので、呼ぶ側がこの関数を呼ばずに不明とする。
     """
-    if recording == "disabled":
+    if recording not in ("ok", "not_recorded"):
         return StateJudgement.UNKNOWN
     if inaccessible:
         return StateJudgement.MET
-    if recording == "not_recorded" or unknown:
+    if recording != "ok" or unknown or not vcenter_rows:
         return StateJudgement.UNKNOWN
     return StateJudgement.NOT_MET
