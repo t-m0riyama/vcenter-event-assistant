@@ -473,11 +473,12 @@ async def test_missing_license_details_are_not_a_recovery(world: World) -> None:
 async def test_one_unreadable_license_keeps_the_group_unknown(world: World) -> None:
     """切れたほうだけを読めない回が続いても、もう 1 つの期限が先だからといって回復にはしない。"""
     await world.rule(config={"conditions": ["license"]})
+    world.now += timedelta(minutes=10)  # 不明の時間は起動の後から数えるので、起動の時刻に左右されないようにする
     far = assigned("A", world.now + FAR)
     await assign(world, far, assigned("M", world.now - NEAR))
     for _ in range(2):
         await assign(world, far, assigned("M", info=False))
-    assert await rows(world) == [X]
+    assert await rows(world) == [X, "stale/expired"]
 
 
 async def test_many_licenses_are_cut_in_the_text(world: World) -> None:
@@ -677,6 +678,7 @@ async def test_expiry_rows_out_of_scope_are_closed_silently(world: World, change
 
 async def test_failed_sync_does_not_close_or_recover(world: World) -> None:
     await world.rule(config={"conditions": CONDITIONS})
+    world.now += timedelta(minutes=10)  # 不明の時間は起動の後から数えるので、起動の時刻に左右されないようにする
     near = world.now + NEAR
     await save(world, certs={HOST: cert(near)}, tls={"not_after": utc_text(near)}, licenses={HOST: lic(near)})
     await world.evaluate(10)
@@ -691,6 +693,7 @@ async def test_failed_sync_does_not_close_or_recover(world: World) -> None:
 async def test_expired_vcenter_certificate_is_notified_although_the_sync_stops(world: World) -> None:
     """切れると vCenter につなげず、同期の全体が失敗する。最後に読めた値が古くなる前の評価で、切れたことを知らせる。"""
     await world.rule(config={"conditions": ["vcenter_certificate"]})
+    world.now += timedelta(minutes=10)  # 不明の時間は起動の後から数えるので、起動の時刻に左右されないようにする
     expires = world.now + timedelta(minutes=1)
     await observe(world, "vcenter_certificate", expires)
     await world.evaluate()
