@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -37,7 +37,10 @@ from vcenter_event_assistant.db.models import (
     VCenter,
 )
 from vcenter_event_assistant.db.session import session_scope
+from vcenter_event_assistant.plugins import registry
 from vcenter_event_assistant.plugins.builtin import EventsCollector, TasksCollector
+from vcenter_event_assistant.plugins.config import CollectorConfig
+from vcenter_event_assistant.plugins.registry import CollectorRegistration
 from vcenter_event_assistant.services.alerting import alert_eval_baseline_unusual, notification_outbox
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.alerting.notify_rules import FIRING_LIMIT
@@ -56,6 +59,7 @@ H, W = timedelta(hours=1), timedelta(weeks=1)
 # 2026-11-24（火）12:30 JST。今の時間帯は 12:00 JST（03:00 UTC）から。
 NOW = datetime(2026, 11, 24, 3, 30, tzinfo=timezone.utc)
 COLLECTOR = "builtin.vcenter.events"
+TASKS = "builtin.vcenter.tasks"
 
 
 class World:
@@ -64,6 +68,7 @@ class World:
     def __init__(self) -> None:
         self.now = NOW
         self.rule_id = 0
+        self.events = 1000
         self.configure()
 
     def configure(self, **values) -> None:
@@ -82,7 +87,9 @@ class World:
         async with session_scope() as session:
             await session.execute(update(AlertRule).where(AlertRule.id == self.rule_id).values(**values, revision=uuid4()))
 
-    async def count(self, hour: datetime, counts: dict[str, int], *, vc: UUID = VC) -> None:
+    async def count(
+        self, hour: datetime, counts: dict[str, int], *, vc: UUID = VC, collector: str = COLLECTOR,
+    ) -> None:
         """集計のジョブが、1 つの時間帯を数え直した。"""
         async with session_scope() as session:
             await session.execute(delete(HourlyEventCount).where(
@@ -92,6 +99,25 @@ class World:
                 HourlyEventCount(vcenter_id=vc, hour_start=hour, event_type=kind, event_count=n) for kind, n in counts.items()
             ])
             await session.merge(HourlyCoverage(vcenter_id=vc, hour_start=hour))
+            # 件数の元のイベント。どのコレクタが出した種別かは、ここから分かる（種別ごとに 1 行あれば足りる）
+            for kind in counts:
+                self.events += 1
+                session.add(EventRecord(
+                    vcenter_id=vc, collector_id=collector, occurred_at=hour + timedelta(minutes=1), event_type=kind, message="m",
+                    vmware_key=self.events,
+                ))
+
+    async def collected(self, hours: Iterable[datetime], *, complete: bool = True, collector: str = COLLECTOR, vc: UUID = VC) -> None:
+        """集計のジョブが、コレクタがその時間帯を取った記録を付けた。"""
+        async with session_scope() as session:
+            for hour in hours:
+                await session.merge(HourlyEventCoverage(vcenter_id=vc, collector_id=collector, hour_start=hour, complete=complete))
+
+    async def span(self, start: datetime, end: datetime, *, collector: str = COLLECTOR, vc: UUID = VC) -> None:
+        async with session_scope() as session:
+            await session.merge(EventCollectionSpan(
+                vcenter_id=vc, collector_id=collector, span_start=start, span_end=end, claimed_end=end,
+            ))
 
     async def past(self, hour: datetime, counts: dict[str, int], *, vc: UUID = VC, weeks=(1, 2, 3, 4)) -> None:
         """過去の週の、同じ曜日・同じ時間帯の集計。"""
@@ -99,6 +125,7 @@ class World:
             shifted = shift_weeks(hour, k, self.tz)
             if shifted is not None:
                 await self.count(shifted, counts, vc=vc)
+                await self.collected([shifted], vc=vc)
 
     async def quiet_day(self, *, vc: UUID = VC, weeks=(1, 2, 3, 4), counts: dict[str, int] | None = None) -> None:
         """今の 1 つ前の時間帯と、前後の時間帯の過去の週。"""
@@ -415,6 +442,178 @@ async def test_warming_up_does_not_fire(world: World, weeks: tuple[int, ...]) ->
     assert await world.states() == {}
 
 
+async def test_metrics_kept_longer_than_events_do_not_make_empty_weeks(world: World) -> None:
+    """メトリクスだけが残る過去の週は、イベントが 0 件だった週ではない。最初の集計の直後に、いつもの件数で発火しない。"""
+    world.configure(metric_retention_days=30, event_retention_days=7, log_retention_days=7)
+    async with session_scope() as session:
+        await session.execute(delete(BaselineRollupState))
+        for day in range(29):
+            at = world.hour + timedelta(minutes=5) - timedelta(days=day)
+            session.add(MetricSample(
+                vcenter_id=VC, sampled_at=at, entity_type="HostSystem", entity_moid="host-1", entity_name="h",
+                metric_key="host.cpu.usage_pct", value=1.0,
+            ))
+            session.add(MetricSample(
+                vcenter_id=VC, sampled_at=at - H, entity_type="HostSystem", entity_moid="host-1", entity_name="h",
+                metric_key="host.cpu.usage_pct", value=1.0,
+            ))
+            if day < 7:
+                session.add_all([
+                    EventRecord(vcenter_id=VC, occurred_at=at + timedelta(seconds=n), event_type=KIND, message="m", vmware_key=day * 100 + n)
+                    for n in range(20)
+                ])
+    assert await run_rollup(world.settings, now=world.now) > 0
+    async with session_scope() as session:
+        weeks = set(await session.scalars(select(HourlyCoverage.hour_start).where(HourlyCoverage.hour_start < world.now - 2 * W)))
+    assert weeks  # 前提: メトリクスだけの週が、集計のある週として残っている
+    assert await world.evaluate() == (0, 0)
+    assert await world.states() == {}
+
+
+async def test_first_seen_type_fires_once_two_empty_weeks_are_on_record(world: World) -> None:
+    """0 件の週は、取りきった記録があれば比べる。無ければ、いくら多くても発火しない（上の逆の取り違えをしない）。"""
+    await world.quiet_day()
+    async with session_scope() as session:
+        await session.execute(delete(HourlyEventCoverage))
+    await world.count(world.hour, {KIND: 50})
+    await world.collected([world.hour - W])
+    assert await world.evaluate() == (0, 0)
+    await world.collected([world.hour - 2 * W])
+    assert await world.evaluate(10) == (1, 0)
+    assert "過去 2 週の同じ曜日・同じ時間帯には、1 件もありませんでした" in (await world.mails())[0][1]
+
+
+async def test_types_of_a_new_collector_do_not_fire_against_weeks_it_did_not_collect(world: World) -> None:
+    new = "example.new"
+    kinds = {f"example.new.T{n:02}": 8 for n in range(12)}
+    await world.quiet_day()
+    hours = [world.hour - k * W - step * H for k in range(5) for step in (0, 1)]
+    await world.span(NOW - 8 * W, world.now)
+    await world.collected([hour for hour in hours if hour != world.hour])
+    await world.collected([world.hour], complete=False)
+    await world.span(world.now - timedelta(minutes=20), world.now, collector=new)
+    await world.collected([world.hour], complete=False, collector=new)
+    await world.count(world.hour, kinds, collector=new)
+    async with session_scope() as session:  # 前からあるコレクタの、初めて見た種別。こちらは知らせる
+        session.add(HourlyEventCount(vcenter_id=VC, hour_start=world.hour, event_type=KIND, event_count=6))
+        session.add(EventRecord(
+            vcenter_id=VC, collector_id=COLLECTOR, occurred_at=world.hour + timedelta(minutes=2), event_type=KIND, message="m", vmware_key=10**6,
+        ))
+    assert await world.evaluate() == (1, 0)
+    assert set(await world.states()) == {KEY}
+
+
+async def test_firing_type_stays_unknown_when_its_empty_weeks_lose_their_evidence(world: World) -> None:
+    """過去と比べられなくなっただけの種別を、「多くない」とは読まない。"""
+    await world.fire()
+    await world.count(world.hour, {KIND: 60}, collector="example.new")
+    assert await world.evaluate(10) == (0, 0)
+    row = await world.state()
+    assert (row.state, row.last_judged_at.replace(tzinfo=timezone.utc)) == ("firing", NOW)
+
+
+async def _quiet_hours_with_a_stopped_collector(world: World, stopped_at: datetime) -> list[tuple[int, int]]:
+    """12:30 に発火し、13 時台と 14 時台の前半は静かで、14:50 に 300 件。評価の結果を順に返す。"""
+    await world.fire()
+    start = world.hour
+    past = [start + step * H - k * W for k in range(1, 5) for step in range(-1, 4)]
+    await world.span(NOW - 8 * W, world.now)
+    await world.span(NOW - 8 * W, stopped_at, collector=TASKS)
+    await world.collected(past)
+    await world.collected([hour for hour in past if hour + H <= stopped_at], collector=TASKS)
+    await world.collected([start - H, start])
+    results = []
+    for minutes, counts in ((60, {}), (60, {}), (20, {KIND: 300})):  # 13:30・14:30・14:50
+        world.now += timedelta(minutes=minutes)
+        await world.span(NOW - 8 * W, world.now)
+        await world.collected([world.hour - H])
+        await world.collected([world.hour], complete=False)
+        await world.count(world.hour, counts)
+        results.append(await world.evaluate())
+    return results
+
+
+async def test_collector_that_stopped_long_ago_does_not_hide_the_next_burst(world: World) -> None:
+    results = await _quiet_hours_with_a_stopped_collector(world, NOW - timedelta(days=30))
+    assert results == [(0, 0), (0, 1), (1, 0)]
+    assert await world.history() == ["firing", "firing"]
+
+
+async def test_collector_that_was_just_disabled_or_removed_does_not_hide_the_next_burst(world: World, monkeypatch) -> None:
+    """取り込みの範囲がまだ新しくても、動いていないと分かっているコレクタは待たない。"""
+    monkeypatch.setattr(registry, "_registry", registry.CollectorRegistry({
+        COLLECTOR: CollectorRegistration(COLLECTOR, None, "builtin", None, "enabled"),
+    }))
+    results = await _quiet_hours_with_a_stopped_collector(world, NOW - timedelta(minutes=10))
+    assert results == [(0, 0), (0, 1), (1, 0)]
+
+
+def test_which_collectors_are_waited_for(monkeypatch) -> None:
+    def registration(name: str, status: str, seconds: int = 120) -> CollectorRegistration:
+        return CollectorRegistration(name, None, "external", CollectorConfig(True, seconds), status)
+
+    monkeypatch.setattr(registry, "_registry", registry.CollectorRegistry({row.plugin_id: row for row in (
+        registration("on", "enabled"), registration("off", "disabled"), registration("broken", "failed"),
+        registration("hourly", "enabled", 3600), registration("slow", "enabled", 3601),
+    )}))
+    waited = {name: alert_eval_baseline_unusual._is_collecting(name) for name in ("on", "off", "broken", "hourly", "slow", "removed")}
+    assert waited == {"on": True, "off": False, "broken": True, "hourly": True, "slow": False, "removed": False}
+    monkeypatch.setattr(registry, "_registry", None)
+    assert alert_eval_baseline_unusual._is_collecting("removed")
+
+
+async def test_hours_without_any_working_collector_are_unknown(world: World) -> None:
+    """イベントのコレクタが全部止まり、メトリクスだけが届いている間は、いつまでたっても「多くない」とは言えない。"""
+    await world.fire()
+    await world.span(NOW - 8 * W, NOW)
+    await world.collected([world.hour - H, world.hour])
+    world.now += 9 * H
+    for step in (0, 1):
+        await world.count(world.hour - step * H, {})
+        await world.past(world.hour - step * H, {})
+    async with session_scope() as session:
+        await session.execute(update(AlertState).values(last_judged_at=world.now))
+    assert await world.evaluate() == (0, 0)
+
+
+# --- 間があいた後の、新しい異常 ---
+
+
+async def _pause_rule(world: World) -> None:
+    await world.rule(is_enabled=False)
+    assert await world.evaluate(10) == (0, 0)
+
+
+async def _stop_the_app(world: World) -> None:
+    """評価が 1 度も流れない。"""
+
+
+@pytest.mark.parametrize("pause", [_pause_rule, _stop_the_app], ids=lambda step: step.__name__.strip("_"))
+async def test_burst_after_a_long_pause_is_a_new_firing(world: World, pause, monkeypatch) -> None:
+    await world.fire()
+    await pause(world)
+    world.now += timedelta(days=3)
+    monkeypatch.setattr(alert_eval_baseline_unusual, "_PROCESS_STARTED_AT", world.now)
+    await world.quiet_day()
+    await world.count(world.hour, {KIND: 500})
+    await world.rule(is_enabled=True)
+    assert await world.evaluate() == (1, 1)
+    row = await world.state()
+    assert (row.state, row.fired_at.replace(tzinfo=timezone.utc)) == ("firing", world.now)
+    assert await world.history() == ["firing", "firing"]
+    assert "500 件" in (await world.mails())[-1][1]
+    assert await world.evaluate(10) == (0, 0)
+
+
+@pytest.mark.parametrize(("minutes", "expected"), [(119, (0, 0)), (120, (1, 1))])
+async def test_gap_that_makes_a_new_firing_is_two_hours(world: World, minutes: int, expected: tuple[int, int]) -> None:
+    await world.fire()
+    world.now += timedelta(minutes=minutes)
+    await world.count(world.hour, {KIND: 6})
+    await world.rule()
+    assert await world.evaluate() == expected
+
+
 async def test_exactly_on_the_hour_uses_the_two_hours_before(world: World) -> None:
     await world.fire()
     world.now = world.hour + 2 * H  # 14:00:00。13 時台と 12 時台で決める
@@ -550,6 +749,46 @@ async def test_hour_counted_while_reading_does_not_resolve_a_type_that_is_still_
     assert calls >= 10
 
 
+async def test_events_counted_while_reading_do_not_fire_against_failed_weeks(world: World, monkeypatch) -> None:
+    """今の時間帯のイベントの集計が、読む途中で確定する。使える週を古い記録で、件数を新しい値で読むと、いつもの件数で発火する。
+
+    過去 4 週のうち 2 週は収集に失敗し（メトリクスだけがある）、残りの 2 週は各 20 件。今は 25 件で、多くない（40 件から）。
+    """
+    before, calls = 1, 99
+    wrong: list[int] = []
+    while before <= calls:
+        async with session_scope() as session:
+            await _delete_all_rollups(session)
+            for table in (AlertNotificationOutbox, AlertHistory, AlertState, EventCollectionSpan, EventRecord):
+                await session.execute(delete(table))
+        world.now = NOW
+        await world.quiet_day()
+        await world.span(NOW - 8 * W, NOW)
+        await world.collected([world.hour - H])
+        await world.count(world.hour, {})  # メトリクスの集計だけが済んだ
+        for k in (1, 2):
+            await world.count(world.hour - k * W, {KIND: 20})
+        async with session_scope() as session:
+            await session.execute(delete(HourlyEventCoverage).where(
+                HourlyEventCoverage.hour_start.in_([world.hour - 3 * W, world.hour - 4 * W]),
+            ))
+        hour = world.hour
+
+        async def settle() -> None:
+            async with session_scope() as session:  # 件数と記録は、同じトランザクションで確定する
+                session.add(HourlyEventCount(vcenter_id=VC, hour_start=hour, event_type=KIND, event_count=25))
+                session.add(HourlyEventCoverage(vcenter_id=VC, collector_id=COLLECTOR, hour_start=hour, complete=False))
+                session.add(EventRecord(vcenter_id=VC, occurred_at=hour, event_type=KIND, message="m", vmware_key=10**6))
+
+        await world.rule()
+        calls = await _evaluate_while_saving(world, monkeypatch, before, settle)
+        if await world.states():
+            wrong.append(before)
+        assert (await world.evaluate(10))[0] == 0, before
+        before += 1
+    assert (wrong, calls >= 19) == ([], True)
+
+
 # --- 判定の対象から外れた行 ---
 
 
@@ -582,6 +821,17 @@ async def test_rows_out_of_scope_are_closed_silently(world: World, change: Calla
     assert await world.evaluate(10) == (0, 1)  # まだ多いままでも閉じる
     assert ((await world.state()).state, await world.history()) == ("resolved", ["firing"])
     assert await world.evaluate(10) == (0, 0)
+
+
+async def test_excluded_type_is_closed_at_once_even_when_it_cannot_be_judged(world: World) -> None:
+    await world.fire()
+    world.now += timedelta(minutes=100)  # 14:10。この 2 つの時間帯の集計が無い
+    async with session_scope() as session:
+        await session.execute(update(AlertState).values(last_judged_at=world.now))
+    assert await world.evaluate() == (0, 0)
+    await _exclude(world)
+    assert await world.evaluate(1) == (0, 1)
+    assert await world.history() == ["firing"]
 
 
 async def test_type_still_high_fires_again_when_it_comes_back_into_scope(world: World) -> None:

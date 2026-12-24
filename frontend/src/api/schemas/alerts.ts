@@ -116,6 +116,9 @@ export const alertRulesFileSchema = alertRulesFileShape.superRefine((file, ctx) 
       if (rule_type !== 'baseline_unusual') report('exclude_event_types', 'exclude_event_types_rule_type')
       else if (!Array.isArray(types) || types.some((id) => typeof id !== 'string' || id.trim() === '')) {
         report('exclude_event_types', 'exclude_event_types')
+      } else if (types.length > 200 || types.some((id: string) => [...id.trim()].length > 512)) {
+        // 長さはサーバーと同じく、文字（コードポイント）の数で数える。
+        report('exclude_event_types', 'exclude_event_types_limit')
       }
     }
     const { conditions, expiry_days: days, sensor_level: level } = config

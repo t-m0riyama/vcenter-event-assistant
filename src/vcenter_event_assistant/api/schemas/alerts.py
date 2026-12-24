@@ -30,6 +30,9 @@ AlertRuleType = Literal["event_score", "metric_threshold", "event_pattern", "ent
 _ENTITY_STATE_CONFIG_KEYS = {"conditions", "capture_evidence"}
 # 平常との比較（同 2.4）の設定。同じく、知らない項目は断る。
 _BASELINE_UNUSUAL_CONFIG_KEYS = {"exclude_event_types", "capture_evidence"}
+MAX_EXCLUDED_EVENT_TYPES = 200
+# 種別の列（``events.event_type``）の長さ。
+MAX_EXCLUDED_EVENT_TYPE_CHARS = 512
 
 
 class AlertRuleCreate(BaseModel):
@@ -141,6 +144,11 @@ def validate_alert_rule_config(rule_type: str, cfg: dict) -> dict:
             types = cfg["exclude_event_types"]
             if not isinstance(types, list) or any(not isinstance(item, str) or not item.strip() for item in types):
                 raise ValueError("baseline_unusual config.exclude_event_types must be an array of non-empty strings")
+            if len(types) > MAX_EXCLUDED_EVENT_TYPES or any(len(item.strip()) > MAX_EXCLUDED_EVENT_TYPE_CHARS for item in types):
+                raise ValueError(
+                    f"baseline_unusual config.exclude_event_types must have at most {MAX_EXCLUDED_EVENT_TYPES} items"
+                    f" of at most {MAX_EXCLUDED_EVENT_TYPE_CHARS} characters"
+                )
             return {**cfg, "exclude_event_types": list(dict.fromkeys(item.strip() for item in types))}
     return cfg
 

@@ -2,7 +2,7 @@
 
 vCenter とイベントの種別の組ごとに 1 行を持つ。今の時間帯か 1 つ前の時間帯が、過去の週の同じ曜日・同じ時間帯より多ければ
 発火し、どちらも多くなければ**知らせずに**解消する。判定できない間は何も変えず、2 時間続いたら知らせずに解消する
-（発火のもとになった時間帯が、もう窓に無いため）。``pending`` と ``stale`` は使わない。
+（発火のもとになった時間帯が、もう窓に無いため）。間が 2 時間以上あいた後の「多い」は、続きではなく新しい発火とする。``pending`` と ``stale`` は使わない。
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.db.models import AlertRule, AlertState, VCenter
 from vcenter_event_assistant.db.session import session_scope
+from vcenter_event_assistant.plugins.registry import get_collector_registry
 from vcenter_event_assistant.services.alerting import notification_outbox
 from vcenter_event_assistant.services.alerting.alert_eval_common import (
     AlertEvaluationDeps,
@@ -35,6 +36,7 @@ from vcenter_event_assistant.services.baseline.compare import (
     UnusualEventTypes,
     read_unusual_event_types,
 )
+from vcenter_event_assistant.services.baseline.hours import HOUR
 from vcenter_event_assistant.services.baseline.rollup import ROLLUP_INTERVAL_SECONDS
 from vcenter_event_assistant.services.digest.digest_timezone import resolve_digest_timezone
 
@@ -42,6 +44,7 @@ logger = logging.getLogger(__name__)
 
 # 集計は 10 分ごとにしか変わらないので、評価のジョブ（既定 60 秒）のたびには評価しない。
 EVALUATION_INTERVAL = timedelta(seconds=ROLLUP_INTERVAL_SECONDS)
+# 最後に判定できてから、これだけたつと、発火の続きとはみなさない。
 _UNKNOWN_LIMIT = timedelta(hours=2)
 # 判定できない時間は、起動より前にさかのぼって数えない（止まっていた間は、判定していないだけ）。
 _PROCESS_STARTED_AT = datetime.now(timezone.utc)
@@ -85,10 +88,23 @@ def _is_own_row(state: AlertState) -> bool:
     )
 
 
+def _is_collecting(collector_id: str) -> bool:
+    """イベントのコレクタが、時間帯ごとに取った記録を付けうるか。無効にした・外したものと、間隔が 1 時間を超えるものは除く。"""
+    try:
+        registration = get_collector_registry().get(collector_id)
+    except RuntimeError:  # アプリの外（一覧がまだ無い）。取った記録の新しさだけで決める
+        return True
+    if registration is None or registration.status == "disabled":
+        return False
+    return registration.config is None or registration.config.interval_seconds <= HOUR.total_seconds()
+
+
 async def _judge(deps: AlertEvaluationDeps, session: AsyncSession, now: datetime) -> UnusualEventTypes:
     """平常との比較の判定。除く種別のほかはどのルールでも同じなので、1 回の評価の中で使い回す。"""
     if "baseline_unusual" not in deps.shared:
-        deps.shared["baseline_unusual"] = await read_unusual_event_types(session, deps.settings, now=now)
+        deps.shared["baseline_unusual"] = await read_unusual_event_types(
+            session, deps.settings, now=now, is_collecting=_is_collecting,
+        )
     return deps.shared["baseline_unusual"]
 
 
@@ -132,10 +148,13 @@ async def _evaluate(
     def is_over(key: str, state: AlertState) -> bool:
         if not _is_own_row(state) or state.vcenter_id not in names or state.condition in excluded:
             return True  # 判定の対象から外れた行。まだ多いままでも閉じる
+        last_judged_at = as_utc(state.last_judged_at or state.fired_at)
         if key in units:
-            return False
-        since = max(as_utc(state.last_judged_at or state.fired_at), _PROCESS_STARTED_AT)
-        return state.vcenter_id in seen.judged or now - since >= _UNKNOWN_LIMIT
+            # 間があきすぎた行は閉じて、下で新しい発火として知らせる（止めていた間に終わった異常の続きとみなすと、見逃す）。
+            return now - last_judged_at >= _UNKNOWN_LIMIT
+        if state.vcenter_id in seen.judged and (state.vcenter_id, state.condition) not in seen.undecided:
+            return True
+        return now - max(last_judged_at, _PROCESS_STARTED_AT) >= _UNKNOWN_LIMIT
 
     # 解消を先にする（「ほかに N 件が発火しています」に、この評価で閉じる行を数えない）。
     resolutions = await close_rows_silently(deps, session, rule, [row for key, row in states.items() if is_over(key, row)])

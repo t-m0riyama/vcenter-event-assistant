@@ -2,7 +2,7 @@
 
 集計の表は、生データの残る範囲（既定 7 日）しか作れないので、そのままでは約 2 週の間「ならし中」になる。
 デモでは、今の時間帯から ``hours`` 時間さかのぼった各時間帯について、1〜``BASELINE_WEEKS`` 週前の
-同じ曜日・同じ時刻の集計行（メトリクス・イベント・エラーログ）と ``hourly_coverage`` を直接入れる。
+同じ曜日・同じ時刻の集計行（メトリクス・イベント・エラーログ）と、``hourly_coverage``・``hourly_event_coverage`` を直接入れる。
 今の時間帯の集計は、集計のジョブが生データから作る。
 """
 
@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vcenter_event_assistant.db.models import (
     HourlyCoverage,
     HourlyEventCount,
+    HourlyEventCoverage,
     HourlyLogCount,
     HourlyMetricStat,
     MetricSeries,
@@ -85,6 +86,10 @@ async def seed_baseline_history(
     for k, hour in sorted(past):
         local_hour = hour.astimezone(tz).hour
         session.add(HourlyCoverage(vcenter_id=vcenter_id, hour_start=hour))
+        # 平常との比較のアラートは、取りきった記録のある週だけを 0 件とみなす。
+        session.add(HourlyEventCoverage(
+            vcenter_id=vcenter_id, collector_id="builtin.vcenter.events", hour_start=hour, complete=True,
+        ))
         for metric in metrics:
             mean = metric.value(k, local_hour)
             session.add(HourlyMetricStat(

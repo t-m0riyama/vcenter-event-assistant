@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import io
 import json
+import sys
+import time
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from zipfile import ZipFile
 
@@ -15,6 +18,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
+from vcenter_event_assistant.auth.timeutil import utcnow
 from vcenter_event_assistant.db.models import (
     AlertHistory,
     AlertRule,
@@ -38,14 +42,49 @@ from vcenter_event_assistant.settings_binding import bind_settings
 KIND = "vim.event.CanaryOnlyInTheAlert"
 
 
+class _DatetimeMeta(type):
+    def __instancecheck__(cls, value) -> bool:
+        return isinstance(value, datetime)
+
+
+@pytest.fixture(params=[
+    datetime(2026, 11, 24, 3, 30, tzinfo=timezone.utc),
+    datetime(2026, 11, 24, 3, 59, 50, tzinfo=timezone.utc),  # 流している間に正時をまたぐ
+    datetime(2026, 11, 24, 4, 0, tzinfo=timezone.utc),  # 正時。発火は 1 つ前の時間帯
+    datetime(2026, 11, 24, 4, 1, tzinfo=timezone.utc),  # 発火がちょうど正時
+    datetime(2026, 11, 24, 15, 0, 30, tzinfo=timezone.utc),  # 日本時間で日付が変わった直後（火から水へ）
+    datetime(2025, 12, 31, 23, 59, 59, tzinfo=timezone.utc),  # UTC で年が変わる直前
+], ids=lambda at: f"{at:%m%dT%H%M%S}")
+def clock(request, client, monkeypatch) -> Callable[[], datetime]:
+    """アプリの時計を ``request.param`` から進める。``client`` の後に差し替え、読み込み済みのモジュールを全部そろえる。"""
+    started = time.monotonic()
+
+    def now() -> datetime:
+        return request.param + timedelta(seconds=time.monotonic() - started)
+
+    class Clock(datetime, metaclass=_DatetimeMeta):
+        @classmethod
+        def now(cls, tz=None):
+            return now().astimezone(tz) if tz else now().replace(tzinfo=None)
+
+    for name, module in list(sys.modules.items()):
+        if not name.startswith("vcenter_event_assistant."):
+            continue
+        if getattr(module, "datetime", None) is datetime:
+            monkeypatch.setattr(module, "datetime", Clock)
+        if getattr(module, "utcnow", None) is utcnow:
+            monkeypatch.setattr(module, "utcnow", now)
+    return now
+
+
 @pytest.fixture
-async def fired(client: AsyncClient, monkeypatch) -> tuple[uuid.UUID, dict]:
+async def fired(client: AsyncClient, clock, monkeypatch) -> tuple[uuid.UUID, dict]:
     """vCenter 1 つと、平常より多い 1 つの種別で発火したルール。"""
     monkeypatch.setenv("INCIDENT_LLM_SUMMARY_ENABLED", "true")
     monkeypatch.setenv("LLM_DIGEST_API_KEY", "sk-test")
     get_settings.cache_clear()
     settings = get_settings().model_copy(update={"scheduler_enabled": True})
-    now = datetime.now(timezone.utc) - timedelta(minutes=1)  # 発火から今までが、インシデントの期間になる
+    now = clock() - timedelta(minutes=1)  # 発火から今までが、インシデントの期間になる
     tz, _ = resolve_digest_timezone(settings)
     hour = hour_start(now - timedelta(microseconds=1), tz)
     past = [at for k in range(1, 5) if (at := shift_weeks(hour, k, tz)) is not None]
@@ -79,8 +118,7 @@ async def _get(client: AsyncClient, path: str, **params) -> dict:
     return response.json()
 
 
-async def _timeline(client: AsyncClient, **extra) -> dict:
-    now = datetime.now(timezone.utc)
+async def _timeline(client: AsyncClient, now: datetime, **extra) -> dict:
     response = await client.post("/api/incident-timeline/view", json={
         "from": (now - timedelta(minutes=30)).isoformat(), "to": (now + timedelta(minutes=1)).isoformat(),
         "sources": ["alert"], **extra,
@@ -89,7 +127,7 @@ async def _timeline(client: AsyncClient, **extra) -> dict:
     return response.json()
 
 
-async def test_evaluated_row_reaches_every_reader_without_the_key(client: AsyncClient, fired) -> None:
+async def test_evaluated_row_reaches_every_reader_without_the_key(client: AsyncClient, clock, fired) -> None:
     vid, _ = fired
     shown: list[str] = []  # 画面と資料に出す文。UUID を含まないことを最後に確かめる
 
@@ -111,10 +149,10 @@ async def test_evaluated_row_reaches_every_reader_without_the_key(client: AsyncC
     entity = await _get(client, "/api/entities/alerts", vcenter_id=str(vid), entity_moid="host-1")
     assert (entity["enabled_rule_count"], entity["items"]) == (0, [])
 
-    [item] = (await _timeline(client, vcenter_id=str(vid)))["items"]
+    [item] = (await _timeline(client, clock(), vcenter_id=str(vid)))["items"]
     assert item["detail"] == f"イベント種別: {KIND} / 対象: vc01"
     assert item["ref"].get("event_type") is None  # LLM にそのまま渡る欄（計画書 2.2 の B1b）
-    assert (await _timeline(client, vcenter_id=str(uuid.uuid4())))["items"] == []
+    assert (await _timeline(client, clock(), vcenter_id=str(uuid.uuid4())))["items"] == []
     shown += [item["title"], item["detail"]]
 
     # 自動スナップショットのメモと根拠。材料は vCenter だけで絞る
@@ -191,6 +229,9 @@ VALID = {
     *(("baseline_unusual", {key: value}, f"config.{key} is only for entity_state rules") for key, value in (
         ("conditions", ["time_skew"]), ("expiry_days", 30), ("sensor_level", "red"),
     )),
+    *(("baseline_unusual", {"exclude_event_types": types},
+       "baseline_unusual config.exclude_event_types must have at most 200 items of at most 512 characters")
+      for types in ([str(n) for n in range(201)], ["x" * 513])),
     *((kind, {**config, "exclude_event_types": []}, "config.exclude_event_types is only for baseline_unusual rules")
       for kind, config in VALID.items() if kind != "baseline_unusual"),
 ])
@@ -207,6 +248,14 @@ async def test_config_is_validated_on_create_patch_and_import(client: AsyncClien
         assert [r.json()["detail"] for r in (created, patched, imported)] == [error] * 3
 
 
+async def test_excluded_types_at_the_limit_are_accepted(client: AsyncClient) -> None:
+    types = [f"{n:03}".ljust(512, "x") for n in range(200)]
+    rule = await client.post("/api/alerts/rules", json={
+        "name": "R", "rule_type": "baseline_unusual", "alert_level": "warning", "config": {"exclude_event_types": types},
+    })
+    assert (rule.status_code, rule.json()["config"]["exclude_event_types"]) == (201, types)
+
+
 async def test_excluded_types_are_trimmed_and_stored_once(client: AsyncClient) -> None:
     rule = (await client.post("/api/alerts/rules", json={
         "name": "R", "rule_type": "baseline_unusual", "alert_level": "warning",
@@ -215,14 +264,14 @@ async def test_excluded_types_are_trimmed_and_stored_once(client: AsyncClient) -
     assert rule["config"] == {"exclude_event_types": ["b", "a"]}
 
 
-async def test_mock_events_fire_through_the_real_rollup(client: AsyncClient, monkeypatch) -> None:
+async def test_mock_events_fire_through_the_real_rollup(client: AsyncClient, clock, monkeypatch) -> None:
     """集計のジョブ（本物の経路）が、モックのイベントから作った件数で、種のルールが発火する。"""
     from vcenter_event_assistant.dev import mock_mode_seed
 
     settings = get_settings().model_copy(update={"mock_mode": True, "scheduler_enabled": True})
     # モックの切断のイベントは直近の 12 分にある。1 つの時間帯に入るよう、時間帯の 30 分の時点で流す。
     tz, _ = resolve_digest_timezone(settings)
-    at = hour_start(datetime.now(timezone.utc), tz) - timedelta(minutes=30)
+    at = hour_start(clock(), tz) - timedelta(minutes=30)
 
     class Clock(datetime):
         @classmethod

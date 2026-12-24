@@ -69,6 +69,7 @@ describe('平常との比較のエラー（Issue #576 の PR D1）', () => {
   // 文は tests/test_baseline_alert_flow.py で固定している。
   it.each([
     ['baseline_unusual config.exclude_event_types must be an array of non-empty strings', 'exclude_event_types（除くイベントの種別）は、空でない文字列の配列で指定してください。'],
+    ['baseline_unusual config.exclude_event_types must have at most 200 items of at most 512 characters', 'exclude_event_types（除くイベントの種別）は、200 件まで、1 件 512 文字までで指定してください。'],
     ['config.exclude_event_types is only for baseline_unusual rules', 'exclude_event_types は平常との比較（baseline_unusual）のルールだけに指定できます。ほかの種類のルールからは exclude_event_types を消してください。'],
     ['baseline_unusual config does not accept: threshold', '平常との比較（baseline_unusual）のルールでは使えない設定があります（threshold）。'],
   ])('HTTP 422 の詳細を日本語にする: %s', (detail, message) => {
@@ -117,6 +118,8 @@ describe('ファイルの検証のエラーに、どのルールかを書く（I
     [{ rule_type: 'entity_state', config: { conditions: ['time_skew'], expiry_days: 30 } }, '2 件目のルール「Bad」: expiry_days は、証明書かライセンスの期限の条件'],
     [{ config: { expiry_days: 30 } }, '2 件目のルール「Bad」: expiry_days は状態と期限（entity_state）のルールだけ'],
     [{ config: { exclude_event_types: [] } }, '2 件目のルール「Bad」: exclude_event_types は平常との比較（baseline_unusual）のルールだけ'],
+    [{ rule_type: 'baseline_unusual', config: { exclude_event_types: Array.from({ length: 201 }, (_, i) => `t${i}`) } }, '2 件目のルール「Bad」: exclude_event_types（除くイベントの種別）は、200 件まで'],
+    [{ rule_type: 'baseline_unusual', config: { exclude_event_types: ['x'.repeat(513)] } }, '2 件目のルール「Bad」: exclude_event_types（除くイベントの種別）は、200 件まで'],
     [{ rule_type: 'baseline_unusual', config: { exclude_event_types: 'x' } }, '2 件目のルール「Bad」: exclude_event_types（除くイベントの種別）は'],
     [{ rule_type: 'baseline_unusual', config: { exclude_event_types: [' '] } }, '2 件目のルール「Bad」: exclude_event_types（除くイベントの種別）は'],
     [{ config: { grouping: 'shared' } }, '2 件目のルール「Bad」: grouping は障害パターン'],

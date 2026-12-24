@@ -28,6 +28,7 @@ const SENSOR_LEVEL_RULE_TYPE_MESSAGE =
 const SENSOR_LEVEL_UNUSED_MESSAGE = 'sensor_level は、センサーの条件（sensor）があるルールだけに指定できます。'
 
 const EXCLUDE_TYPES_MESSAGE = 'exclude_event_types（除くイベントの種別）は、空でない文字列の配列で指定してください。'
+const EXCLUDE_TYPES_LIMIT_MESSAGE = 'exclude_event_types（除くイベントの種別）は、200 件まで、1 件 512 文字までで指定してください。'
 const EXCLUDE_TYPES_RULE_TYPE_MESSAGE =
   `exclude_event_types は${BASELINE_RULE_TYPE_LABEL}（baseline_unusual）のルールだけに指定できます。ほかの種類のルールからは exclude_event_types を消してください。`
 
@@ -102,6 +103,7 @@ export function describeAlertRulesZodIssues(issues: readonly ZodIssue[]): string
     return first.message === 'sensor_level_rule_type' ? SENSOR_LEVEL_RULE_TYPE_MESSAGE : SENSOR_LEVEL_MESSAGE
   }
   if (pathArr.includes('exclude_event_types')) {
+    if (first.message === 'exclude_event_types_limit') return EXCLUDE_TYPES_LIMIT_MESSAGE
     return first.message === 'exclude_event_types_rule_type' ? EXCLUDE_TYPES_RULE_TYPE_MESSAGE : EXCLUDE_TYPES_MESSAGE
   }
   if (pathArr.includes('cooldown_minutes')) {
@@ -142,6 +144,7 @@ export function formatAlertRulesImportApiError(err: unknown): string {
       const extraKey = detailText?.match(/entity_state config does not accept: ([^/]+)/)?.[1]?.trim()
       if (extraKey) return `${STATE_RULE_TYPE_LABEL}（entity_state）のルールでは使えない設定があります（${extraKey}）。`
       // 平常との比較（Issue #576 の PR D1）。文は tests/test_baseline_alert_flow.py で固定している。
+      if (detailText?.includes('config.exclude_event_types must have at most')) return EXCLUDE_TYPES_LIMIT_MESSAGE
       if (detailText?.includes('config.exclude_event_types must be')) return EXCLUDE_TYPES_MESSAGE
       if (detailText?.includes('config.exclude_event_types is only for baseline_unusual')) return EXCLUDE_TYPES_RULE_TYPE_MESSAGE
       const extraBaselineKey = detailText?.match(/baseline_unusual config does not accept: ([^/]+)/)?.[1]?.trim()

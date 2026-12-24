@@ -184,14 +184,14 @@
 
 平常より多いイベントの種別で発火するルール（Issue #576 の PR D1）。設計の正本は [計画書](../plans/2026-12-22-alert-conditions-and-webhook.md) の 2.4。評価は `services/alerting/alert_eval_baseline_unusual.py`、判定は `services/baseline/compare.py` の `read_unusual_event_types()`。
 
-- **設定:** `config.exclude_event_types`（除く種別。空でない文字列の配列。前後の空白と重複は保存のときに除く。省略は除かない）と `capture_evidence` だけ。ほかの項目と、ほかの種類のルールに付けた `exclude_event_types` は 422。DB に使えない値が残っていれば、WARNING を出し、使える分だけを使う。
+- **設定:** `config.exclude_event_types`（除く種別。空でない文字列の配列で、200 件まで、1 件 512 文字まで。前後の空白と重複は保存のときに除く。省略は除かない）と `capture_evidence` だけ。ほかの項目と、ほかの種類のルールに付けた `exclude_event_types` は 422。DB に使えない値が残っていれば、WARNING を出し、使える分だけを使う。
 - **行:** vCenter と種別の組ごとに 1 行。鍵は `{vcenter_id}::{種別}`、`condition` は種別、`resource_label` は vCenter の名前。`entity_moid`・`entity_name`・`stage` は NULL。
 - **判定:** 今の時間帯と 1 つ前の時間帯を、タイムラインと同じ式で比べ、一覧の上限（`LIST_LIMIT`）で切らずに全部返す。ちょうど正時のときは、終わったばかりの 2 つを見る。
   - 該当（`found`）は、どちらかの時間帯で多い種別。非該当は、`judged` に入った vCenter の、`found` に無い種別。それ以外は判定できない。
-  - `judged` に入れるのは、**2 つの時間帯のどちらも**使える過去の週が 2 週以上あり、取った記録（`hourly_event_coverage`）を付けているコレクタの**全部**が、今の時間帯を取り始めていて、1 つ前の時間帯を取りきっている vCenter。`hourly_coverage` はメトリクスだけでも付くので、これだけではイベントの収集が止まった時間帯を 0 件と読む。
-  - **読む順を変えない。** 判定できるかを、件数より先に読む。逆にすると、読む間に集計が確定したとき、数える前の件数を非該当と読んで解消する。
-  - 読む前と後で `baseline_rollup_state` を比べ、変わっていれば、その回は何も判定しない（タイムゾーンの変更で過去の週が消えると、いつもの件数が「過去は 0 件」に見えて発火する）。
-- **移り方:** 該当で発火して知らせ、続く間は `last_judged_at` だけを進める。非該当では `close_silently()` で知らせずに解消する。判定できない間は変えず、`last_judged_at` とアプリの起動の新しいほうから 2 時間続いたら、知らせずに解消する。`pending` と `stale` は使わない。
+  - `judged` に入れるのは、**2 つの時間帯のどちらも**使える過去の週が 2 週以上あり、取った記録（`hourly_event_coverage`）を付けていて今も動いているコレクタの**全部**が、今の時間帯を取り始めていて、1 つ前の時間帯を取りきっている vCenter。`hourly_coverage` はメトリクスだけでも付くので、これだけではイベントの収集が止まった時間帯を 0 件と読む。待たないのは、無効にした・外したコレクタ、間隔が 1 時間を超えるコレクタ（`_is_collecting()`）と、取った範囲の終わりが、見る時間帯の始まりの 2 時間前（`_STOPPED_AFTER`）より古いコレクタ。
+  - **0 件の週**は、その種別を直近の 2 時間帯に出したコレクタの全部が、その時間帯を取りきった記録のあるときだけ使う（タイムラインは、記録を始める前の週を `hourly_coverage` の有無だけで使う）。使える週が 2 週に満たない種別は `undecided` に入れ、判定できないものとして扱う。
+  - **判定に使う値の全部を、2 回続けて同じに読めたときだけ判定する**（`_read_once()` を 4 回まで）。間に集計のジョブが確定すると、古い記録と新しい件数を組み合わせて、誤って発火・解消する。判定に使う値を増やすときは、`_read_once()` が返す組にも足す。
+- **移り方:** 該当で発火して知らせ、続く間は `last_judged_at` だけを進める。非該当では `close_silently()` で知らせずに解消する。判定できない間は変えず、`last_judged_at` とアプリの起動の新しいほうから 2 時間続いたら、知らせずに解消する。該当でも、`last_judged_at` から 2 時間以上あいていれば、知らせずに閉じて、新しい発火として知らせる。`pending` と `stale` は使わない。
 - **対象から外れた行**は、判定より先に知らせずに閉じる。vCenter の削除・無効、`BASELINE_ENABLED=false`、除いた種別、種類を変えたルールに残った行。自分の行かどうかは、鍵を作り直して比べ、`last_judged_at` があることも見る（moid の無い、対象ごとの `event_score` の行は、鍵が同じ文字列になる）。
 - **評価の間隔:** ルールごとに 600 秒おき（集計の間隔と同じ）。版が変わったときと失敗したときの扱いは、状態のアラートと同じ。判定は `AlertEvaluationDeps.shared` に置き、1 回の `evaluate_all()` の中でルールの間で使い回す。終わるたびに INFO のログ `baseline alerts evaluated rule_id=… unusual=… firings=… resolutions=… elapsed_ms=…` を出す。
 - **LLM に送らないもの:** 種別（`condition`）、件数、平常の幅、本文と、種類の値 `baseline_unusual`（送るかを決めるまで。`incident_llm_values.py` で除き、種類の欄は省かれる）。
