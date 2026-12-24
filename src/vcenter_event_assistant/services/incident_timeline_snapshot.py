@@ -78,7 +78,7 @@ async def persist_alert_rule_firing_snapshot(
     ``view_request_payload`` も保存し、``build_request_payload`` の ``vcenter_id`` も合わせる。渡さないときの行は
     今までと同じ（``view_request_payload`` は保存しない）。
 
-    対象を列に持つ通知（``state.vcenter_id`` がある。Issue #576）では、鍵に UUID が入るので、メモは「表記 / 条件」に
+    対象を列に持つ通知（``state.vcenter_id`` か ``state.condition`` がある。Issue #576）では、鍵に UUID が入るので、メモは「表記 / 条件」に
     し、根拠に ``target_label``・``condition`` を足す。``resource_label`` は通知に出した表記で、そのときだけ使う
     （障害パターンの共通の対象の鍵も表記を持つが、メモと根拠は鍵のまま変えない）。
     """
@@ -135,7 +135,7 @@ async def persist_alert_rule_firing_snapshot(
         return None
 
     target: dict[str, str] = {}
-    if state.vcenter_id is not None:
+    if state.vcenter_id is not None or state.condition:
         label = resource_label or state.entity_name or state.entity_moid
         target = {
             name: value for name, value in (("target_label", label), ("condition", state.condition)) if value

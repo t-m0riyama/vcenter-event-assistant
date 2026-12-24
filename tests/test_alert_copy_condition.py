@@ -1,7 +1,8 @@
 """保存する写しと文の、対象と条件（Issue #576 の PR B1c）。
 
 インシデントの通知の写し・調査資料の出力・自動スナップショットのメモと根拠・材料の報告書で、対象を列に持つ行は
-「対象 / 条件」を出す。列が NULL の行（今の種類）の出力は、変更の前と 1 文字も変わらないことを、全体の一致で確かめる。
+「対象 / 条件」を出す。列が NULL の行（今の種類）は、写し・報告書の通知の表・CSV・メモ・根拠・根拠の文を丸ごと比べ、
+変更の前と 1 文字も変わらないことを確かめる。
 """
 
 from __future__ import annotations
@@ -112,14 +113,44 @@ async def test_copies_of_the_current_kinds_are_unchanged(client: AsyncClient) ->
         await _history("event_pattern", f"{VC}:@cluster/domain-c1:apd", label="クラスタ cl01（ホスト 3 台）"),
     ]
     incident_id, copies = await _incident(client, *ids)
-    assert all(set(copy) == COPY_KEYS for copy in copies)
+    cluster = "クラスタ cl01（ホスト 3 台）"
+    expected = [
+        # 種類、鍵、vCenter の有無、moid、名前、報告書の対象
+        ("event_score", EVENT, False, None, None, EVENT),
+        ("metric_threshold", f"{VC}:host-1", True, "host-1", None, f"{VC}:host-1"),
+        ("event_pattern", f"{VC}:host-2:apd", True, "host-2", None, f"{VC}:host-2:apd"),
+        ("event_pattern", f"{VC}:@cluster/domain-c1:apd", True, None, cluster, cluster),
+    ]
+    added = copies[0]["added_at"]
+    assert copies == [
+        {
+            "id": copy["id"], "incident_id": incident_id, "alert_history_id": source, "rule_id": copy["rule_id"],
+            "rule_name": copy["rule_name"], "rule_type": rule_type, "alert_level": "error", "state": "firing",
+            "context_key": key, "occurred_at": "2026-12-01T10:00:00Z", "vcenter_id": str(VC) if known else None,
+            "vcenter_name": "vc01" if known else None, "entity_moid": moid, "entity_name": name,
+            "added_by": copies[0]["added_by"], "added_at": added, "source_exists": True,
+        }
+        for copy, source, (rule_type, key, known, moid, name, _) in zip(copies, ids, expected, strict=True)
+    ]
     table, columns, rows, exported = await _export(client, incident_id)
-    assert [cells[6] for cells in table] == [
-        f"` {EVENT} `", f"` {VC}:host-1 `", f"` {VC}:host-2:apd `", "` クラスタ cl01（ホスト 3 台） `",
+    assert table == [
+        [
+            "2026/12/01 10:00:00 +00:00", f"` {copy['rule_name']} `", f"` {copy['rule_type']} `", "` error `",
+            "` firing `", "` vc01 `" if known else "-", f"` {shown} `", "あり",
+        ]
+        for copy, (_, _, known, _, _, shown) in zip(copies, expected, strict=True)
     ]
     assert columns == BASE_COLUMNS
-    assert [row["context_key"] for row in rows] == [copy["context_key"] for copy in copies]
-    assert all(set(alert) == COPY_KEYS for alert in exported)
+    times = {"occurred_at", "added_at"}
+    assert [{k: v for k, v in row.items() if k.removesuffix("_utc_offset") not in times} for row in rows] == [
+        {k: "true" if v is True else "" if v is None else str(v)
+         for k, v in copy.items() if k not in times | {"incident_id"}} | {"time_zone": "UTC"}
+        for copy in copies
+    ]
+    assert {(row["occurred_at"], row["occurred_at_utc_offset"], row["added_at_utc_offset"]) for row in rows} == {
+        ("2026/12/01 10:00:00", "+00:00", "+00:00"),
+    }
+    assert exported == copies
 
 
 async def test_copies_keep_the_condition_and_the_stage(client: AsyncClient) -> None:
@@ -152,6 +183,37 @@ async def test_copies_keep_the_condition_and_the_stage(client: AsyncClient) -> N
         (copy.get("condition") or "", copy.get("stage") or "") for copy in copies
     ]
     assert exported == copies
+
+
+async def test_copies_with_only_one_of_the_columns_do_not_show_the_key(client: AsyncClient) -> None:
+    """②③④ の行は vCenter と条件の両方を持つ約束だが、片方だけでも、出せる値があれば UUID を含む鍵にしない。"""
+    key = f"{VC}:host-1:x"
+    ids = [
+        await _history(STATE, key, vcenter_id=VC, entity_moid="host-1", entity_name="esx01"),
+        await _history(STATE, key, vcenter_id=VC, entity_moid="host-1", label="host-1（vc01）"),
+        await _history(STATE, key, vcenter_id=VC, label="vc01 の証明書"),
+        await _history(STATE, key, condition=CERTIFICATE),
+        # 計画書に書いた限界: 出せる値が 1 つも無ければ、鍵のまま
+        await _history(STATE, key, vcenter_id=VC),
+    ]
+    incident_id, copies = await _incident(client, *ids)
+    # moid があれば表記は写さない（タイムラインのリンクが名前としても使うため）。moid を名前の代わりにする
+    assert [(copy["entity_moid"], copy["entity_name"]) for copy in copies] == [
+        ("host-1", "esx01"), ("host-1", "host-1"), (None, "vc01 の証明書"), (None, None), (None, None),
+    ]
+    table, *_ = await _export(client, incident_id)
+    assert [cells[6] for cells in table] == [
+        "` esx01 `", "` host-1 `", "` vc01 の証明書 `", f"` {CERTIFICATE} `", f"` {key} `",
+    ]
+
+
+async def test_csv_has_the_columns_when_only_the_stage_is_set(client: AsyncClient) -> None:
+    source = await _history(STATE, f"{VC}:host-1:x", vcenter_id=VC, entity_moid="host-1", stage="near")
+    incident_id, [copy] = await _incident(client, source)
+    assert set(copy) == COPY_KEYS | {"stage"}
+    _, columns, [row], _ = await _export(client, incident_id)
+    assert columns == [*BASE_COLUMNS[:14], "condition", "stage", *BASE_COLUMNS[14:]]
+    assert (row["condition"], row["stage"]) == ("", "near")
 
 
 # --- 自動スナップショットのメモと根拠 -----------------------------------------------------
@@ -204,9 +266,16 @@ async def test_snapshot_text_of_the_current_kinds_is_unchanged(
 ) -> None:
     snapshot = await _snapshot(key, rule_type=rule_type, label=label, delivery=delivery)
     assert snapshot.operator_note == f"自動スナップショット: 切断 ({key})"
-    assert set(snapshot.trigger_evidence) == BASE_EVIDENCE
-    assert snapshot.trigger_evidence["context_key"] == key
-    assert _target_line(snapshot) == f"- 対象の鍵: ` {key} `"
+    evidence = snapshot.trigger_evidence
+    fired = snapshot.timestamp_utc.replace(tzinfo=timezone.utc)
+    assert evidence == {
+        "trigger_type": "alert_rule", "rule_id": 1, "rule_name": "切断", "context_key": key, "state": "firing",
+        "fired_at_utc": fired.isoformat().replace("+00:00", "Z"), "details": "d",
+    }
+    assert trigger_lines(evidence, UTC) == [
+        "- ルール: ` 切断 `（ID 1）", f"- 対象の鍵: ` {key} `", "- 状態: ` firing `",
+        f"- 発火の時刻: {fired:%Y/%m/%d %H:%M:%S} +00:00", "- 詳細: ` d `",
+    ]
 
 
 @pytest.mark.parametrize("delivery", [False, True])
@@ -231,6 +300,23 @@ async def test_snapshot_text_names_the_target_and_the_condition(
     assert evidence["context_key"] == key
     assert snapshot.trigger_id == format_alert_rule_trigger_id(rule_id=evidence["rule_id"], context_key=key)
     assert _target_line(snapshot) == f"- 対象の鍵: {f'` {text} ` / ' if text else ''}` {EVENT} `"
+
+
+@pytest.mark.parametrize("delivery", [False, True])
+@pytest.mark.parametrize(("label", "target", "text"), [
+    ("esx01（vc01）", {"vcenter_id": VC, "entity_moid": "host-1"}, "esx01（vc01）"),
+    (None, {"vcenter_id": VC, "entity_moid": "host-1"}, "host-1"),
+    (None, {"condition": EVENT}, EVENT),
+    ("esx01", {"condition": EVENT}, f"esx01 / {EVENT}"),
+    # 計画書に書いた限界: 出せる値が 1 つも無ければ、鍵のまま
+    (None, {"vcenter_id": VC}, f"{VC}:host-1:x"),
+])
+async def test_snapshot_text_with_only_one_of_the_columns(
+    client: AsyncClient, label: str | None, target: dict[str, object], text: str, delivery: bool,
+) -> None:
+    snapshot = await _snapshot(f"{VC}:host-1:x", rule_type=STATE, label=label, delivery=delivery, **target)
+    assert snapshot.operator_note == f"自動スナップショット: 切断 ({text})"
+    assert _target_line(snapshot) == "- 対象の鍵: " + " / ".join(f"` {part} `" for part in text.split(" / "))
 
 
 def test_report_cuts_the_label_and_the_condition_separately() -> None:

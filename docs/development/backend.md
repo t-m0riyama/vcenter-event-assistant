@@ -137,11 +137,11 @@
   - タイムラインの vCenter の絞り込み: 列の一致か、`vcenter_id` が NULL の行の今の規則（種別だけの `event_score` は残す）。行の `detail` は「イベント種別: … / 対象: …」（`event_score` 以外は「条件: …」）。`ref.event_type` は LLM の材料にそのまま渡るので、`event_score` の `condition` だけを入れ、鍵と条件の ID は入れない。`entity_type` は列に無いので、moid が `host-` で始まる行だけ `HostSystem` にし、ほかは null。
   - 発火時の材料: 列の vCenter と moid でタイムラインを絞る（moid が無ければ vCenter だけ）。状態と影響範囲も同じ対象で集める。
   - インシデントへの写し: 列の値を写す。moid も名前も無い通知だけ、`entity_name` に表記を写す（1,024 文字まで。画面はこれをタイムラインの絞り込みに使わない）。`condition`・`stage` は、同じ名前の列（移行 `a576c1d2e3f4`、NULL 可。過去の写しは埋めない）に写す。
-    - 今の種類の写しも、鍵から取り出した `vcenter_id` を持つ。写しでは `vcenter_id` ではなく `condition` の有無で見分ける。
+    - 今の種類の写しも、鍵から取り出した `vcenter_id` を持つ。写しでは `vcenter_id` ではなく `condition` の有無で見分ける。`vcenter_id` だけで条件と名前の無い通知は、鍵が出ないよう、moid を `entity_name` に写す。
     - `condition` のある写しは、インシデントの詳細と調査資料の報告書で「対象 / 条件」と出す（対象は `entity_name`、無ければ `entity_moid`。報告書は 2 つを別々に 200 文字で切る）。`stage` は画面にも報告書にも出さない。
     - `GET /api/incidents/{id}` の `alerts` と `incident.json` では、値の無い欄をキーごと省く。`alerts.csv` は、条件か段のある写しが 1 件でもあるときだけ、`entity_name` の後に `condition`・`stage` の列を足す。
     - LLM の材料には、どちらも送らない（`TABLE_FIELDS` の `N`）。
-  - 自動スナップショット: `operator_note` は「自動スナップショット: ルール名 (表記 / 条件)」。`trigger_evidence` に `target_label`（通知に出した表記。無ければ名前、moid の順）と `condition` を、値のあるものだけ足す。調査資料の「アラートの根拠」の「対象の鍵」は、この 2 つがあれば鍵の代わりに出す。`trigger_id` と `trigger_evidence.context_key` は鍵のまま（重複の判定と、元の行との照合に使う）。障害パターンの共通の対象の鍵は表記を持つが、`vcenter_id` の列が NULL なので、メモも根拠も鍵のまま。
+  - 自動スナップショット: `operator_note` は「自動スナップショット: ルール名 (表記 / 条件)」。`trigger_evidence` に `target_label`（通知に出した表記。無ければ名前、moid の順）と `condition` を、値のあるものだけ足す。調査資料の「アラートの根拠」の「対象の鍵」は、この 2 つがあれば鍵の代わりに出す。`trigger_id` と `trigger_evidence.context_key` は鍵のまま（重複の判定と、元の行との照合に使う）。障害パターンの共通の対象の鍵は表記を持つが、`vcenter_id` と `condition` の列が NULL なので、メモも根拠も鍵のまま。
   - `GET /api/entities/alerts` の `enabled_rule_count` は、まだ `metric_threshold` と `event_pattern` だけを数える。対象を列に持つルールは、その設定か種類を受け付ける PR で足す。
 - **`stale` の理由:** テンプレートの変数 `stale_reason`。渡さなければ `metric data is outdated`。メトリクスでない種類は `extra_context` で渡す。
 
