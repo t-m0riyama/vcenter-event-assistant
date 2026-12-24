@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -37,6 +38,27 @@ def is_vcenter_scoped_context_key(context_key: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+_CONTEXT_KEY_MAX_LENGTH = 512  # ``context_key`` の列の長さ
+
+
+def entity_condition_context_key(
+    vcenter_id: uuid.UUID, entity_moid: str | None, condition: str, element: str | None = None
+) -> str:
+    """対象と条件（イベントの種別か条件の ID）の鍵 ``{vcenter_id}:{moid}:{条件}``（Issue #576 の計画書 2.2）。
+
+    ``element`` は、同じ対象の中で分ける要素の ID（ライセンスの割り当て先）で、渡せば後ろに付ける。moid が無ければ空。
+    それぞれの ``%`` と ``:`` を符号化し、値の中の ``:`` を区切りと取り違えない。列の長さを超えたら、vCenter の ID より
+    後ろの全体を ``%h`` とハッシュに替える（``%h`` は符号化からは出ない）。元には戻せないので、対象は鍵を分解せず
+    ``vcenter_id``・``entity_moid``・``condition`` の列から読む。
+    """
+    parts = [entity_moid or "", condition, *([] if element is None else [element])]
+    rest = ":".join(part.replace("%", "%25").replace(":", "%3A") for part in parts)
+    key = f"{vcenter_id}:{rest}"
+    if len(key) <= _CONTEXT_KEY_MAX_LENGTH:
+        return key
+    return f"{vcenter_id}:%h{hashlib.sha256(rest.encode()).hexdigest()}"
 
 
 def event_pattern_context_key(vcenter_id: uuid.UUID, entity_moid: str, pattern_id: str) -> str:
@@ -121,6 +143,20 @@ class PendingAlertNotification:
     fired_at: datetime
     resolved_at: datetime | None
     extra_context: dict[str, Any]
+    # 対象と条件（``ALERT_TARGET_FIELDS``）。対象を列に持たない種類では None。
+    vcenter_id: uuid.UUID | None = None
+    entity_moid: str | None = None
+    entity_name: str | None = None
+    condition: str | None = None
+    stage: str | None = None
+
+
+# ``AlertState``・``AlertHistory``・``PendingAlertNotification`` が同じ名前で持つ、対象と条件（Issue #576 の PR B1a）。
+ALERT_TARGET_FIELDS = ("vcenter_id", "entity_moid", "entity_name", "condition", "stage")
+
+
+def alert_target_values(source: AlertState | PendingAlertNotification) -> dict[str, Any]:
+    return {name: getattr(source, name) for name in ALERT_TARGET_FIELDS}
 
 
 @dataclass
@@ -152,6 +188,7 @@ class AlertEvaluationDeps:
                 fired_at=state.fired_at,
                 resolved_at=state.resolved_at,
                 extra_context=extra_context,
+                **alert_target_values(state),
             )
         )
 

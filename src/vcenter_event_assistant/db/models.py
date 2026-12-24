@@ -1050,6 +1050,7 @@ class AlertState(Base):
     __tablename__ = "alert_states"
     __table_args__ = (
         UniqueConstraint("rule_id", "context_key", name="uq_alert_states_rule_id_context_key"),
+        Index("ix_alert_states_vcenter_id_entity_moid", "vcenter_id", "entity_moid"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -1064,6 +1065,24 @@ class AlertState(Base):
     # 障害パターンのルールで ``grouping: shared`` のとき、まとまりの鍵の行に写した今のメンバーの表記（台数つき）。
     # 概要の発火中の行が出す。ホストの鍵とほかの種別は NULL（Issue #573 の PR F2）。
     resource_label: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # 対象と条件（Issue #576 の計画書 2.2）。NULL は対象を列に持たない種類の行で、``context_key`` から読む。
+    # vCenter を消しても行と履歴の対象が残るよう、外部キーは付けない。
+    vcenter_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    entity_moid: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    entity_name: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    # イベントの種別か、状態の条件の ID。
+    condition: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    # 期限の「近い・切れた」、センサーの「黄・赤」。
+    stage: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # 最後に判定できた時刻と、逆の判定が初めて出た観測の時刻。
+    last_judged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    candidate_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 発火を知らせて、まだ回復を知らせていない通知先の名前（同 2.6）。NULL は「分からない」、[] は「どこにも開いて
+    # いない」。None を代入しても JSON の null にせず、SQL の NULL にする。
+    open_targets: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # 行の版。この版を使う評価と手動の解消は、行を変えるたびに 1 増やす（同 2.6）。まだどの種類も使わない。
+    notify_seq: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
     rule: Mapped["AlertRule"] = relationship(back_populates="states")
 
@@ -1152,6 +1171,10 @@ class AlertHistory(Base):
     """通知履歴。"""
 
     __tablename__ = "alert_history"
+    __table_args__ = (
+        Index("ix_alert_history_vcenter_id_entity_moid", "vcenter_id", "entity_moid"),
+        Index("ix_alert_history_rule_id_registered_at", "rule_id", "registered_at"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     rule_id: Mapped[int] = mapped_column(Integer, ForeignKey("alert_rules.id", ondelete="CASCADE"))
@@ -1159,8 +1182,8 @@ class AlertHistory(Base):
     alert_level: Mapped[str] = mapped_column(String(32), nullable=False, default="warning", index=True)
     state: Mapped[str] = mapped_column(String(32), index=True)
     context_key: Mapped[str] = mapped_column(String(512), index=True)
-    # 共通の対象の鍵（``@cluster/…``・``@device/…``）の通知を登録したときの表記（「クラスタ cl01（ホスト 16 台）」）。
-    # ホストの鍵とほかの種別の通知、列を足す前の行は NULL（Issue #573 の PR F2）。
+    # 共通の対象の鍵（``@cluster/…``・``@device/…``）の通知を登録したときの表記（「クラスタ cl01（ホスト 16 台）」）と、
+    # 対象を列に持つ通知の表記。ホストの鍵とほかの種別の通知、列を足す前の行は NULL（Issue #573 の PR F2）。
     resource_label: Mapped[str | None] = mapped_column(Text, nullable=True)
     # 通知履歴の一覧（降順）と保持期間の削除がこの列の順序・範囲で引く。タイムラインは occurred_at を使う。
     notified_at: Mapped[datetime] = mapped_column(
@@ -1190,6 +1213,18 @@ class AlertHistory(Base):
     attempt_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # 登録したときの対象と条件（``AlertState`` の同じ名前の列の写し。Issue #576 の計画書 2.2）。
+    vcenter_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    entity_moid: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    entity_name: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    condition: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    stage: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # 登録した時刻（後から変わらない）。notified_at は再送で進み、occurred_at はイベントの時刻になりうるので、
+    # 通知の上限の窓にはこちらを使う（同 2.6）。列を足す前の行は NULL。
+    registered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 知らせなかった理由など。NULL は普通の通知（同 2.6）。
+    notify_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
     rule: Mapped["AlertRule"] = relationship(back_populates="history")
 

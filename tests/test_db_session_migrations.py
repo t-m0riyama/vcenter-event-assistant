@@ -2950,7 +2950,6 @@ async def test_alert_evidence_rule_copy_migration_round_trip(tmp_path, backend) 
     from vcenter_event_assistant.db.models import (
         AlertEvidenceCapture,
         AlertRule,
-        AlertState,
         IncidentTimelineManualSnapshot,
     )
 
@@ -2976,7 +2975,6 @@ async def test_alert_evidence_rule_copy_migration_round_trip(tmp_path, backend) 
     added = {"rule_type", "rule_created_at"}
     model = AlertEvidenceCapture.__table__
     rules = AlertRule.__table__
-    states = AlertState.__table__
     snapshots = IncidentTimelineManualSnapshot.__table__
     now = datetime(2026, 12, 11, 1, 2, 3, tzinfo=timezone.utc)
     created = datetime(2026, 12, 1, 4, 5, 6, 789000, tzinfo=timezone.utc)
@@ -3003,7 +3001,10 @@ async def test_alert_evidence_rule_copy_migration_round_trip(tmp_path, backend) 
                 id=7, name="r", rule_type="event_pattern", is_enabled=True, alert_level="critical",
                 config={"capture_evidence": True}, revision=uuid4(), created_at=created,
             ))
-            await conn.execute(states.insert().values(rule_id=7, context_key="k", state="firing", fired_at=now))
+            # 今のモデルの既定値は、この版にまだ無い列（notify_seq）まで書くので、列を並べて入れる。
+            await conn.execute(text(
+                "INSERT INTO alert_states (rule_id, context_key, state, fired_at) VALUES (7, 'k', 'firing', :now)"
+            ), {"now": now})
             ids = {}
             for rule_id in (7, 8):  # 8 は消えたルール
                 snapshot_id = uuid4()
@@ -3037,5 +3038,128 @@ async def test_alert_evidence_rule_copy_migration_round_trip(tmp_path, backend) 
                 assert not added & set(await conn.run_sync(columns))
                 assert await conn.scalar(text("SELECT count(*) FROM alert_evidence_captures")) == 2
             await tx.rollback()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_alert_target_columns_migration_round_trip(tmp_path, backend) -> None:
+    """アラートの対象と通知の規則の列を足す（Issue #576 の PR B1a）。過去の行は埋めず、配信待ちは上げ下げで消えない。"""
+    import os
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+    from vcenter_event_assistant.db.models import AlertHistory, AlertState
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'alert_targets.db'}"
+    settings = get_settings().model_copy(update={"database_url": url})
+    cfg = alembic_config(settings=settings)
+    engine = create_async_engine(url)
+    before, revision = "a577f1b2c3d4", "a576b1c2d3e4"
+    now = datetime(2026, 12, 24, 1, 2, 3, tzinfo=timezone.utc)
+    shared = {"vcenter_id", "entity_moid", "entity_name", "condition", "stage"}
+    added = {
+        "alert_states": shared | {"last_judged_at", "candidate_since", "open_targets", "notify_seq"},
+        "alert_history": shared | {"registered_at", "notify_reason"},
+    }
+    indexes = {
+        "alert_states": {"ix_alert_states_vcenter_id_entity_moid": ["vcenter_id", "entity_moid"]},
+        "alert_history": {
+            "ix_alert_history_vcenter_id_entity_moid": ["vcenter_id", "entity_moid"],
+            "ix_alert_history_rule_id_registered_at": ["rule_id", "registered_at"],
+        },
+    }
+    models = {"alert_states": AlertState, "alert_history": AlertHistory}
+
+    def migrate(conn, action, target):
+        _run_with_connection(conn, cfg, lambda cc: action(cc, target))
+
+    def schema(conn) -> dict[str, tuple[dict, dict, list]]:
+        inspector = inspect(conn)
+        return {
+            table: (
+                {c["name"]: c for c in inspector.get_columns(table)},
+                {i["name"]: i["column_names"] for i in inspector.get_indexes(table)},
+                [fk["constrained_columns"] for fk in inspector.get_foreign_keys(table)],
+            )
+            for table in added
+        }
+
+    async def counts(conn) -> list[int]:
+        return [
+            await conn.scalar(text(f"SELECT count(*) FROM {table}"))
+            for table in ("alert_states", "alert_history", "alert_notification_outbox")
+        ]
+
+    try:
+        async with engine.connect() as conn:
+            if backend == "sqlite":
+                # アプリの接続と同じく外部キーを効かせる（表を作り直すと CASCADE で配信待ちが消える）。
+                await conn.execute(text("PRAGMA foreign_keys=ON"))
+                await conn.commit()
+            async with conn.begin() as tx:
+                if backend == "postgres":
+                    schema_name = f"alert_targets_{uuid4().hex}"
+                    await conn.execute(text(f"CREATE SCHEMA {schema_name}"))
+                    await conn.execute(text(f"SET LOCAL search_path TO {schema_name}"))
+                await conn.run_sync(migrate, command.upgrade, before)
+                original = await conn.run_sync(schema)
+                await conn.execute(text(
+                    "INSERT INTO alert_rules (id, name, rule_type, is_enabled, config, created_at, alert_level, "
+                    "revision) VALUES (1, 'r', 'metric_threshold', true, '{}', :now, 'error', :rev)"
+                ), {"now": now, "rev": str(uuid4())})
+                await conn.execute(text(
+                    "INSERT INTO alert_states (id, rule_id, state, context_key, fired_at) "
+                    "VALUES (1, 1, 'firing', 'vc:host-1', :now)"
+                ), {"now": now})
+                await conn.execute(text(
+                    "INSERT INTO alert_history (id, rule_id, alert_level, state, context_key, notified_at, "
+                    "occurred_at, channel, delivery_status, attempt_count) "
+                    "VALUES (1, 1, 'error', 'firing', 'vc:host-1', :now, :now, 'email', 'pending', 0)"
+                ), {"now": now})
+                await conn.execute(text(
+                    "INSERT INTO alert_notification_outbox (history_id, subject, body, from_address, to_address, "
+                    "message_id, notification, created_at, expires_at, next_attempt_at) "
+                    "VALUES (1, 's', 'b', 'f', 't', 'm-1', '{}', :now, :now, :now)"
+                ), {"now": now})
+                for _ in range(2):
+                    await conn.run_sync(migrate, command.upgrade, revision)
+                    # stamp のやり直しで再実行されても壊れない。
+                    await conn.run_sync(migrate, command.stamp, before)
+                    await conn.run_sync(migrate, command.upgrade, revision)
+                    assert await counts(conn) == [1, 1, 1]
+                    current = await conn.run_sync(schema)
+                    for table, names in added.items():
+                        columns, found, foreign_keys = current[table]
+                        assert set(columns) - set(original[table][0]) == names
+                        assert set(columns) == {c.name for c in models[table].__table__.columns}
+                        assert {n for n in names if not columns[n]["nullable"]} == names & {"notify_seq"}
+                        assert found == original[table][1] | indexes[table]
+                        assert foreign_keys == [["rule_id"]]
+                        row = (await conn.execute(text(f"SELECT * FROM {table}"))).mappings().one()
+                        assert {n: row[n] for n in names} == {n: 0 if n == "notify_seq" else None for n in names}
+                    # 前の版の INSERT（新しい列を書かない）も通る。
+                    await conn.execute(text(
+                        "INSERT INTO alert_states (id, rule_id, state, context_key, fired_at) "
+                        "VALUES (2, 1, 'firing', 'vc:host-2', :now)"
+                    ), {"now": now})
+                    await conn.execute(text("DELETE FROM alert_states WHERE id = 2"))
+                    await conn.run_sync(migrate, command.downgrade, before)
+                    assert await counts(conn) == [1, 1, 1]
+                    restored = await conn.run_sync(schema)
+                    assert {t: (set(c), i) for t, (c, i, _) in restored.items()} == {
+                        t: (set(c), i) for t, (c, i, _) in original.items()
+                    }
+                await tx.rollback()
     finally:
         await engine.dispose()

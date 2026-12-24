@@ -428,7 +428,7 @@ TLS:
 - 件名・本文・From/To・Message-ID は登録時に固定する。接続先と認証情報は配送時の設定を使う。環境変数の変更は再起動で反映する。
 - SMTP または宛先未設定は `channel=none`, `success=null`, `delivery_status=skipped`（未送信）。再送対象にしない。既存の待機通知も配送時に設定が未完備なら未送信で終了する。
 - テンプレート描画エラーは失敗履歴を残し、再送しない。スナップショット保存失敗はメール配送を止めずログに残す。メール未設定でも自動スナップショットの保存を試みる。
-- 件名・本文のテンプレートは `ALERT_TEMPLATE_FIRING_PATH`・`ALERT_TEMPLATE_RESOLVED_PATH`・`ALERT_TEMPLATE_STALE_PATH` で差し替えられる（1 行目が件名）。組み込みのテンプレートは、件名と `Resource:` に変数 `resource_label` を使う。ホストごとに通知するルール（既定）では `resource_label` は `context_key` と同じ値なので、出力は前の版と変わらない。障害パターンのルールで **通知のまとめ方** を「まとめて通知」（`config.grouping: "shared"`）にすると、2 台以上のまとまりの `context_key` が `{vcenter_id}:@cluster/{クラスタの moid}:{パターン}`・`{vcenter_id}:@device/{デバイス ID}:{パターン}` になり、`resource_label` は「クラスタ cl01（ホスト 16 台）」「デバイス naa.xxx（ホスト 3 台）」のような表記になる。差し替えたテンプレートは `context_key` のまま動くが、件名を読みやすくするなら `resource_label` に書き換える。
+- 件名・本文のテンプレートは `ALERT_TEMPLATE_FIRING_PATH`・`ALERT_TEMPLATE_RESOLVED_PATH`・`ALERT_TEMPLATE_STALE_PATH` で差し替えられる（1 行目が件名）。組み込みのテンプレートは、件名と `Resource:` に変数 `resource_label` を使う。ホストごとに通知するルール（既定）では `resource_label` は `context_key` と同じ値なので、出力は前の版と変わらない。障害パターンのルールで **通知のまとめ方** を「まとめて通知」（`config.grouping: "shared"`）にすると、2 台以上のまとまりの `context_key` が `{vcenter_id}:@cluster/{クラスタの moid}:{パターン}`・`{vcenter_id}:@device/{デバイス ID}:{パターン}` になり、`resource_label` は「クラスタ cl01（ホスト 16 台）」「デバイス naa.xxx（ホスト 3 台）」のような表記になる。差し替えたテンプレートは `context_key` のまま動くが、件名を読みやすくするなら `resource_label` に書き換える。`stale` の組み込みのテンプレートは、理由を変数 `stale_reason` で出す。今のルールではいつも `metric data is outdated` で、文面は前の版と変わらない。
 - イベントの対象の moid が `@` で始まる行は、障害パターンの判定に使わず、`Skipped … event rows whose moid starts with '@'` の警告をログに出す（通知の鍵の印と取り違えないため。今の vCenter の moid の形には出ない見込み）。警告は、同じ vCenter・moid・パターンの組ごとに、プロセスを起動してから 1 回だけ出す（評価や画面を開くたびには繰り返さない。覚える組は 1,024 までで、超えたら覚え直すので、同じ組をもう一度警告することがある）。
 - 障害パターンのルールの **通知のまとめ方** を切り替えたとき（ホストごと ⇔ まとめて通知）は、送り直さない。まとめて通知するルールは、ホストごとの通知の状態を表 `alert_event_pattern_units` に持ち、ホストごとに通知するルールと同じ規則で、通知するかどうかと時期を決める（まとめる設定は、通知するかどうかと時期をホストごとの判定のまま変えず、同じデバイス ID かクラスタの 2 台以上で検知したまとまりの中のホストを、まとまりの通知で知らせる（同じ評価で通知するホストは、まとまりごとに 1 通））。切り替えたときは、ホストの鍵の状態とこの表の間で状態（発火の時刻・最後の通知の時刻・手動の解消）を写すので、再通知間隔もそのまま続く。
 - `alert_states` の行（通知履歴・概要に出る鍵）は、ホストごとの状態から写す。台数やまとまりの形が変わったときは行が付け替わるだけで、前の行は回復のメールなしで解消する。手動で解消した行は、その行のホストをすべて解消にし、ホストは新しい検知が来るまで解消のまま。
@@ -1240,6 +1240,7 @@ LLM と LangSmith の API キー、元の名前との対応表、名前を戻し
   - `log_records` の vCenter 付きの式の索引: PostgreSQL 16 で 605 万行 5.9 秒、SQLite で 30 万行 2.9 秒
   - `metric_samples` の vCenter・指標・時刻・値・moid・名前の索引（SQLite だけ）: SQLite で 243 万行 25〜34 秒
 - `c572e1a7d0b4`（`event_entities` の関連する対象の部分索引、Issue #572）: SQLite で 30 万行 0.4〜0.6 秒。PostgreSQL は未計測
+- `a576b1c2d3e4`（`alert_states`・`alert_history` の列の追加と索引 3 つ、Issue #576 の PR B1a）: SQLite で `alert_history` 20 万行のとき、列の追加を含めて 0.33 秒。PostgreSQL は未計測
 - `g562a1b2c3d4`（`inventory_entity_states` と `inventory_entity_state_changes` の要素の索引、Issue #562 の PR F1a）: SQLite でそれぞれ 12.8 万行 0.11 秒と 0.14 秒。PostgreSQL は未計測。どちらの表も、すべての状態のキー（VM・ホストの状態とマウント）の行が対象で、今の値の行はマウントが最も多い（データストア 2,000 × ホスト 64 で約 13 万行）。PostgreSQL では `CONCURRENTLY` を使わない通常の作成で、作成中はその表への書き込みが待つが、マイグレーションは起動時にジョブより先に流れるので、待つのは起動だけである。ただし、古い版のプロセスを動かしたまま新しい版に入れ替える配置では、索引の作成中は古い版の書き込み（状態とマウントの記録）が待つ
 
 `b1c2d3e4f5a6`（ログの型の列・索引と台帳）を開発機で計測した。SQLite は 100 の出どころを持つログを使用した。PostgreSQL 16 は Docker 上で、605 万行（`log_records` 4.2 GB）を使用した。
