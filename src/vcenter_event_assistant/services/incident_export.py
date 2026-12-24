@@ -274,6 +274,17 @@ def _events(incident: IncidentDetail, zone: ZoneInfo, export_format: ExportForma
     return _table(incident.events, columns, cells, "events.csv", export_format)
 
 
+def _alert_target(alert: AlertLinkRead) -> str:
+    """通知の対象。条件のある写し（Issue #576）は「対象 / 条件」で、UUID を含む鍵を出さない。
+
+    ``vcenter_id`` では見分けない（今の種類の写しも、鍵から取り出した値を持つ）。上限で条件が切れないよう、分けて切る。
+    """
+    if not alert.condition:
+        return _cell(alert.entity_name or alert.context_key)
+    target = alert.entity_name or alert.entity_moid
+    return " / ".join(_cell(part) for part in (target, alert.condition) if part)
+
+
 def _alerts(incident: IncidentDetail, zone: ZoneInfo, export_format: ExportFormat) -> list[str]:
     def cells(alert: AlertLinkRead) -> list[str]:
         return [
@@ -283,7 +294,7 @@ def _alerts(incident: IncidentDetail, zone: ZoneInfo, export_format: ExportForma
             _cell(alert.alert_level),
             _cell(alert.state),
             _cell(alert.vcenter_name),
-            _cell(alert.entity_name or alert.context_key),
+            _alert_target(alert),
             _source(alert.source_exists),
         ]
 
@@ -532,11 +543,20 @@ _ALERT_COLUMNS = (
     "context_key", "vcenter_id", "vcenter_name", "entity_moid", "entity_name", "source_exists", "added_by",
     "added_at",
 )
+# 対象を列に持つ通知の写し（Issue #576）が 1 件でもあるときだけ、``entity_name`` の後に足す列。
+_ALERT_CONDITION_COLUMNS = ("condition", "stage")
 _LOG_COLUMNS = (
     "effective_at", "occurred_at", "collected_at", "id", "log_id", "vcenter_id", "vcenter_name", "collector_id",
     "source_id", "log_kind", "file_generation", "byte_offset", "host", "severity", "message", "message_truncated",
     "source_exists", "added_by", "added_at",
 )
+
+
+def _alert_columns(alerts: Sequence[AlertLinkRead]) -> tuple[str, ...]:
+    if not any(alert.condition or alert.stage for alert in alerts):
+        return _ALERT_COLUMNS
+    at = _ALERT_COLUMNS.index("entity_name") + 1
+    return _ALERT_COLUMNS[:at] + _ALERT_CONDITION_COLUMNS + _ALERT_COLUMNS[at:]
 
 
 def _incident_json(
@@ -634,7 +654,9 @@ def generate_incident_export(
         ("report.md", report),
         ("incident.json", _incident_json(incident, zone, exported_at, plan, evidence)),
         ("events.csv", _links_csv(incident.events, _EVENT_COLUMNS, frozenset({"occurred_at", "added_at"}), zone)),
-        ("alerts.csv", _links_csv(incident.alerts, _ALERT_COLUMNS, frozenset({"occurred_at", "added_at"}), zone)),
+        ("alerts.csv", _links_csv(
+            incident.alerts, _alert_columns(incident.alerts), frozenset({"occurred_at", "added_at"}), zone,
+        )),
         (
             "logs.csv",
             _links_csv(

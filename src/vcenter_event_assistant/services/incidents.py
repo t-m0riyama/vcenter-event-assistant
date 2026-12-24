@@ -404,7 +404,10 @@ async def _copy_alerts(
             # 共通の対象の鍵（Issue #573 の PR F）は moid を写さず、「クラスタ cl01」のような表記を名前に写す。
             # 対象を列に持つ通知（Issue #576）で moid も名前も無いもの（vCenter の単位など）は、通知の表記を写す。
             entity_name=target.scope_name or target.entity_name
-            or (target.target_label[:1024] if target.target_label and target.entity_moid is None else None),
+            or (target.target_label[:1024] if target.target_label and target.entity_moid is None else None)
+            # 条件の無い行は、写しでは今の種類と見分けられず、名前が無いと鍵（UUID を含む）が出る。moid を名前の代わりにする。
+            or (alert.entity_moid if alert.vcenter_id is not None and not alert.condition else None),
+            condition=alert.condition, stage=alert.stage,
         )
     return copies
 

@@ -70,12 +70,17 @@ async def persist_alert_rule_firing_snapshot(
     to_time: datetime,
     lookback_hours: int,
     evidence_target: AlertEvidenceTarget | None = None,
+    resource_label: str | None = None,
 ) -> IncidentTimelineManualSnapshot | None:
     """AlertRule の firing 時に auto スナップショットを 1 件保存し、作った行を返す（重複・firing でないときは None）。
 
     ``evidence_target`` は発火時の材料を集めるルール（Issue #577）のときだけ渡す。そのときは、通知の対象で絞った
     ``view_request_payload`` も保存し、``build_request_payload`` の ``vcenter_id`` も合わせる。渡さないときの行は
     今までと同じ（``view_request_payload`` は保存しない）。
+
+    対象を列に持つ通知（``state.vcenter_id`` か ``state.condition`` がある。Issue #576）では、鍵に UUID が入るので、メモは「表記 / 条件」に
+    し、根拠に ``target_label``・``condition`` を足す。``resource_label`` は通知に出した表記で、そのときだけ使う
+    （障害パターンの共通の対象の鍵も表記を持つが、メモと根拠は鍵のまま変えない）。
     """
     if state.state != "firing":
         return None
@@ -129,11 +134,17 @@ async def persist_alert_rule_firing_snapshot(
     if exists.scalar_one_or_none() is not None:
         return None
 
+    target: dict[str, str] = {}
+    if state.vcenter_id is not None or state.condition:
+        label = resource_label or state.entity_name or state.entity_moid
+        target = {
+            name: value for name, value in (("target_label", label), ("condition", state.condition)) if value
+        }
     snapshot = IncidentTimelineManualSnapshot(
         from_time=build_body.from_time,
         to_time=build_body.to_time,
         timestamp_utc=normalized_timestamp,
-        operator_note=f"自動スナップショット: {rule.name} ({state.context_key})",
+        operator_note=f"自動スナップショット: {rule.name} ({' / '.join(target.values()) or state.context_key})",
         build_request_payload=build_body.model_dump(mode="json", by_alias=True, exclude_none=True),
         snapshot_kind="auto",
         trigger_id=trigger_id,
@@ -145,6 +156,7 @@ async def persist_alert_rule_firing_snapshot(
             "state": state.state,
             "fired_at_utc": normalized_timestamp.isoformat().replace("+00:00", "Z"),
             "details": details,
+            **target,
         },
     )
     if view_request_payload is not None:

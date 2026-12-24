@@ -141,6 +141,7 @@ CHECK 制約を 2 つ付ける。`status` が 3 つの語のどれかである�
 | `alert_history_id`、`rule_id` | 元の行の id。外部キーにしない |
 | `rule_name`、`rule_type`、`alert_level`、`state`、`context_key`、`occurred_at` | 写し |
 | `vcenter_id`、`vcenter_name`、`entity_moid`、`entity_name` | 紐付けた時点で解決できた値。解決できなければ NULL（下記） |
+| `condition`、`stage` | 対象を列に持つ通知の、イベントの種別か条件の ID と、段。ほかの通知は NULL（後から追加。Issue #576 の PR B1c） |
 | `added_by`、`added_at` | |
 
 一意制約は `(incident_id, alert_history_id, occurred_at)`。id の再利用で別の通知を同じものと見なさないよう、発生時刻も含める。
@@ -540,7 +541,7 @@ PostgreSQL では、紐付けと保持期間による削除が順番に進むよ
 | `report.md` | 上の報告書（BOM なし） |
 | `incident.json` | `{"exported_at", "time_zone", "incident"}`。`incident` は詳細の応答（`GET /api/incidents/{id}`）と同じ形。ただし `diagnostic_runs` は下記の列だけ |
 | `events.csv` | 紐付けたイベントの写しのすべて |
-| `alerts.csv` | 紐付けた通知の写しのすべて |
+| `alerts.csv` | 紐付けた通知の写しのすべて。`condition`・`stage` の列は、値のある写しがあるときだけ（Issue #576 の PR B1c） |
 | `logs.csv` | 紐付けたログの写しのすべて |
 
 - **CSV の書式:** 案 10 の `items.csv` にそろえる。UTF-8 の BOM、英語のキーのヘッダ、時刻は `YYYY/MM/DD HH:MM:SS` で時刻の列ごとに `<列名>_utc_offset`、最後に `time_zone` 列。真偽は `true`・`false`。

@@ -124,6 +124,9 @@ const alertLinkSchema = copiedSourceSchema.extend({
   alert_level: z.string(),
   state: z.string(),
   context_key: z.string(),
+  // 対象を列に持つ通知の写し（Issue #576）だけ。イベントの種別か条件の ID と、段。ほかの行ではキーが無い
+  condition: z.string().nullish(),
+  stage: z.string().nullish(),
 })
 const logLinkSchema = z.object({
   id: integer,

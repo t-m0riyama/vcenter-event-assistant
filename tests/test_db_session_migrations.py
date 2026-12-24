@@ -3163,3 +3163,97 @@ async def test_alert_target_columns_migration_round_trip(tmp_path, backend) -> N
                 await tx.rollback()
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_incident_alert_condition_migration_round_trip(tmp_path, backend) -> None:
+    """インシデントの通知の写しに条件と段の列を足す（Issue #576 の PR B1c）。過去の写しは埋めず、上げ下げで消えない。"""
+    import os
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+    from vcenter_event_assistant.db.models import IncidentAlert
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'incident_alerts.db'}"
+    cfg = alembic_config(settings=get_settings().model_copy(update={"database_url": url}))
+    engine = create_async_engine(url)
+    before, revision = "a576b1c2d3e4", "a576c1d2e3f4"
+    now = datetime(2026, 12, 24, 1, 2, 3, tzinfo=timezone.utc)
+    incident_id = uuid4()
+
+    def migrate(conn, action, target):
+        _run_with_connection(conn, cfg, lambda cc: action(cc, target))
+
+    def schema(conn) -> tuple[dict, dict, list, list]:
+        inspector = inspect(conn)
+        return (
+            {c["name"]: c for c in inspector.get_columns("incident_alerts")},
+            {i["name"]: i["column_names"] for i in inspector.get_indexes("incident_alerts")},
+            [fk["constrained_columns"] for fk in inspector.get_foreign_keys("incident_alerts")],
+            [u["name"] for u in inspector.get_unique_constraints("incident_alerts")],
+        )
+
+    async def rows(conn) -> list[dict]:
+        found = await conn.execute(text("SELECT * FROM incident_alerts ORDER BY id"))
+        return [dict(row) for row in found.mappings()]
+
+    try:
+        async with engine.connect() as conn:
+            if backend == "sqlite":
+                # アプリの接続と同じく外部キーを効かせる（親の表を作り直すと CASCADE で写しが消える）。
+                await conn.execute(text("PRAGMA foreign_keys=ON"))
+                await conn.commit()
+            async with conn.begin() as tx:
+                if backend == "postgres":
+                    schema_name = f"incident_alerts_{uuid4().hex}"
+                    await conn.execute(text(f"CREATE SCHEMA {schema_name}"))
+                    await conn.execute(text(f"SET LOCAL search_path TO {schema_name}"))
+                await conn.run_sync(migrate, command.upgrade, before)
+                original = await conn.run_sync(schema)
+                key = incident_id if backend == "postgres" else incident_id.hex
+                await conn.execute(text(
+                    "INSERT INTO incidents (id, title, status, summary, started_at, created_by, updated_by, "
+                    "created_at, updated_at, revision) "
+                    "VALUES (:id, 't', 'open', '', :now, 'a', 'a', :now, :now, :rev)"
+                ), {"id": key, "now": now, "rev": uuid4() if backend == "postgres" else uuid4().hex})
+                insert = text(
+                    "INSERT INTO incident_alerts (incident_id, alert_history_id, rule_id, rule_type, alert_level, "
+                    "state, context_key, occurred_at, added_by, added_at) "
+                    "VALUES (:id, :source, 1, 'metric_threshold', 'error', 'firing', 'vc:host-1', :now, 'a', :now)"
+                )
+                await conn.execute(insert, {"id": key, "source": 1, "now": now})
+                saved = await rows(conn)
+                for _ in range(2):
+                    await conn.run_sync(migrate, command.upgrade, revision)
+                    # stamp のやり直しで再実行されても壊れない。
+                    await conn.run_sync(migrate, command.stamp, before)
+                    await conn.run_sync(migrate, command.upgrade, revision)
+                    assert await rows(conn) == [saved[0] | {"condition": None, "stage": None}]
+                    columns, *rest = await conn.run_sync(schema)
+                    assert set(columns) - set(original[0]) == {"condition", "stage"}
+                    assert set(columns) == {c.name for c in IncidentAlert.__table__.columns}
+                    assert all(columns[n]["nullable"] for n in ("condition", "stage"))
+                    assert [columns[n]["type"].length for n in ("condition", "stage")] == [512, 32]
+                    assert rest == list(original[1:])
+                    # 前の版の INSERT（新しい列を書かない）も通る。
+                    await conn.execute(insert, {"id": key, "source": 2, "now": now})
+                    await conn.execute(text("DELETE FROM incident_alerts WHERE alert_history_id = 2"))
+                    # 値のある行も、列を消すだけで残る。
+                    await conn.execute(text("UPDATE incident_alerts SET condition = 'c', stage = 's'"))
+                    await conn.run_sync(migrate, command.downgrade, before)
+                    assert await rows(conn) == saved
+                    columns, *rest = await conn.run_sync(schema)
+                    assert (set(columns), rest) == (set(original[0]), list(original[1:]))
+                await tx.rollback()
+    finally:
+        await engine.dispose()

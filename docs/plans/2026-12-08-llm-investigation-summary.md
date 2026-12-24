@@ -250,6 +250,7 @@ I の区分（`token_for` に渡す名前）は、既存の `entity`、`moid`、
 | `IncidentAlert.entity_name`（上以外の通知） | I（host か entity。`IncidentEvent.entity_name` と同じ規則。種類が分からなければ entity） | 値の全体を置き換える |
 | `IncidentAlert.context_key`（上以外の通知） | N | 内部のキー（`services/alerting/alert_eval_common.py:92-94`） |
 | `IncidentAlert.alert_history_id`、`rule_id`、`vcenter_id` | N | 内部の ID |
+| `IncidentAlert.condition`、`stage` | N | 対象を列に持つ通知の、イベントの種別か条件の ID と、段（Issue #576 の PR B1c で追加）。DB の文字列の列で、一覧が無い |
 | `IncidentLog.log_kind` | 一覧（2.1.1。`vmkernel`、`hostd`、`vpxa`、`vpxd`）に有れば P、無ければ N | プラグインが任意の値を宣言できる |
 | `IncidentLog.severity` | 一覧（2.1.1）に有れば P、無ければ N | 1.9 |
 | `IncidentLog.occurred_at`、`collected_at`、`effective_at`、`message_truncated`、`added_at` | P | 時刻、真偽 |

@@ -75,6 +75,9 @@ CANARIES = [
     "CANARY-COL-STATE-NAME", "CANARY-COL-STATE-LABEL", "CANARY-COL-STATE-STAGE", "CANARY-COL-STATE-KEY",
     "CANARY-COL-STATE-COND", "CANARY-COL-NONAME-LABEL", "CANARY-COL-NONAME-STAGE", "CANARY-COL-NONAME-KEY",
     "CANARY-COL-NONAME-COND", "CANARY-COL-COPY-SCORE", "CANARY-COL-COPY-STATE",
+    # 写しの条件と段（PR B1c）。event_score の種別も、写しからは送らない。
+    "CANARY-COPY-SCORE-COND", "CANARY-COPY-SCORE-STAGE", "CANARY-COPY-STATE-COND", "CANARY-COPY-STATE-STAGE",
+    "CANARY-COPY-NONAME-COND", "CANARY-COPY-NONAME-STAGE",
 ]
 # イベントの対象（名前・種類・moid）。トークンの形を含む名前は送らない。
 ENTITIES = [
@@ -226,6 +229,7 @@ async def _seed() -> UUID:
                 rule_type=rule_type, alert_level="critical", state="firing",
                 context_key=f"{vc}:{moid or ''}:CANARY-COL-{mark}-KEY", occurred_at=now - timedelta(minutes=9 - n),
                 vcenter_id=vc, vcenter_name="CANARY-COPY-VC", entity_moid=moid, entity_name=name,
+                condition=f"CANARY-COPY-{mark}-COND", stage=f"CANARY-COPY-{mark}-STAGE",
                 added_by="CANARY-CREATOR", added_at=now,
             ))
         s.add(IncidentLog(incident_id=incident_id, log_id=1, vcenter_id=vc, vcenter_name="CANARY-COPY-VC",
@@ -332,8 +336,10 @@ async def _rows() -> list[IncidentLlmPreview]:
         return list((await session.scalars(select(IncidentLlmPreview))).all())
 
 
-async def _link_auto_snapshot(incident_id: UUID) -> None:
-    """発火時の材料の行のある自動のスナップショット（結果に目印）を、インシデントに紐付ける。"""
+async def _link_auto_snapshot(
+    incident_id: UUID, *, capture: bool = True, note: str = "auto", trigger: dict[str, Any] | None = None,
+) -> None:
+    """自動のスナップショット（結果に目印）を、インシデントに紐付ける。``capture`` は発火時の材料の行を付けるか。"""
     now = _now()
     snapshot_id = uuid4()
     saved = IncidentTimelineViewResponse.model_validate(dict(
@@ -347,16 +353,17 @@ async def _link_auto_snapshot(incident_id: UUID) -> None:
     ))
     async with db.session_scope() as s:
         s.add(IncidentTimelineManualSnapshot(
-            id=snapshot_id, from_time=now, to_time=now, timestamp_utc=now, operator_note="auto",
-            snapshot_kind="auto", build_request_payload={}, result_payload=json.loads(saved.model_dump_json()),
+            id=snapshot_id, from_time=now, to_time=now, timestamp_utc=now, operator_note=note,
+            snapshot_kind="auto", trigger_evidence=trigger, build_request_payload={}, result_payload=json.loads(saved.model_dump_json()),
             created_at=now - timedelta(minutes=1)))
         await s.flush()
-        s.add(AlertEvidenceCapture(
-            snapshot_id=snapshot_id, rule_id=1, context_key=EVENT_TYPE, capture_status="complete", fired_at=now,
-            capture_due_at=now, deadline_at=now, capture_attempts=0, created_at=now, updated_at=now,
-            evidence_payload={"schema_version": 1, "running_tasks": {"status": "collected", "data": {
-                "note": "CANARY-AUTO-EVIDENCE"}}},
-        ))
+        if capture:
+            s.add(AlertEvidenceCapture(
+                snapshot_id=snapshot_id, rule_id=1, context_key=EVENT_TYPE, capture_status="complete", fired_at=now,
+                capture_due_at=now, deadline_at=now, capture_attempts=0, created_at=now, updated_at=now,
+                evidence_payload={"schema_version": 1, "running_tasks": {"status": "collected", "data": {
+                    "note": "CANARY-AUTO-EVIDENCE"}}},
+            ))
         s.add(IncidentSnapshot(incident_id=incident_id, snapshot_id=snapshot_id, added_by="u", added_at=now))
 
 
@@ -388,6 +395,34 @@ async def test_results_of_alert_evidence_snapshots_are_not_sent(enabled, client)
     with ZipFile(io.BytesIO(exported.content)) as archive:
         evidence = [archive.read(name) for name in archive.namelist() if name.startswith("evidence/")]
     assert len(evidence) == 1 and b"CANARY-AUTO-EVIDENCE" in evidence[0]
+
+
+async def test_note_and_trigger_of_an_auto_snapshot_are_not_sent(enabled, client):
+    """材料の行の無い自動のスナップショットは結果を送るが、メモと根拠（表記・条件・鍵）は送らない（Issue #576 の PR B1c）。
+
+    分類を ``P`` に変えただけでは落ちない（出どころの無い文字列と辞書は ``_scalar`` が落とす）。値を送る処理を足すか、
+    トークンに替える分類（``I``）にすると、送る構造か対応表に目印が出て落ちる。
+    """
+    incident_id = await _seed()
+    canaries = [f"CANARY-TRIGGER-{name}" for name in ("NOTE", "LABEL", "COND", "KEY", "RULE", "DETAILS")]
+    note, label, condition, key, rule_name, details = canaries
+    await _link_auto_snapshot(incident_id, capture=False, note=note, trigger={
+        "trigger_type": "alert_rule", "rule_id": 1, "rule_name": rule_name, "context_key": key, "state": "firing",
+        "details": details, "target_label": label, "condition": condition,
+    })
+    response = await client.post(f"/api/incidents/{incident_id}/llm-texts/preview",
+                                 json={"kind": "investigation_summary", "target_scope": "all"})
+    assert response.status_code == 200, response.text
+    data = response.json()
+    [row] = await _rows()
+    # 自動の行の結果が実際に入っていること（除かれて通っていないこと）
+    assert {saved.get("snapshot_kind") for saved in row.payload["saved_results"]} == {"auto", "manual"}
+    assert "CANARY-AUTO-ENT" in {item["original"] for item in data["token_map"]}
+    everything = json.dumps([row.payload, row.refs, row.input_summary, row.reverse_map, data["token_map"]],
+                            default=str, ensure_ascii=False)
+    assert [c for c in canaries if c in everything] == []
+    # ほかに増えた文字列は、保存の種類（一覧の値）の "auto" だけ
+    assert [value for _, value in _unexpected_strings(row.payload)] == ["auto"]
 
 
 @pytest.mark.parametrize("level", ["INFO", "DEBUG"])
