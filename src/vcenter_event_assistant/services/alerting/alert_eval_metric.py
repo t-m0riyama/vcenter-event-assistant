@@ -18,6 +18,7 @@ from vcenter_event_assistant.db.sqlite_hints import indexed_by
 from vcenter_event_assistant.services.alerting.alert_eval_common import (
     AlertEvaluationDeps,
     as_utc,
+    clear_alert_target,
     metric_context_key,
 )
 from vcenter_event_assistant.services.alerting.metric_run import (
@@ -29,7 +30,7 @@ from vcenter_event_assistant.services.alerting.metric_run import (
     measure_run,
     next_action,
 )
-from vcenter_event_assistant.services.alerting.notify_rules import stale_already_notified
+from vcenter_event_assistant.services.alerting.notify_rules import close_target_rows, stale_already_notified
 from vcenter_event_assistant.services.metric_vcenter_filter import metric_vcenter_clause, pin_metric_covering_index
 
 logger = logging.getLogger("vcenter_event_assistant.services.alerting.alert_eval")
@@ -140,7 +141,6 @@ async def evaluate_metric_threshold_rule(
         return 0, 0
 
     firings = 0
-    resolutions = 0
     staleness = timedelta(seconds=deps.settings.effective_metric_staleness_window_seconds)
     cutoff = datetime.now(timezone.utc) - staleness
 
@@ -178,6 +178,7 @@ async def evaluate_metric_threshold_rule(
 
         res = await session.execute(select(AlertState).where(AlertState.rule_id == rule.id))
         states = {st.context_key: st for st in res.scalars().all()}
+        resolutions = await close_target_rows(deps, session, rule, states)
 
         if not latest_samples and not any(
             st.state in ("firing", "stale") for st in states.values()
@@ -187,7 +188,7 @@ async def evaluate_metric_threshold_rule(
                 rule.name,
                 metric_key,
             )
-            return 0, 0
+            return 0, resolutions
 
         for_time = timedelta(minutes=duration_minutes(rule.config, "for_minutes"))
         resolve_time = timedelta(minutes=duration_minutes(rule.config, "resolve_minutes"))
@@ -236,6 +237,7 @@ async def evaluate_metric_threshold_rule(
                     current.state = "firing"
                     current.fired_at = sample.sampled_at
                     current.resolved_at = None
+                    clear_alert_target(current)
                     notify_state = current
                 await session.flush()
                 deps.queue_notify(

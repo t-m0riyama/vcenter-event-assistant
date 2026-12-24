@@ -145,10 +145,11 @@
   - `GET /api/entities/alerts` の `enabled_rule_count` は、`metric_threshold`・`event_pattern` ・`entity_state` と、`key_by` が `entity` の `event_score` を数える。④ は、その種類を受け付ける PR で決める。
   - 知らせなかった行（`notify_reason` のある行）: タイムラインの `detail` の末尾に理由を書く（LLM の材料には `detail` を送らない）。発火なら兆候（`is_signal`）に数える。概要の新着（`latest_fired_history_id`・`new_fired`）からは `cooldown` だけを除く。
   - `GET /api/alerts/history` の `resolves_silently`: 解消できる行のうち、`open_targets` が `[]`（発火をどこにも知らせていない）のときだけ `true` で入る。解消の確認の文が使う。
-- **通知の規則:** `services/alerting/notify_rules.py`（Issue #576 の PR B2a）。呼ぶのは、対象ごとの `event_score` と状態のアラートの評価、対象を列に持つ行の手動の解消、鍵の切り替えで閉じる行だけ。
+- **通知の規則:** `services/alerting/notify_rules.py`（Issue #576 の PR B2a）。呼ぶのは、対象ごとの `event_score` と状態のアラートの評価、対象を列に持つ行の手動の解消、鍵の切り替えと種類の変更で残った行の始末だけ。
   - 状態の行は `write_state()` だけで変える。読んだ `notify_seq` のままの行だけを変えて版を 1 進め、負けたら `AlertStateChanged` を出す。評価は、この例外を `session_scope` の外まで出してルールの評価を丸ごと戻す。手動の解消は `retry_if_changed()` で、毎回新しいセッションで読み直す（最初を含めて 3 回まで）。やり直すたびに `AlertEvaluationDeps` も作り直す（使い回すと、戻した通知がキューに残り、次に登録される）。属性への代入は、id だけを条件に flush され、版の比較をすり抜けるので使わない。
   - `register_firings()` は、1 回の評価の発火を 1 度に受ける。順は、再通知の間隔、上限（1 ルール 10 分で 20 件。`registered_at` で数える）。省いた行は `notify_reason` を付けて履歴にだけ残し（`firing` のままの再通知は残さない）、件数を最後に送る 1 通の本文と `extra_context` の `omitted_count` に入れる。`load_details` を渡すと、送ると決まった分の本文だけを読む。
   - `register_closing()` は回復と `stale`、`close_silently()` は通知なしの解消。`opened_targets()`・`closing_targets()`・`silent_close_targets()`・`move_targets()` は `open_targets` の計算だけをする。NULL（分からない）の行は、発火でも解消でも NULL のまま残す。
+  - `close_target_rows()`（PR C1c）は、対象を列に持たない種類（`metric_threshold`・`event_pattern`・種別ごとの `event_score`）の評価が、状態の行を読んだ直後に呼ぶ。`vcenter_id` のある、解消していない行（`firing`・`stale`・`pending`）は、読み込みで種類を変えたか `key_by` を戻したルールに残ったものなので、知らせずに閉じる。行は評価が元から全部読むので、問い合わせは増えない。種類を変える道は読み込みの上書きだけ（`PATCH` は `rule_type` を受け取らない）。
   - `notify_reason` のある通知は、`enqueue_notification()` が `delivery_status = "skipped"` の履歴だけを作り、送信待ち・スナップショット・材料は作らない。`GET /api/alerts/history` は、値のある行だけに `notify_reason` を返す。
 - **古い状態の行の削除:** 保持期間のジョブの `purge_old_alert_states()`。`vcenter_id` が NULL でなく、`resolved`・`stale`・`pending` で、行の時刻（`fired_at`・`resolved_at`・`last_notified_at`・`last_judged_at`・`candidate_since`）がどれも `ALERT_HISTORY_RETENTION_DAYS` より古いものを消す。評価の窓（`ALERT_EVENT_EVAL_LOOKBACK_HOURS`）のほうが長ければ、窓を使う。0 なら消さない。
 - **`stale` の理由:** テンプレートの変数 `stale_reason`。渡さなければ `metric data is outdated`。メトリクスでない種類は `extra_context` で渡す。
@@ -223,7 +224,7 @@
   - **限界:** 発火するのは、最後に数えたイベントの時刻より新しいイベントが来たときだけ。それ以前の時刻（同じ時刻を含む）のイベントが後から取り込まれても（別の vCenter の収集が遅れて追いついた、時計が遅れている、など。鍵に vCenter を含まない）発火しない。未来の時刻のイベントを数えると、その時刻を過ぎるまで同じ種別は発火しない。
   - 評価は、行の状態が読んだときのままのときだけ書く（条件つきの UPDATE）。読んだ後に手動の解消が確定していれば、その鍵の通知も `fired_at` も進めず、次の評価に回す。ログは `event_score state changed during evaluation; deferred`（INFO）。
   - **対象ごとの評価（`key_by: "entity"`。Issue #576 の PR B2b）** は `services/alerting/alert_eval_event_score_entity.py`。鍵は `entity_condition_context_key(vCenter, 主な対象の moid, 種別)`。moid が NULL か空のイベントは、vCenter と種別の単位にし、名前は入れない。設計は計画書の 2.2 と 2.6。
-    - 読み取り: 単位ごとの最新の時刻を SQL で集計する。行は、発火中のものと、窓の中の鍵のものだけを読む。本文は、送る行の分だけを id で読む。集計の `notable_score + 0` と、種別から始まる `GROUP BY` は、SQLite に時刻の索引を使わせるため（外すと保持期間の全部のイベントをたどる）。
+    - 読み取り: 単位ごとの最新の時刻を SQL で集計する。行は、解消していないものと、窓の中の鍵のものだけを読む。本文は、送る行の分だけを id で読む。集計の `notable_score + 0` と、種別から始まる `GROUP BY` は、SQLite に時刻の索引を使わせるため（外すと保持期間の全部のイベントをたどる）。
     - 順: 窓から消えた行と、種別ごとの行（`vcenter_id` が NULL）を `close_silently()` で閉じてから、最後に数えたイベント（`fired_at`）より新しいイベントのある鍵を `register_firings()` に渡す。種別ごとに戻したルールでは、種別ごとの評価が、対象を列に持つ発火中の行を閉じる。
     - 評価が読んだ後に手動の解消が確定していれば、そのルールの評価を丸ごと戻し、次の評価でやり直す。ログは `alert state changed during evaluation; deferred rule_id=…`（INFO）。
     - 時計は `notification_outbox.utc_now()`（種別ごとの評価は `datetime.now`）。

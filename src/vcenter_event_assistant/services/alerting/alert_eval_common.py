@@ -161,6 +161,18 @@ def alert_target_values(source: AlertState | PendingAlertNotification) -> dict[s
     return {name: getattr(source, name) for name in ALERT_TARGET_FIELDS}
 
 
+def clear_alert_target(state: AlertState) -> None:
+    """対象を列に持たない種類が発火させた行から、前の種類が書いた対象を外す（Issue #576 の PR C1c）。
+
+    種類を変えたルールでは、前の種類の行と鍵が同じ文字列になりうる（イベントの種別がパターンの ID と同じ、など）。
+    残すと、次の評価が前の種類の行と取り違えて閉じる。通知を登録する前に呼ぶ。
+    """
+    if state.vcenter_id is None:
+        return
+    for name in (*ALERT_TARGET_FIELDS, "resource_label", "last_judged_at", "candidate_since", "open_targets"):
+        setattr(state, name, None)
+
+
 @dataclass
 class AlertEvaluationDeps:
     """ルール種別ごとの評価関数が明示的に受け取る依存。"""

@@ -1,4 +1,5 @@
 """通知の規則（Issue #576 の計画書 2.6。②③④⑤ に共通）。使うのは、対象ごとの ``event_score`` と、状態のアラートのルール。
+ほかの種類の評価は、種類を変えたルールに残った、対象を列に持つ行を閉じるとき（``close_target_rows``）にだけ使う。
 
 知らせた事実は履歴、受け側から見た開閉は ``open_targets``、行の版と送った順は ``notify_seq`` で表す。
 状態の行は ``write_state`` だけで変える。属性に代入すると、id だけを条件に flush され、版の比較をすり抜ける。
@@ -6,7 +7,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import batched
@@ -285,3 +286,26 @@ async def close_silently(
         deps.queue_notify(rule, state, dict(extra_context), notify_reason="webhook_only")
         await deps.persist_pending(session)
     return webhooks
+
+
+async def close_rows_silently(
+    deps: AlertEvaluationDeps, session: AsyncSession, rule: AlertRule, rows: Iterable[AlertState],
+) -> int:
+    """解消していない行を、知らせずに解消する。``pending`` は発火していないので、返す件数に入れない。"""
+    resolutions = 0
+    for row in rows:
+        if row.state != "resolved":
+            resolutions += row.state != "pending"
+            await close_silently(deps, session, rule, row, extra_context={})
+    return resolutions
+
+
+async def close_target_rows(
+    deps: AlertEvaluationDeps, session: AsyncSession, rule: AlertRule, states: Mapping[str, AlertState],
+) -> int:
+    """対象を列に持たない種類の評価の最初に、対象を列に持つ行（``vcenter_id`` がある）を閉じる。
+
+    読み込みで種類を変えたか、``key_by`` を戻したルールに残った行で、今の種類の行ではない。残すと、鍵を今の種類の
+    ものとして読み、メトリクスでは行ごとに ``stale`` を知らせ、障害パターンでは発火中のまま残る。
+    """
+    return await close_rows_silently(deps, session, rule, [row for row in states.values() if row.vcenter_id is not None])
