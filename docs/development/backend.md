@@ -112,7 +112,7 @@
 
 障害パターンの判定（`event_patterns/query.py`）は、moid が `@` で始まる `event_entities` の行を材料から除き、WARNING を出す（ルールの設定に関係なく）。
 
-通知を登録したときの表記は `alert_history.resource_label`（NULL を許す Text）に残す。共通の対象の鍵の通知と、対象を列に持つ通知（下）だけが値を持ち、ホストの鍵とほかの種別、列を足す前の行は NULL。通知履歴・インシデントへの写し・タイムラインの行は、値があれば `scope_name`・対象の文にそれを使う。概要の発火中の行は、行の `alert_states.resource_label`（今のメンバーの表記）を使う（下）。
+通知を登録したときの表記は `alert_history.resource_label`（NULL を許す Text）に残す。共通の対象の鍵の通知と、対象を列に持つ通知（下）だけが値を持ち、ホストの鍵とほかの種別、列を足す前の行は NULL。共通の対象の鍵の行では、通知履歴・インシデントへの写し・タイムラインの行が、値があれば `scope_name`・対象の文にそれを使う（対象を列に持つ行を読む側は、Issue #576 の PR B1b で足す）。概要の発火中の行は、行の `alert_states.resource_label`（今のメンバーの表記）を使う（下）。
 
 対象を列に持つ通知（次の項）の表記も、同じ `extra_context` の `resource_label`、`alert_states.resource_label`、`alert_history.resource_label` の経路で渡す。
 

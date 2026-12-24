@@ -55,6 +55,13 @@ def test_key_over_512_characters_replaces_everything_after_the_vcenter() -> None
     assert hashed == f"{VC}:%h{digest}" and len(hashed) == 36 + 1 + 2 + 64
 
 
+def test_length_limit_counts_characters_not_bytes() -> None:
+    """列の長さは文字数（PostgreSQL の VARCHAR も文字数）。512 バイトを超えても、512 文字以下ならハッシュにしない。"""
+    condition = "あ" * 200
+    assert len(f"vm:{condition}".encode()) > 512
+    assert entity_condition_context_key(VC, "vm", condition) == f"{VC}:vm:{condition}"
+
+
 def test_long_keys_stay_distinct() -> None:
     """moid だけでも符号化で 768 文字になる。後ろだけの違い、区切りの位置の違い、vCenter の違いを見分ける。"""
     moid = ":" * 256
