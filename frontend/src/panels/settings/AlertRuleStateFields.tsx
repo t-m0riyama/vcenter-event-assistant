@@ -16,16 +16,20 @@ const HINTS: Record<StateCondition, string> = {
 
 /**
  * 状態と期限のルールの条件と、期限の日数（Issue #576 の C3）。追加のフォームと一覧の行で使う。
- * 理由は、条件では集まりと最初のチェックボックス、日数では欄に結び付ける（fieldset にはフォーカスを移せない）。
+ * 理由は、条件では集まりと原因の条件のチェックボックス、日数では欄に結び付ける（fieldset にはフォーカスを移せない）。
  */
-export function AlertRuleStateFields({ values, stored, errors, fieldId, ruleName, disabled, onChange }: {
+export function AlertRuleStateFields({ values, stored, errors, rejected = [], fieldId, ruleName, ruleEnabled = true, disabled, onChange }: {
   values: StateValues
   /** 保存されている条件。外している間だけ、保存すると起きることを出す（追加では渡さない） */
   stored?: readonly string[]
   errors: FieldErrors<StateField>
-  /** 欄の id（呼び出し側が、誤りのある欄へフォーカスを移すのに使う）。条件は最初のチェックボックスに付ける */
+  /** サーバーが断った条件（`errors.conditions` がサーバーの理由のとき、印を付ける） */
+  rejected?: readonly string[]
+  /** 欄の id（呼び出し側が、誤りのある欄へフォーカスを移すのに使う）。条件は、原因の最初のチェックボックスに付ける */
   fieldId: (field: StateField) => string
   ruleName?: string
+  /** ルールが有効か（無効の間は評価しないので、解消もしない） */
+  ruleEnabled?: boolean
   disabled?: boolean
   onChange: (patch: Partial<StateValues>) => void
 }) {
@@ -35,27 +39,36 @@ export function AlertRuleStateFields({ values, stored, errors, fieldId, ruleName
   const describedBy = (...ids: (string | undefined)[]) => ids.filter(Boolean).join(' ')
   // この版で使えない条件も、外せるように並べる。外しても、保存するまでは残す（欄が消えると、フォーカスを失って戻せない）。
   const options = [...new Set<string>([...ENTITY_STATE_CONDITIONS, ...(stored ?? []), ...conditions])]
-  const removing = stored?.some((condition) => !conditions.includes(condition)) ?? false
+  const isRemoved = (condition: string) => !!stored?.includes(condition) && !conditions.includes(condition)
+  const removing = options.some(isRemoved)
+  // 誤りの原因の条件。0 件のときは先頭。条件のせいでない理由（使えない設定が残っている）では、どれにも付けない。
+  const invalid = !errors.conditions ? []
+    : conditions.length === 0 ? options.slice(0, 1)
+    : options.filter((condition) => conditions.includes(condition) && (!isStateCondition(condition) || rejected.includes(condition)))
   // 行では、最後の 1 つを外したときなどに、その場で理由が出る。追加では、押した後に理由を指す欄へ移る。
   const live = ruleName ? 'alert' : undefined
 
   return (
     <fieldset
       className="alert-rule-states"
-      disabled={disabled}
-      aria-describedby={describedBy(errorId('conditions'), removing ? `${id}-removing` : undefined, `${id}-more`)}
+      aria-describedby={describedBy(errorId('conditions'), `${id}-more`)}
     >
       <legend>{ruleName ? `${ruleName} の条件` : STATE_FIELD_LABELS.conditions}</legend>
       <div className="alert-rule-states__options">
-        {options.map((condition, index) => (
+        {options.map((condition) => (
           <div key={condition}>
             <label className="check">
               <input
-                id={index === 0 ? fieldId('conditions') : undefined}
+                id={condition === invalid[0] ? fieldId('conditions') : undefined}
                 type="checkbox"
                 checked={conditions.includes(condition)}
-                aria-invalid={index === 0 && errors.conditions ? 'true' : undefined}
-                aria-describedby={describedBy(index === 0 ? errorId('conditions') : undefined, `${id}-${condition}`)}
+                disabled={disabled}
+                aria-invalid={invalid.includes(condition) ? 'true' : undefined}
+                aria-describedby={describedBy(
+                  invalid.includes(condition) ? errorId('conditions') : undefined,
+                  isRemoved(condition) ? `${id}-removing` : undefined,
+                  `${id}-${condition}`,
+                )}
                 onChange={(e) => onChange({
                   conditions: e.target.checked ? [...conditions, condition] : conditions.filter((value) => value !== condition),
                 })}
@@ -67,11 +80,16 @@ export function AlertRuleStateFields({ values, stored, errors, fieldId, ruleName
         ))}
       </div>
       {errors.conditions && <p id={errorId('conditions')} className="field-error" role={live}>{errors.conditions}</p>}
-      {removing && (
-        <p id={`${id}-removing`} className="hint alert-rule-states__removing">
-          保存すると、外した条件で発火中のアラートを、次の評価で通知を出さずに解消します。
-        </p>
-      )}
+      {/* 外したその場で読み上げるよう、領域は常に置く。 */}
+      <div aria-live="polite">
+        {removing && (
+          <p id={`${id}-removing`} className="hint alert-rule-states__removing">
+            {ruleEnabled
+              ? '保存すると、外した条件で発火中のアラートを、次の評価で通知を出さずに解消します。'
+              : '保存すると、外した条件で発火中のアラートを、ルールを有効に戻した後の評価で、通知を出さずに解消します。'}
+          </p>
+        )}
+      </div>
       {hasExpiryCondition(conditions) && (
         <div className="form-grid__field alert-rule-states__days">
           <label>
@@ -83,6 +101,7 @@ export function AlertRuleStateFields({ values, stored, errors, fieldId, ruleName
               autoComplete="off"
               placeholder="サーバーの設定"
               value={values.expiry_days}
+              readOnly={disabled}
               aria-label={ruleName ? `${ruleName} の${STATE_FIELD_LABELS.expiry_days}` : undefined}
               aria-invalid={errors.expiry_days ? 'true' : undefined}
               aria-describedby={describedBy(errorId('expiry_days'), `${id}-days`)}

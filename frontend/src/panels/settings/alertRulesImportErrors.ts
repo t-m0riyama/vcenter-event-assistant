@@ -12,7 +12,7 @@ const KEY_BY_MESSAGE = 'key_by は "event_type"（イベント種別ごと）か
 const KEY_BY_RULE_TYPE_MESSAGE =
   'key_by はイベントスコア（event_score）のルールだけに指定できます。ほかの種類のルールからは key_by を消してください。'
 
-const CONDITIONS_MESSAGE = 'conditions には、状態のアラートの条件の ID を 1 つ以上の配列で指定してください。'
+const CONDITIONS_MESSAGE = `conditions には、${STATE_RULE_TYPE_LABEL}（entity_state）の条件の ID を 1 つ以上の配列で指定してください。`
 const CONDITIONS_RULE_TYPE_MESSAGE =
   `conditions は${STATE_RULE_TYPE_LABEL}（entity_state）のルールだけに指定できます。ほかの種類のルールからは conditions を消してください。`
 
@@ -22,7 +22,7 @@ const EXPIRY_DAYS_RULE_TYPE_MESSAGE =
 const EXPIRY_DAYS_UNUSED_MESSAGE =
   'expiry_days は、証明書かライセンスの期限の条件（host_certificate・vcenter_certificate・license）があるルールだけに指定できます。'
 
-const unknownConditionsMessage = (ids: string) => `このサーバーで使えない状態の条件が指定されています（${ids}）。`
+const unknownConditionsMessage = (ids: string) => `このサーバーで使えない条件が指定されています（${ids}）。`
 
 /** 理由のあるルール（「3 件目のルール「名前」: 」）。名前は、ファイルの検証が添えたときだけ書く。ルールの理由でなければ空。 */
 function ruleLabel(issue: ZodIssue | undefined): string {

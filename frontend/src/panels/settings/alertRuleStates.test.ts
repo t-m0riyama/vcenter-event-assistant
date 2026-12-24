@@ -53,8 +53,8 @@ describe('状態と期限のルールの条件と日数（Issue #576 の C3）',
   it('一覧の文', () => {
     expect(stateSummary({ conditions: ['time_skew', 'x'] })).toBe('ホストの時刻のずれ、x')
     expect(stateSummary({ conditions: ['license'] })).toBe('ライセンスの期限')
-    expect(stateSummary({ conditions: ['license'], expiry_days: 14 })).toBe('ライセンスの期限・期限の 14 日前から')
-    expect(stateSummary({ conditions: ['license'], expiry_days: '14' })).toBe('ライセンスの期限・日数に使えない値あり')
+    expect(stateSummary({ conditions: ['license'], expiry_days: 14 })).toBe('期限の 14 日前から・ライセンスの期限')
+    expect(stateSummary({ conditions: ['license'], expiry_days: '14' })).toBe('日数に使えない値あり・ライセンスの期限')
     expect(stateSummary({ conditions: 'x' })).toBe('条件なし')
     expect(storedConditions(['a', 'b', 'a'])).toEqual(['a', 'b'])
   })

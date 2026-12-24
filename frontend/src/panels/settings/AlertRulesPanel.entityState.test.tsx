@@ -39,13 +39,16 @@ function serve(initial: Record<string, unknown>[], reject?: string) {
       rules = [...rules, rule(body.config, { ...body, id: 1 })]
       return json(rules[rules.length - 1], 201)
     }
-    rules = rules.map((r) => ({ ...r, ...body, revision: nextRevision }))
-    return json(rules[0])
+    rules = rules.map((r) => (url.endsWith(`/${r.id}`) ? { ...r, ...body, revision: nextRevision } : r))
+    return json(rules.find((r) => url.endsWith(`/${r.id}`)))
   })
   vi.stubGlobal('fetch', fetchMock)
-  return (method: string) => fetchMock.mock.calls
+  const bodies = (method: string) => fetchMock.mock.calls
     .filter((call) => call[1]?.method === method)
     .map((call) => JSON.parse(String(call[1]!.body)))
+  /** ほかの人の変更（次の読み直しで届く）。 */
+  const replace = (fn: (r: Record<string, unknown>) => Record<string, unknown>) => { rules = rules.map(fn) }
+  return Object.assign(bodies, { replace })
 }
 
 async function openRow() {
@@ -153,6 +156,17 @@ describe('状態と期限のルール: 追加（Issue #576 の C3）', () => {
     add(form)
     change(type, other)
     expect(form.queryByRole('group', { name: '条件' })).toBeNull()
+    // 戻すと値は残り、前の理由は消えている。
+    change(type, 'entity_state')
+    expect(form.getByLabelText(DAYS)).toHaveValue('x')
+    expect(form.getByLabelText(DAYS)).not.toHaveAttribute('aria-invalid')
+    fireEvent.click(box(form, 'ライセンスの期限'))
+    add(form)
+    expect(form.getByText('条件を 1 つ以上選んでください。')).toBeInTheDocument()
+    change(type, other)
+    change(type, 'entity_state')
+    expect(form.queryByText('条件を 1 つ以上選んでください。')).toBeNull()
+    change(type, other)
     add(form)
     await waitFor(() => expect(bodies('POST')).toHaveLength(1))
     expect(bodies('POST')[0]).toMatchObject({ rule_type: other })
@@ -180,7 +194,10 @@ describe('状態と期限のルール: 追加（Issue #576 の C3）', () => {
     fireEvent.click(box(form, 'ライセンスの期限'))
     add(form)
     expect(await form.findByText('サーバーが受け付けない条件があります（ライセンスの期限）。外してから保存してください。')).toBeInTheDocument()
-    await waitFor(() => expect(box(form, 'ホストの時刻のずれ')).toHaveFocus())
+    // 誤りの印とフォーカスは、断られた条件に付ける（先頭の無関係な条件ではない）。
+    await waitFor(() => expect(box(form, 'ライセンスの期限')).toHaveFocus())
+    expect(box(form, 'ライセンスの期限')).toHaveAttribute('aria-invalid', 'true')
+    expect(box(form, 'ホストの時刻のずれ')).not.toHaveAttribute('aria-invalid')
     // 空の文は、一覧の読み込みで帯を消す呼び出し。
     expect(onError).not.toHaveBeenCalledWith(expect.stringMatching(/./))
   })
@@ -192,17 +209,22 @@ describe('状態と期限のルール: 行の編集（Issue #576 の C3）', () 
     render(<AlertRulesPanel onError={vi.fn()} />)
     const { summary, edit } = await openRow()
     expect(summary).toHaveAccessibleName('State、エラー、状態と期限、有効、材料を保存')
-    expect(summary).toHaveTextContent('ライセンスの期限、ホストの時刻のずれ・期限の 14 日前から')
+    expect(summary).toHaveTextContent('期限の 14 日前から・ホストの証明書の期限、vCenter の証明書の期限、ライセンスの期限、ホストの時刻のずれ')
     expect(checked(edit)).toEqual(['ホストの時刻のずれ', 'ホストの証明書の期限', 'vCenter の証明書の期限', 'ライセンスの期限'])
     expect(edit.getByLabelText(`State の${DAYS}`)).toHaveValue('14')
     expect(box(edit, `State の${EVIDENCE}`)).toBeChecked()
     expect(edit.queryByLabelText(/しきい値|再通知間隔/)).toBeNull()
     expect(saveButton(edit)).toBeDisabled()
+    const live = edit.getByRole('group', { name: 'State の条件' }).querySelector('[aria-live="polite"]')
+    expect(live).toBeEmptyDOMElement()
 
     fireEvent.click(box(edit, 'ホストの証明書の期限'))
     expect(saveButton(edit)).toBeEnabled()
     expect(edit.getByText(REMOVING)).toBeInTheDocument()
-    expect(edit.getByRole('group', { name: 'State の条件' })).toHaveAccessibleDescription(new RegExp(`^${REMOVING}`))
+    // 外したチェックに結び付け、常設の領域でも知らせる。
+    expect(box(edit, 'ホストの証明書の期限')).toHaveAccessibleDescription(new RegExp(REMOVING))
+    expect(box(edit, 'ライセンスの期限')).not.toHaveAccessibleDescription(new RegExp(REMOVING))
+    expect(edit.getByText(REMOVING).closest('[aria-live="polite"]')).toBe(live)
     fireEvent.click(box(edit, 'ホストの証明書の期限'))
     expect(edit.queryByText(REMOVING)).toBeNull()
     change(edit.getByLabelText(`State の${DAYS}`), '１４')
@@ -211,6 +233,8 @@ describe('状態と期限のルール: 行の編集（Issue #576 の C3）', () 
 
   it.each([
     ['名前だけ', (edit: ReturnType<typeof within>) => change(edit.getByLabelText('State のルール名'), 'State 2'), { name: 'State 2' }],
+    ['レベルだけ', (edit: ReturnType<typeof within>) => change(edit.getByLabelText('State のアラートレベル'), 'critical'), { alert_level: 'critical' }],
+    ['有効だけ', (edit: ReturnType<typeof within>) => fireEvent.click(box(edit, 'State を有効にする')), { is_enabled: false }],
     ['材料だけ', (edit: ReturnType<typeof within>) => fireEvent.click(box(edit, `State の${EVIDENCE}`)),
       { config: { conditions: EXPIRY, expiry_days: 14, capture_evidence: false } }],
     ['条件を足す', (edit: ReturnType<typeof within>) => fireEvent.click(box(edit, '届かないマウント')),
@@ -227,6 +251,27 @@ describe('状態と期限のルール: 行の編集（Issue #576 の C3）', () 
     fireEvent.click(saveButton(edit))
     // 材料の保存は、触っていなければ送らない（サーバーが今の値を保つ）。
     await waitFor(() => expect(bodies('PATCH')).toEqual([{ revision, ...sent }]))
+  })
+
+  it('期限の条件が無いのに残った日数は、材料だけを変えたときも外して送る', async () => {
+    const bodies = serve([rule({ conditions: ['time_skew'], expiry_days: 14 })])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    const { edit } = await openRow()
+    fireEvent.click(box(edit, `State の${EVIDENCE}`))
+    fireEvent.click(saveButton(edit))
+    await waitFor(() => expect(bodies('PATCH')).toEqual([{ revision, config: { conditions: ['time_skew'], capture_evidence: true } }]))
+  })
+
+  // 無効の間は評価しないので、解消もしない。
+  it('無効のルールで条件を外すと、有効に戻した後に解消すると書く', async () => {
+    serve([rule({ conditions: ['time_skew', 'mount_inaccessible'] }, { is_enabled: false })])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    const { edit } = await openRow()
+    fireEvent.click(box(edit, '届かないマウント'))
+    expect(edit.queryByText(REMOVING)).toBeNull()
+    expect(edit.getByText(/^保存すると、.*ルールを有効に戻した後の評価で、通知を出さずに解消します。$/)).toBeInTheDocument()
+    fireEvent.click(box(edit, 'State を有効にする'))
+    expect(edit.getByText(REMOVING)).toBeInTheDocument()
   })
 
   it('期限の条件を全部外すと、日数も外して送る。選び直すと元の日数が戻る', async () => {
@@ -274,7 +319,7 @@ describe('状態と期限のルール: 行の編集（Issue #576 の C3）', () 
     const bodies = serve([stored])
     render(<AlertRulesPanel onError={vi.fn()} />)
     const { summary, edit } = await openRow()
-    expect(summary).toHaveTextContent('ライセンスの期限、future_condition・日数に使えない値あり')
+    expect(summary).toHaveTextContent('日数に使えない値あり・ライセンスの期限、future_condition')
     expect(box(edit, 'future_condition')).toBeChecked()
     expect(edit.getByText(/^この版で使えない条件（future_condition）は、判定していません。/)).toBeInTheDocument()
     change(edit.getByLabelText('State のルール名'), 'State 2')
@@ -284,7 +329,10 @@ describe('状態と期限のルール: 行の編集（Issue #576 の C3）', () 
     await waitFor(() => expect(box(edit, '届かないマウント')).toBeEnabled())
     fireEvent.click(box(edit, '届かないマウント'))
     fireEvent.click(saveButton(edit))
-    expect(box(edit, 'ホストの時刻のずれ')).toHaveFocus()
+    expect(box(edit, 'future_condition')).toHaveFocus()
+    expect(box(edit, 'future_condition')).toHaveAttribute('aria-invalid', 'true')
+    expect(box(edit, 'future_condition')).toHaveAccessibleDescription(/^この版で使えない条件（future_condition）/)
+    expect(box(edit, 'ホストの時刻のずれ')).not.toHaveAttribute('aria-invalid')
     // 外しても欄は残り、入れ直せる（消えるとフォーカスを失い、戻せない）。
     fireEvent.click(box(edit, 'future_condition'))
     expect(box(edit, 'future_condition')).not.toBeChecked()
@@ -299,6 +347,28 @@ describe('状態と期限のルール: 行の編集（Issue #576 の C3）', () 
     fireEvent.click(saveButton(edit))
     await waitFor(() => expect(bodies('PATCH')).toHaveLength(2))
     expect(bodies('PATCH')[1].config).toEqual({ conditions: ['license', 'mount_inaccessible'], expiry_days: 30 })
+  })
+
+  it('取り下げた日数は、一覧の読み直しでサーバーに期限の条件が足されても送らない', async () => {
+    const bodies = serve([rule({ conditions: ['time_skew'] }), rule({ threshold: 60 }, { id: 9, name: 'Other', rule_type: 'event_score' })])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    const { edit } = await openRow()
+    fireEvent.click(box(edit, 'ライセンスの期限'))
+    change(edit.getByLabelText(`State の${DAYS}`), '60')
+    fireEvent.click(box(edit, 'ライセンスの期限'))
+    change(edit.getByLabelText('State のルール名'), 'State 2')
+    // ほかの人の変更の後、別の行の保存で一覧が読み直される。
+    bodies.replace((r) => (r.id === 8 ? { ...r, config: { conditions: ['time_skew', 'license'] }, revision: nextRevision } : r))
+    const other = within((await screen.findByLabelText(/^Other、/)).closest('li')!)
+    change(other.getByLabelText('Other のしきい値'), '70')
+    fireEvent.click(saveButton(other))
+    await waitFor(() => expect(box(edit, 'ライセンスの期限')).toBeChecked())
+    // 下書きは、読み直した一覧の描画の後で比べ直す。
+    await waitFor(() => expect(edit.getByLabelText(`State の${DAYS}`)).toHaveValue(''))
+    await waitFor(() => expect(saveButton(edit)).toBeEnabled())
+    fireEvent.click(saveButton(edit))
+    await waitFor(() => expect(bodies('PATCH')).toHaveLength(2))
+    expect(bodies('PATCH')[1]).toEqual({ revision: nextRevision, name: 'State 2' })
   })
 
   it('保存の 422 は、日数の欄に日本語で出し、直すと消える', async () => {
@@ -328,7 +398,10 @@ describe('状態と期限のルール: 行の編集（Issue #576 の C3）', () 
     const { edit } = await openRow()
     expect(checked(edit)).toEqual(['ライセンスの期限'])
     for (const input of edit.getAllByRole('checkbox')) expect(input).toBeDisabled()
-    expect(edit.getByLabelText(`State の${DAYS}`)).toBeDisabled()
+    // ほかの文字の欄と同じく、読み取り専用にする（キーボードで届く）。
+    const days = edit.getByLabelText(`State の${DAYS}`)
+    expect(days).toBeEnabled()
+    expect(days).toHaveAttribute('readonly')
   })
 
   it.each([{ conditions: ['x'] }, { expiry_days: 30 }])('ほかの種類に残った %j は、設定を送るときに外す', async (extra) => {

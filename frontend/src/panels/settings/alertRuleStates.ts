@@ -70,14 +70,17 @@ export function setStateConfig<C extends StateConfig>(config: C, values: StateVa
   return next
 }
 
-/** 一覧に出す条件の文。日数は、保存されているときだけ添える（省略したときの日数は、画面では分からない）。 */
+/**
+ * 一覧に出す条件の文。日数は、保存されているときだけ添える（省略したときの日数は、画面では分からない）。要約は 2 行で切れるので、
+ * 条件より前に置く。
+ */
 export function stateSummary(config: StateConfig): string {
   const conditions = storedConditions(config.conditions)
   if (conditions.length === 0) return '条件なし'
   const text = conditions.map(stateConditionLabel).join('、')
   const days = config.expiry_days
   if (!hasExpiryCondition(conditions) || days === undefined) return text
-  return `${text}${isUsableDays(days) ? `・期限の ${days} 日前から` : '・日数に使えない値あり'}`
+  return `${isUsableDays(days) ? `期限の ${days} 日前から` : '日数に使えない値あり'}・${text}`
 }
 
 /**
@@ -99,15 +102,21 @@ export function stateErrors(values: StateValues, stored?: StateValues, canEdit =
   return errors
 }
 
+/** サーバーが断った条件の ID（誤りの印を付ける条件）。条件の理由の 422 でなければ空。 */
+export function rejectedConditions(error: unknown): string[] {
+  if (!(error instanceof ApiError) || typeof error.detail !== 'string') return []
+  return error.detail.match(/unknown entity_state conditions: (.+)/)?.[1].split(', ') ?? []
+}
+
 /**
  * 保存の 422 を欄の理由にする。条件と日数の理由でなければ null。サーバーの英語の文を照合する（文は
  * tests/test_entity_state_alert_flow.py と tests/test_entity_state_expiry_flow.py で固定している）。
  */
 export function stateServerErrors(error: unknown): FieldErrors<StateField> | null {
   if (!(error instanceof ApiError) || error.status !== 422 || typeof error.detail !== 'string') return null
-  const unknown = error.detail.match(/unknown entity_state conditions: (.+)/)?.[1]
-  if (unknown) {
-    const names = unknown.split(', ').map(stateConditionLabel).join('、')
+  const rejected = rejectedConditions(error)
+  if (rejected.length > 0) {
+    const names = rejected.map(stateConditionLabel).join('、')
     return { conditions: `サーバーが受け付けない条件があります（${names}）。外してから保存してください。` }
   }
   // 新しい版で足した項目が、版を戻した後に残っているとき。

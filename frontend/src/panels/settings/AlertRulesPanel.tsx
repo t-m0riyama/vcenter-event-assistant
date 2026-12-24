@@ -69,6 +69,7 @@ import { AlertRuleKeyByField } from './AlertRuleKeyByField'
 import { AlertRuleStateFields } from './AlertRuleStateFields'
 import {
   hasExpiryCondition,
+  rejectedConditions,
   setStateConfig,
   STATE_FIELD_LABELS,
   STATE_FIELDS,
@@ -279,6 +280,8 @@ export function AlertRulesPanel({
   const [newCaptureEvidence, setNewCaptureEvidence] = useState(false)
   const [newDurations, setNewDurations] = useState<DurationTexts>({ for_minutes: '', resolve_minutes: '' })
   const [newStates, setNewStates] = useState<StateValues>(NO_STATE)
+  /** 追加でサーバーが断った条件（`addErrors` の理由を付ける条件）。 */
+  const [addRejected, setAddRejected] = useState<string[]>([])
   /** 今の追加の欄の値（応答を待つ間に変わったかを確かめる）。 */
   const latestAdd = useRef({ type: newType, values: { ...newDurations, ...newStates } })
   useEffect(() => {
@@ -287,7 +290,7 @@ export function AlertRulesPanel({
   const [adding, setAdding] = useState(false)
   const addForm = useRef<HTMLFormElement>(null)
   /** 行の保存で受けた、欄の理由にできる 422。送った値のままの間だけ出す（直せば消える）。 */
-  const [rowServerErrors, setRowServerErrors] = useState<Record<string, { sent: ConfigValues; errors: FieldErrors<ConfigField> } | null>>({})
+  const [rowServerErrors, setRowServerErrors] = useState<Record<string, { sent: ConfigValues; errors: FieldErrors<ConfigField>; rejected: string[] } | null>>({})
   /** 読み込みで材料の保存が切り替わったルールの数の文（次のファイルを選んだときに消す）。 */
   const [importNote, setImportNote] = useState<string | null>(null)
   const stopped = evidenceStopped(evidenceSettings)
@@ -427,6 +430,8 @@ export function AlertRulesPanel({
       if (e instanceof DOMException && e.name === 'TimeoutError') onError(new NetworkError(e, true).message)
       else if (!errors) onError(toErrorMessage(e))
       else if (unchanged()) {
+        // 移る先の id は断られた条件に付くので、先に描く。
+        flushSync(() => setAddRejected(rejectedConditions(e)))
         addErrors.show(errors, { focus: mayMoveFocus(addForm.current) })
         // 移らなかったとき（ほかの場所を操作している、サブタブが隠れている）は、上の帯でも知らせる。
         const first = CONFIG_FIELDS.find((field) => errors[field])
@@ -511,10 +516,10 @@ export function AlertRulesPanel({
   }
 
   /** 行の欄に理由を出して移る。ほかの場所を操作しているか、行が閉じて移れないときは、上の帯でも知らせる。 */
-  const showRowConfigErrors = (rule: AlertRule, sent: ConfigValues, errors: FieldErrors<ConfigField>) => {
+  const showRowConfigErrors = (rule: AlertRule, sent: ConfigValues, errors: FieldErrors<ConfigField>, rejected: string[]) => {
     const key = draftKey(rule)
     flushSync(() => {
-      setRowServerErrors((prev) => ({ ...prev, [key]: { sent, errors } }))
+      setRowServerErrors((prev) => ({ ...prev, [key]: { sent, errors, rejected } }))
       // 保存の間は条件の欄が無効で、フォーカスを移せない。
       setRuleBusy(key, false)
     })
@@ -642,7 +647,7 @@ export function AlertRulesPanel({
         setDrafts((prev) => markAlertRuleDraftConflict(prev, rule))
       } else {
         const errors = configServerErrors(e, draft)
-        if (errors) showRowConfigErrors(rule, draft, errors)
+        if (errors) showRowConfigErrors(rule, draft, errors, rejectedConditions(e))
         else onError(toErrorMessage(e))
       }
     } finally {
@@ -655,7 +660,7 @@ export function AlertRulesPanel({
   return (
     <div className="panel alert-rules-panel">
       <p className="hint">
-        イベントのスコア・メトリクス・障害パターン・状態と期限に基づくアラートの判定ルールをサーバーに保存します。有効にしたルールだけを判定します。
+        イベントのスコア・メトリクス・障害パターン・状態と期限に基づくアラートの判定ルールをサーバーに保存します。判定の対象となるのは、有効にしたルールのみです。
       </p>
       {canExport && (
         <>
@@ -826,6 +831,7 @@ export function AlertRulesPanel({
                 <AlertRuleStateFields
                   values={newStates}
                   errors={addErrors.errors}
+                  rejected={addRejected}
                   fieldId={addErrors.fieldId}
                   onChange={(patch) => {
                     setNewStates((prev) => ({ ...prev, ...patch }))
@@ -991,8 +997,10 @@ export function AlertRulesPanel({
                       values={draft}
                       stored={editValuesFromRule(r).conditions}
                       errors={{ ...shownServerErrors, ...stateErrors(draft, editValuesFromRule(r), canEdit) }}
+                      rejected={serverError?.rejected}
                       fieldId={(field) => rowFieldId(key, field)}
                       ruleName={r.name}
+                      ruleEnabled={draft.is_enabled}
                       disabled={!editable}
                       onChange={(patch) => updateDraft(r, patch)}
                     />

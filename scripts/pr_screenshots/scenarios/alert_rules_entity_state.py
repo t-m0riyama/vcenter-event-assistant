@@ -17,6 +17,13 @@ EXPIRY: dict[str, Any] = {"conditions": ["host_certificate", "vcenter_certificat
 RULES: tuple[dict[str, Any], ...] = (
     {"name": "時刻とマウント", "rule_type": "entity_state", "config": {"conditions": ["time_skew", "mount_inaccessible"]}},
     {"name": "証明書とライセンス", "rule_type": "entity_state", "config": {**EXPIRY, "capture_evidence": True}},
+    {
+        "name": "全部の条件", "rule_type": "entity_state", "is_enabled": False,
+        "config": {
+            "conditions": ["time_skew", "ntp_no_servers", "ntp_not_running", "mount_inaccessible", *EXPIRY["conditions"]],
+            "expiry_days": 60,
+        },
+    },
     {"name": "使えない値", "rule_type": "entity_state", "config": EXPIRY},
     {"name": "スコア", "rule_type": "event_score", "config": {"threshold": 60, "cooldown_minutes": 10}},
     {

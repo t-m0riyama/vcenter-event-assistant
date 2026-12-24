@@ -235,7 +235,11 @@ export function reconcileAlertRuleDrafts(
     const current = editValuesFromRule(rule)
     const edits: Partial<EditDraft> = {}
     let conflict = false
+    // 期限の条件を外した（欄を出していない）間の日数は、利用者の変更ではない。残すと、サーバーで期限の条件が足されたときに
+    // 復活するか、競合になる。
+    const daysHidden = !hasExpiryCondition(draft.edits.conditions ?? draft.base.conditions)
     for (const field of fieldsOf(draft.edits)) {
+      if (field === 'expiry_days' && daysHidden) continue
       const mine = draft.edits[field]
       if (sameValue(mine, current[field])) continue
       if (!sameSetting(field, current[field], draft.base[field])) {

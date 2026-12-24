@@ -74,6 +74,9 @@ export async function shots(page, { base, theme, out, save }) {
     }
 
     await open(page, base)
+    const intro = page.locator('.alert-rules-panel > p.hint').first()
+    await shoot('intro', intro)
+    result.formTop = await form.evaluate((el) => el.getBoundingClientRect().top + scrollY)
     await shoot('list', page.locator('ul.alert-rules-list'))
     for (const [name, rule] of Object.entries(OTHER_ROWS)) await shoot(`row-${name}`, await openRow(page, base, rule))
     await shoot('row-state', await openRow(page, base, '時刻とマウント'))
@@ -84,6 +87,20 @@ export async function shots(page, { base, theme, out, save }) {
     if (await license.count()) {
       await license.uncheck()
       await shoot('row-expiry-removing', row)
+    }
+    const disabled = await openRow(page, base, '全部の条件')
+    const mount = disabled.getByLabel('届かないマウント')
+    if (await mount.count()) {
+      await mount.uncheck()
+      await shoot('row-disabled-removing', disabled)
+    }
+    // 使えない条件が残るルールで、別の条件を変えて保存する（誤りの印と、フォーカスの位置）。
+    const unusable = await openRow(page, base, '使えない値')
+    const skew = unusable.getByLabel('ホストの時刻のずれ')
+    if (await skew.count()) {
+      await skew.check()
+      await unusable.getByRole('button', { name: '保存' }).press('Enter')
+      await shoot('row-unusable-save', unusable)
     }
     results[width] = result
   }
