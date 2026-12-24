@@ -1028,7 +1028,7 @@ class AlertRule(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(255), unique=True, index=True)
-    rule_type: Mapped[str] = mapped_column(String(64), index=True)  # "event_score" / "metric_threshold" / "event_pattern"
+    rule_type: Mapped[str] = mapped_column(String(64), index=True)  # API の AlertRuleType
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     # critical / error / warning（運用上の重大度）
     alert_level: Mapped[str] = mapped_column(String(32), nullable=False, default="warning", index=True)
@@ -1055,7 +1055,7 @@ class AlertState(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     rule_id: Mapped[int] = mapped_column(Integer, ForeignKey("alert_rules.id", ondelete="CASCADE"))
-    state: Mapped[str] = mapped_column(String(32), index=True)  # firing / resolved / stale
+    state: Mapped[str] = mapped_column(String(32), index=True)  # firing / resolved / stale / pending（状態のアラートの 1 回目の観測）
     context_key: Mapped[str] = mapped_column(String(512), index=True)
     fired_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

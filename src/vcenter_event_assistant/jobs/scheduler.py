@@ -72,14 +72,12 @@ from vcenter_event_assistant.services.inventory import (
 )
 from vcenter_event_assistant.services.event_patterns.history import record_all_vcenters
 from vcenter_event_assistant.services.log_patterns.backfill import log_pattern_backfill
+from vcenter_event_assistant.services.state_recording import storage_mount_enabled
 from vcenter_event_assistant.services.storage_mapping import (
     storage_mapping_enabled,
     sync_storage_mapping,
 )
-from vcenter_event_assistant.services.storage_mounts import (
-    storage_mount_enabled,
-    sync_storage_mounts,
-)
+from vcenter_event_assistant.services.storage_mounts import sync_storage_mounts
 from vcenter_event_assistant.services.storage_paths import (
     storage_paths_enabled,
     sync_storage_paths,

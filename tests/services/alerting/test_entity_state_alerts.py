@@ -268,7 +268,7 @@ async def test_state_transitions(world: World, condition: str) -> None:
     await world.rule(config={"conditions": [condition]})
     for steps, expected, candidate, history in SEQUENCES:
         async with session_scope() as session:
-            for table in (AlertHistory, AlertState, InventoryEntityState, InventorySyncState, InventoryStorageSyncState):
+            for table in (AlertNotificationOutbox, AlertHistory, AlertState, InventoryEntityState, InventorySyncState, InventoryStorageSyncState):
                 await session.execute(delete(table))
         await world.rule()
         for step in steps:
@@ -480,14 +480,14 @@ async def test_mount_counts_select_the_same_rows_as_the_judgement(world: World) 
         assert (state.candidate_since is not None) is (judge_mount_row(value) is StateJudgement.NOT_MET), moid
 
 
-async def test_one_unreadable_mount_keeps_the_alert_open(world: World) -> None:
+async def test_one_unreadable_mount_is_not_a_recovery(world: World) -> None:
     await world.fire("mount_inaccessible")
-    for _ in range(2):
+    for _ in range(4):
         world.now += timedelta(minutes=10)
         await world.sync({HOST: {}})
         await world.mounts({HOST: {"CANARY-ds": CARRIED, "b": REACHED}})
         await world.evaluate()
-    assert (await world.state()).state == "firing" and (await world.state()).candidate_since is None
+    assert await world.history() == ["firing", "stale"] and (await world.state()).candidate_since is None
 
 
 # --- 外れた行の始末 ---

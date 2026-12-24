@@ -22,6 +22,9 @@ from vcenter_event_assistant.services.alerting.alert_eval_common import (
     PendingAlertNotification,
     alert_target_values,
 )
+from vcenter_event_assistant.services.alerting.alert_eval_entity_state import (
+    evaluate_entity_state_rule,
+)
 from vcenter_event_assistant.services.alerting.alert_eval_event_pattern import (
     evaluate_event_pattern_rule,
 )
@@ -47,6 +50,7 @@ logger = logging.getLogger(__name__)
 RuleEvaluator = Callable[[AlertEvaluationDeps, AlertRule], Awaitable[tuple[int, int]]]
 
 _RULE_EVALUATORS: dict[str, RuleEvaluator] = {
+    "entity_state": evaluate_entity_state_rule,
     "event_pattern": evaluate_event_pattern_rule,
     "event_score": evaluate_event_score_rule,
     "metric_threshold": evaluate_metric_threshold_rule,
