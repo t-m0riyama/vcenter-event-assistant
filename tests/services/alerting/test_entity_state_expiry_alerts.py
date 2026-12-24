@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import delete, select, update
@@ -22,7 +23,7 @@ from tests.services.alerting.test_entity_state_alerts import (
     _evaluate_while_saving,
     world,  # noqa: F401
 )
-from vcenter_event_assistant.collectors.entity_state import utc_text
+from vcenter_event_assistant.collectors.entity_state import normalize_license_assignments, utc_text
 from vcenter_event_assistant.db.models import (
     AlertHistory,
     AlertNotificationOutbox,
@@ -62,7 +63,7 @@ def lic(at: datetime | None, **extra) -> dict:
 
 async def save(
     world: World, *, certs: dict[str, object] | None = None, tls: object = CARRIED, licenses: object = CARRIED,
-    instance: str = "a", vc=VC,
+    instance: str = "a", vc=VC, summary: dict | None = None,
 ) -> None:
     """1 回の同期。``CARRIED`` は読めなかったキー（前の行が残る）。``certs`` に無いホストは消えたものとする。"""
     certs = {HOST: CARRIED} if certs is None else certs
@@ -73,7 +74,7 @@ async def save(
         VCENTER_MOID: {
             ("vcenter.certificate", ""): tls,
             **({("vcenter.license", ""): CARRIED} if licenses is CARRIED else {
-                ("vcenter.licenses", ""): {"assignments": len(licenses), "dropped": 0},
+                ("vcenter.licenses", ""): summary or {"assignments": len(licenses), "dropped": 0},
                 **{("vcenter.license", element): value for element, value in licenses.items()},
             }),
         },
@@ -137,10 +138,26 @@ SEQUENCES = [
 ]
 
 
+# ライセンスの解消だけは、2 回続けた観測で決める（``CANDIDATE`` は、解消の 1 回目が残っていること）。
+CANDIDATE = object()
+LICENSE_SEQUENCES = [
+    ("EF", "firing", "expiring", [E], CANDIDATE),
+    ("EFU", "firing", "expiring", [E], CANDIDATE),
+    ("EFUF", "resolved", None, [E, R], None),
+    ("EFEF", "firing", "expiring", [E], CANDIDATE),
+    ("XFXFX", "firing", "expired", [X], None),  # 途中の 1 回で段を消さないので、もう一度知らせない
+    ("EFX", "firing", "expired", [E, X], None),
+    ("EUUUF", "stale", "expiring", [E, "stale/expiring"], CANDIDATE),
+]
+
+
 @pytest.mark.parametrize("condition", CONDITIONS)
 async def test_expiry_transitions(world: World, condition: str) -> None:
     await world.rule(config={"conditions": [condition]})
-    for steps, state, stage, history in SEQUENCES:
+    cases = [(*case, None) for case in SEQUENCES]
+    if condition == "license":
+        cases = [(steps.replace("F", "FF"), *rest) for steps, *rest in cases] + LICENSE_SEQUENCES
+    for steps, state, stage, history, candidate in cases:
         async with session_scope() as session:
             for table in (AlertNotificationOutbox, AlertHistory, AlertState, InventoryEntityState, InventorySyncState):
                 await session.execute(delete(table))
@@ -151,8 +168,8 @@ async def test_expiry_transitions(world: World, condition: str) -> None:
             await observe(world, condition, world.now + left, read=step != "U")
             await world.evaluate()
         found = list((await world.states()).values())
-        assert [(row.state, row.stage, row.candidate_since) for row in found] == (
-            [(state, stage, None)] if state else []
+        assert [(row.state, row.stage, row.candidate_since is not None) for row in found] == (
+            [(state, stage, candidate is CANDIDATE)] if state else []
         ), steps
         assert await rows(world) == history, steps
 
@@ -200,7 +217,9 @@ async def test_days_come_from_the_rule_or_the_setting(world: World) -> None:
     await world.evaluate()
     assert "残り 20 日。しきい値 21 日" in (await world.mails())[-1][1]
     await world.rule(config={**condition, "expiry_days": 19})
-    await world.evaluate()
+    await world.evaluate(10)
+    await observe(world, "license", expires)
+    await world.evaluate(10)
     assert await rows(world) == [E, R]
     body = (await world.mails())[-1][1]
     assert f"期限: {expires:%Y-%m-%d %H:%M:%S} UTC" in body and "しきい値 19 日" in body
@@ -238,17 +257,21 @@ async def test_unusual_values_are_unknown_and_do_not_stop_the_rule(world: World)
 async def test_rows_and_texts_for_each_target(world: World) -> None:
     await world.rule(config={"conditions": CONDITIONS})
     near, past = world.now + NEAR, world.now - NEAR
-    await save(
-        world, certs={HOST: cert(near), "host-2": cert(None, "expired"), "host-3": cert(None, "expiring")}, tls={"not_after": utc_text(near), "source": "tls_peer"},
+    values = dict(
+        certs={HOST: cert(near), "host-2": cert(None, "expired"), "host-3": cert(None, "expiring")}, tls={"not_after": utc_text(near), "source": "tls_peer"},
         licenses={
             INSTANCE: lic(past, target="vcenter", entity_name="CANARY-display", license_name="vCenter Standard"),
-            HOST: lic(near, license_name="Evaluation Mode", evaluation=True),
+            HOST: lic(near, license_name="Evaluation Mode", evaluation=True),  # 同じホストの 2 件は、1 件にまとめる
             f"{HOST}#2": lic(near, license_name="vSAN"),
             "domain-c1": lic(near, target="cluster", entity_name="cl01"),
             "99999999-2222-3333-4444-555555555555": lic(near, target="other", entity_name="別の製品"),
             "88888888-2222-3333-4444-555555555555": lic(near, target="other", entity_name="88888888-2222-3333-4444-555555555555"),
         },
     )
+    await save(world, **values)
+    await world.evaluate()
+    world.now += timedelta(minutes=10)  # vCenter の判定だけの証明書は、2 回目の観測で発火する
+    await save(world, **values)
     await world.evaluate()
     states = await world.states()
     prefix = f"{VC}:{VCENTER_MOID}"
@@ -259,7 +282,6 @@ async def test_rows_and_texts_for_each_target(world: World) -> None:
         f"{prefix}:vcenter_certificate": (None, None, "vcenter_certificate", "expiring", "vc01"),
         f"{prefix}:license:{INSTANCE}": (None, None, "license", "expired", "vc01"),
         f"{prefix}:license:{HOST}": (HOST, "esx01", "license", "expiring", "esx01（vc01）"),
-        f"{prefix}:license:{HOST}#2": (HOST, "esx01", "license", "expiring", "esx01（vc01）"),
         f"{prefix}:license:domain-c1": ("domain-c1", "cl01", "license", "expiring", "cl01（vc01）"),
         f"{prefix}:license:99999999-2222-3333-4444-555555555555": (None, None, "license", "expiring", "別の製品（vc01）"),
         f"{prefix}:license:88888888-2222-3333-4444-555555555555": (None, None, "license", "expiring", "vc01"),
@@ -279,8 +301,10 @@ async def test_rows_and_texts_for_each_target(world: World) -> None:
         f"{VC}:host-3:host_certificate": ("期限が近づいています\n期限: 不明（vCenter の判定）",),
         f"{prefix}:vcenter_certificate": ("条件: vCenter の証明書の期限（vcenter_certificate）", "接続の相手の証明書", "負荷分散装置"),
         f"{prefix}:license:{INSTANCE}": ("期限が切れています", "ライセンス: vCenter Standard", "割り当て先: vCenter"),
-        f"{prefix}:license:{HOST}": ("ライセンス: Evaluation Mode（評価版）", "割り当て先: ホスト esx01"),
-        f"{prefix}:license:{HOST}#2": ("ライセンス: vSAN\n",),
+        f"{prefix}:license:{HOST}": (
+            "ライセンス: Evaluation Mode（評価版）", "割り当て先: ホスト esx01",
+            f"同じ割り当て先で、期限が近いか切れたライセンス:\n- vSAN（期限: {near:%Y-%m-%d %H:%M:%S} UTC）",
+        ),
         f"{prefix}:license:domain-c1": ("割り当て先: クラスタ cl01",),
         f"{prefix}:license:99999999-2222-3333-4444-555555555555": ("割り当て先: 別の製品",),
         f"{prefix}:license:88888888-2222-3333-4444-555555555555": ("割り当て先: 名前を読めません",),
@@ -306,7 +330,9 @@ async def test_replaced_certificate_and_license_resolve_the_same_row(world: Worl
     await save(world, certs={HOST: cert(world.now - NEAR)}, licenses={HOST: lic(world.now + NEAR, evaluation=True)})
     await world.evaluate(10)
     await save(world, certs={HOST: cert(world.now + FAR)}, licenses={HOST: lic(None, license_name="Enterprise Plus")})
-    assert await world.evaluate(10) == (0, 2)
+    assert await world.evaluate(10) == (0, 1)  # ライセンスは、もう 1 回続けて読めてから
+    await save(world, certs={HOST: cert(world.now + FAR)}, licenses={HOST: lic(None, license_name="Enterprise Plus")})
+    assert await world.evaluate(10) == (0, 1)
     assert sorted(await rows(world)) == [X, E, R, R]
     bodies = "\n".join(body for _, body in (await world.mails())[2:])
     assert "ライセンス: Enterprise Plus" in bodies and "期限: なし" in bodies
@@ -371,10 +397,186 @@ async def test_saves_that_land_while_reading_the_licenses(world: World, monkeypa
     if before == 4:  # 読み終えた後の保存は、次の評価で見る
         assert ((await world.state()).state, await rows(world)) == ("firing", [E])
         await world.evaluate(10)
+    if change == "renewed":  # ライセンスの解消は、2 回続けた観測で決める
+        assert ((await world.state()).state, await rows(world)) == ("firing", [E])
+        world.now += timedelta(minutes=10)
+        await save(world, licenses={HOST: lic(world.now + FAR), "host-2": lic(world.now + FAR)})
+        await world.evaluate(10)
     assert ((await world.state()).state, await rows(world)) == expected
 
 
+# --- 収集の応答の揺れ（PR C2 のレビューで再現した場面） ---
+
+
+def assigned(name: str | None, at: datetime | None = None, *, entity: str | None = HOST, props: bool = True, info: bool = True):
+    """``QueryAssignedLicenses`` の 1 件。``props`` は properties が、``info`` は assignedLicense が返ったか。"""
+    properties = [SimpleNamespace(key="ProductName", value="x"), *([SimpleNamespace(key="expirationDate", value=at)] if at else [])]
+    return SimpleNamespace(entityId=entity, entityDisplayName="esx01", properties=None, assignedLicense=SimpleNamespace(
+        name=name, editionKey="esx.ent", properties=properties if props else None,
+    ) if info else None)
+
+
+async def assign(world: World, *assignments) -> None:
+    """応答を、収集の正規化に通して保存し、評価する。"""
+    reading = normalize_license_assignments(assignments, instance_uuid=INSTANCE, entity_types={HOST: "HostSystem"})
+    await save(world, licenses=reading.values, summary=reading.summary)
+    await world.evaluate(10)
+
+
+async def test_another_license_on_the_same_host_does_not_hide_or_repeat_the_expired_one(world: World) -> None:
+    """2 件目からの要素（``#2``）は名前の順番で、同じ物の印ではない。1 件 → 2 件 → 1 件でも、鍵と知らせは変わらない。"""
+    await world.rule(config={"conditions": ["license"]})
+    expired, perpetual = assigned("M", world.now - NEAR), assigned("A")
+    for step in ([expired], [expired, perpetual], [perpetual, expired], [expired], [expired, perpetual]):
+        await assign(world, *step)
+        assert await rows(world) == [X]
+    for _ in range(2):
+        await assign(world, perpetual)
+    assert await rows(world) == [X, R]
+
+
+async def test_removing_the_first_of_two_licenses_does_not_notify_again(world: World) -> None:
+    await world.rule(config={"conditions": ["license"]})
+    first, second = assigned("A", world.now + NEAR), assigned("M", world.now - NEAR)
+    await assign(world, first, second)
+    before = await rows(world)
+    for _ in range(2):
+        await assign(world, second)
+    assert await rows(world) == before == [X]
+
+
+async def test_order_of_licenses_with_the_same_name_does_not_matter(world: World) -> None:
+    await world.rule(config={"conditions": ["license"]})
+    pair = [assigned("M", world.now - NEAR), assigned("M", world.now + FAR)]
+    for _ in range(4):
+        await assign(world, *pair)
+        pair.reverse()
+    assert await rows(world) == [X]
+
+
+async def test_missing_license_details_are_not_a_recovery(world: World) -> None:
+    await world.rule(config={"conditions": ["license"]})
+    expired = assigned("M", world.now - NEAR)
+    await assign(world, expired)
+    for broken in (assigned("M", info=False), assigned("M", props=False), assigned("M")):
+        await assign(world, broken)
+        await assign(world, expired)
+    assert await rows(world) == [X]
+    for _ in range(3):  # ライセンスそのものが返らない間は、何回続いても不明
+        await assign(world, assigned("M", info=False))
+    assert await rows(world) == [X, "stale/expired"]
+    for _ in range(2):  # 無期限のライセンスとは、続けて読めたことで見分ける
+        await assign(world, assigned("Enterprise"))
+    assert await rows(world) == [X, "stale/expired", R]
+
+
+async def test_one_unreadable_license_keeps_the_group_unknown(world: World) -> None:
+    """切れたほうだけを読めない回が続いても、もう 1 つの期限が先だからといって回復にはしない。"""
+    await world.rule(config={"conditions": ["license"]})
+    far = assigned("A", world.now + FAR)
+    await assign(world, far, assigned("M", world.now - NEAR))
+    for _ in range(2):
+        await assign(world, far, assigned("M", info=False))
+    assert await rows(world) == [X]
+
+
+async def test_many_licenses_are_cut_in_the_text(world: World) -> None:
+    await world.rule(config={"conditions": ["license"]})
+    await assign(world, *(assigned(f"L{n:02}", world.now + timedelta(days=1, minutes=n)) for n in range(15)))
+    [(_, body)] = await world.mails()
+    assert "ライセンス: L00\n" in body and body.count("- L") == 10 and "- ほか 4 件" in body
+
+
+async def test_partial_answer_for_two_licenses_is_not_a_recovery(world: World) -> None:
+    await world.rule(config={"conditions": ["license"]})
+    expired, far = assigned("M", world.now - NEAR), assigned("A", world.now + FAR)
+    for step in ([expired, far], [far], [expired, far]):
+        await assign(world, *step)
+    assert await rows(world) == [X]
+
+
+async def test_status_without_the_date_needs_two_observations(world: World) -> None:
+    """期限が 200 日先でも、vCenter の判定は（既定で 240 日前から）expiring。notAfter が 1 回欠けただけで発火しない。"""
+    await world.rule(config={"conditions": ["host_certificate"]})
+    far, near, past = world.now + timedelta(days=200), world.now + NEAR, world.now - NEAR
+
+    async def read(at: datetime | None, status: str) -> list[str]:
+        await save(world, certs={HOST: cert(at, status)})
+        await world.evaluate(10)
+        return await rows(world)
+
+    for _ in range(2):
+        assert await read(far, "expiring") == []
+        assert await read(None, "expiring") == []
+    assert await read(far, "expiring") == []
+    await read(None, "expiring")
+    await world.rule()
+    await world.evaluate()  # 同じ観測をもう一度評価しても、2 回目には数えない
+    assert await rows(world) == []
+    assert await read(None, "expiring") == [E]
+    assert await read(None, "expired") == [E]  # 段の進みも 2 回
+    assert await read(None, "expiring") == [E]
+    assert await read(None, "expired") == [E]
+    assert await read(None, "expired") == [E, X]
+    assert await read(None, "expiring") == [E, X]
+    assert await read(None, "good") == [E, X]  # 不明
+    assert await read(past, "expired") == [E, X]  # status だけの回で段を戻さないので、また知らせない
+    assert await read(far, "expiring") == [E, X, R]  # 期限を読めれば、1 回で決める
+    assert await read(near, "good") == [E, X, R, E]
+    assert await read(None, "expired") == [E, X, R, E]
+    assert await read(near, "good") == [E, X, R, E]
+
+
+async def test_date_read_after_the_status_fires_at_once(world: World) -> None:
+    await world.rule(config={"conditions": ["host_certificate"]})
+    await save(world, certs={HOST: cert(None, "expiring")})
+    await world.evaluate(10)
+    await save(world, certs={HOST: cert(world.now + NEAR)})
+    await world.evaluate(10)
+    assert await rows(world) == [E]
+
+
+@pytest.mark.parametrize("summary", [{"skipped": 1, "dropped": 0}, {"skipped": 0, "dropped": 1}])
+async def test_incomplete_list_is_not_taken_as_removed(world: World, summary: dict) -> None:
+    await world.rule(config={"conditions": ["license"]})
+    await save(world, licenses={HOST: lic(world.now + NEAR)})
+    await world.evaluate(10)
+    await save(world, licenses={"host-0": lic(world.now + FAR)}, summary=summary)
+    assert await world.evaluate(10) == (0, 0)
+    assert (await world.state()).state == "firing"
+
+
+@pytest.mark.parametrize("condition", CONDITIONS)
+async def test_stale_text_has_the_last_expiry(world: World, condition: str) -> None:
+    await world.rule(config={"conditions": [condition]})
+    for left, passed in ((timedelta(minutes=15), True), (NEAR, False)):
+        expires = world.now + left
+        await observe(world, condition, expires)
+        await world.evaluate(10)
+        for _ in range(3):
+            await observe(world, condition, None, read=False)
+            await world.evaluate(10)
+        subject, body = (await world.mails())[-1]
+        line = f"最後に読めた期限: {expires:%Y-%m-%d %H:%M:%S} UTC{'（過ぎています）' if passed else ''}"
+        assert subject.startswith("[STALE]") and "期限" not in subject and line in body.splitlines()
+        for _ in range(2):
+            await observe(world, condition, world.now + FAR)
+            await world.evaluate(10)
+
+
 # --- 外れた行の始末と、消えた値 ---
+
+
+async def test_removed_license_is_closed_even_if_the_next_read_fails(world: World) -> None:
+    """外れたことは、最後に読めた一覧で分かっている。次の回を読めなくても、不明にはしない。"""
+    await world.rule(config={"conditions": ["license"]})
+    await save(world, licenses={HOST: lic(world.now + NEAR), "host-2": lic(world.now + FAR)})
+    await world.evaluate(10)
+    await save(world, licenses={"host-2": lic(world.now + FAR)})
+    world.now += timedelta(minutes=1)
+    await save(world)
+    assert await world.evaluate(10) == (0, 1)
+    assert await rows(world) == [E]
 
 
 async def test_removed_license_closes_silently_and_an_empty_answer_waits_once(world: World) -> None:
@@ -433,19 +635,6 @@ async def test_unread_values_after_the_vcenter_was_replaced_are_unknown(world: W
     subject, body = (await world.mails())[-1]
     assert subject.startswith("[STALE][warning] 状態 - ") and str(VC) not in body
     assert "期限を読めない場合を含みます" in body
-
-
-async def test_dropped_assignments_are_not_taken_as_removed(world: World) -> None:
-    await world.rule(config={"conditions": ["license"]})
-    await save(world, licenses={HOST: lic(world.now + NEAR)})
-    await world.evaluate(10)
-    await save(world, licenses={"host-0": lic(world.now + FAR)})
-    async with session_scope() as session:  # 件数の上限で、記録しなかった割り当てがある
-        await session.execute(update(InventoryEntityState).where(InventoryEntityState.key == "vcenter.licenses").values(
-            value={"assignments": 5001, "dropped": 1},
-        ))
-    assert await world.evaluate(10) == (0, 0)
-    assert (await world.state()).state == "firing"
 
 
 @pytest.mark.parametrize(("change", "left"), [

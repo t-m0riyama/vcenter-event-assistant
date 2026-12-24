@@ -94,7 +94,7 @@ async def test_expiry_rows_reach_every_reader_without_the_ids(client: AsyncClien
     history = (await _get(client, "/api/alerts/history"))["items"]
     assert sorted((r["condition"], r["stage"], r["target_label"], r["entity_moid"] or "") for r in history) == sorted([
         ("host_certificate", "expired", host[2], "host-1"), ("vcenter_certificate", "expiring", "vc01", ""),
-        ("license", "expiring", host[2], "host-1"), ("license", "expiring", host[2], "host-1"),
+        ("license", "expiring", host[2], "host-1"),
         ("license", "expiring", "vc01", ""), ("license", "expiring", "vc01", ""),
         ("license", "expiring", "secret-product（vc01）", ""), ("license", "expiring", "secret-cluster（vc01）", "domain-c77"),
     ])
@@ -110,15 +110,15 @@ async def test_expiry_rows_reach_every_reader_without_the_ids(client: AsyncClien
         ("vc01", "domain-c77", "secret-cluster（vc01）"),
     }
     attention = await _get(client, "/api/dashboard/attention", fired_after_id=0)
-    assert (attention["firing_alerts"], attention["new_fired"]["total"]) == (8, 8)
+    assert (attention["firing_alerts"], attention["new_fired"]["total"]) == (7, 7)
     shown += [item[key] for item in attention["new_fired"]["items"] for key in ("target_label", "condition") if key in item]
     entity = await _get(client, "/api/entities/alerts", vcenter_id=str(fired), entity_moid="host-1")
     assert sorted((item["condition"], item["stage"]) for item in entity["items"]) == [
-        ("host_certificate", "expired"), ("license", "expiring"), ("license", "expiring"),
+        ("host_certificate", "expired"), ("license", "expiring"),
     ]
 
     items = (await _timeline(client, vcenter_id=str(fired)))["items"]
-    assert len(items) == 8 and not any(item["ref"].get("event_type") for item in items)
+    assert len(items) == 7 and not any(item["ref"].get("event_type") for item in items)
     shown += [text for item in items for text in (item["title"], item["detail"])]
 
     async with session_scope() as session:
@@ -134,8 +134,8 @@ async def test_expiry_rows_reach_every_reader_without_the_ids(client: AsyncClien
         (str(fired), "host-1"), (str(fired), None), (str(fired), "domain-c77"),
     }
     details = [s.trigger_evidence["details"] for s in snapshots]
-    # 同じホストの 2 件の割り当ては、本文のライセンスの名前で見分ける
-    assert {"CANARY-license" in text for text in details} == {True, False} and any("CANARY-second" in text for text in details)
+    # 同じホストの 2 件の割り当ては 1 件にまとめ、本文に両方の名前を書く
+    assert [("CANARY-license" in text, "CANARY-second" in text) for text in details if "ホスト esx01" in text] == [(True, True)]
     shown += [s.operator_note for s in snapshots]
 
     response = await client.post("/api/incidents", json={"title": "t", "alerts": [
@@ -144,10 +144,9 @@ async def test_expiry_rows_reach_every_reader_without_the_ids(client: AsyncClien
     assert response.status_code == 201, response.text
     incident = response.json()["incident"]
     copies = sorted((copy["entity_name"], copy["condition"], copy["stage"]) for copy in incident["alerts"])
-    # 限界: 写しにはライセンスを見分ける列が無いので、同じ対象の割り当ては同じ表示になる（計画書 2.3 の「C2 で決めたこと」）
     assert copies == sorted([
         ("esx01", "host_certificate", "expired"), ("vc01", "vcenter_certificate", "expiring"),
-        *[("esx01", "license", "expiring"), ("vc01", "license", "expiring")] * 2,
+        ("esx01", "license", "expiring"), *[("vc01", "license", "expiring")] * 2,
         ("secret-product（vc01）", "license", "expiring"), ("secret-cluster", "license", "expiring"),
     ])
     export = await client.get(f"/api/incidents/{incident['id']}/export", params={"format": "zip"})
@@ -170,7 +169,7 @@ async def test_expiry_rows_reach_every_reader_without_the_ids(client: AsyncClien
         str(fired), INSTANCE, OTHER, "ServiceInstance", "vc01", "esx01", "host-1", "secret-", "domain-c77", "88888888", "CANARY", "stage", "expir", "期限", "ライセンス",
         "条件", "entity_state", *CONDITIONS, *(row["context_key"] for row in history),
     ) if text in sent]
-    assert len(payload["alerts"]) == 8
+    assert len(payload["alerts"]) == 7
 
 
 async def test_mock_sync_fires_the_expiry_rule(client: AsyncClient) -> None:

@@ -1,8 +1,8 @@
 """状態のアラート（``rule_type: "entity_state"``）の評価（Issue #576 の計画書 2.3・2.6）。
 
 対象と条件の組ごとに 1 行を持つ。判定は ``entity_state_alert_source`` が、該当・非該当・不明の 3 つで返す。時刻の差・NTP・
-届かないマウントは、発火も解消も **2 回続けた観測**で同じ判定になってから行う。証明書とライセンスの期限は揺れないので 1 回で
-決め、段（近い → 切れた）が進んだらもう一度知らせる。不明では何も変えず、続けば ``stale`` にする。行は ``notify_rules`` の
+届かないマウントは、発火も解消も **2 回続けた観測**で同じ判定になってから行う。証明書とライセンスの期限は、日付を読めれば 1 回で
+決め、段（近い → 切れた）が進んだらもう一度知らせる。例外は、日付の無いホストの証明書の該当と、ライセンスの解消。不明では何も変えず、続けば ``stale`` にする。行は ``notify_rules`` の
 関数だけで変える（版の比較をすり抜けないため）。
 """
 
@@ -75,6 +75,7 @@ _STALE_NOTES = {
     MOUNT_CONDITION: "vCenter のマウントの記録が 1 件も無い場合を含みます",
     **dict.fromkeys(EXPIRY_CONDITIONS, "期限を読めない場合を含みます"),
 }
+_MAX_LICENSES_IN_TEXT = 10
 _ASSIGNEE_KINDS = {"host": "ホスト ", "cluster": "クラスタ "}
 
 
@@ -132,10 +133,17 @@ def _expiry_text(condition: str, seen: ConditionState, days: int) -> str:
     else:
         # 期限の無いライセンスか、notAfter が無く vCenter の判定だけがあるホストの証明書。
         text += "\n期限: 不明（vCenter の判定）" if seen.expiry.stage else "\n期限: なし"
-    if seen.license is not None:
-        text += f"\nライセンス: {seen.license.name or '名前を読めません'}{'（評価版）' if seen.license.evaluation else ''}"
-        kind, assignee = seen.license.assignee_kind, seen.license.assignee or "名前を読めません"
+    if seen.licenses:
+        names = [f"{item.name or '名前を読めません'}{'（評価版）' if item.evaluation else ''}" for item in seen.licenses]
+        kind, assignee = seen.assignee_kind, seen.assignee or "名前を読めません"
+        text += f"\nライセンス: {names[0]}"
         text += f"\n割り当て先: {'vCenter' if kind == 'vcenter' else _ASSIGNEE_KINDS.get(kind or '', '') + assignee}"
+        others = list(zip(names, seen.licenses, strict=True))[1:]
+        if others:
+            text += "\n同じ割り当て先で、期限が近いか切れたライセンス:"
+            text += "".join(f"\n- {name}（期限: {_utc_text(item.expires_at)}）" for name, item in others[:_MAX_LICENSES_IN_TEXT])
+            if len(others) > _MAX_LICENSES_IN_TEXT:
+                text += f"\n- ほか {len(others) - _MAX_LICENSES_IN_TEXT} 件"
     if condition == "vcenter_certificate":
         text += "\n接続の相手の証明書です。間に負荷分散装置などがあれば、その証明書かもしれません"
     return text
@@ -227,7 +235,7 @@ def _stage_advanced(before: str | None, after: str | None) -> bool:
 
 def _label(seen: ConditionState, entity_name: str | None) -> str:
     """件名などに出す表記。moid の無い対象は、割り当て先の名前か vCenter の名前だけにする。"""
-    assignee = seen.license.assignee if seen.license and seen.license.assignee_kind != "vcenter" else None
+    assignee = seen.assignee if seen.assignee_kind != "vcenter" else None
     name = entity_name or seen.entity_moid or assignee
     return f"{name}（{seen.vcenter_name}）" if name else seen.vcenter_name
 
@@ -267,15 +275,15 @@ async def _evaluate(
         session, rule, [key for key, (_, seen) in units.items() if seen.judgement is StateJudgement.MET],
     )
     firing: list[FiringCandidate] = []
-    going_stale: list[tuple[AlertState, str, timedelta]] = []
+    going_stale: list[tuple[AlertState, str, timedelta, datetime | None]] = []
 
-    def keep_unknown(state: AlertState, condition: str) -> None:
+    def keep_unknown(state: AlertState, condition: str, last_expiry: datetime | None = None) -> None:
         # ``pending`` には期限を付けない。付けると、時々しか読めないホストが、該当し続けても発火しなくなる。
         if state.state == "firing":
             limit = mount_max_age if condition == MOUNT_CONDITION else sync_max_age
             since = max(as_utc(state.last_judged_at or state.fired_at), _PROCESS_STARTED_AT)
             if now - since >= limit:
-                going_stale.append((state, condition, limit))
+                going_stale.append((state, condition, limit, last_expiry))
 
     # 判定の対象から外れた行を、先に知らせずに解消する。後にすると、不明として ``stale`` を知らせてしまう。
     # 種類を変えたルールに残った、対象を列に持たない行もここで閉じる。
@@ -283,7 +291,7 @@ async def _evaluate(
     for state in [state for key, state in states.items() if key not in units]:
         removed_hosts = unread_licenses.get(state.vcenter_id) if state.vcenter_id else None
         if state.condition == LICENSE_CONDITION and removed_hosts is not None and state.entity_moid not in removed_hosts:
-            keep_unknown(state, LICENSE_CONDITION)  # 一覧を読めていないので、割り当てが外れたのかは分からない
+            keep_unknown(state, LICENSE_CONDITION)  # 一覧がそろっていないので、割り当てが外れたのかは分からない
         else:
             gone.append(state)
     resolutions = await close_rows_silently(deps, session, rule, gone)
@@ -297,19 +305,32 @@ async def _evaluate(
         name = (seen.entity_name or state.entity_name) if seen.entity_moid else None
         label = _label(seen, name)
         if seen.judgement is StateJudgement.UNKNOWN or _is_before_the_record(state, seen):
-            keep_unknown(state, condition)
+            keep_unknown(state, condition, seen.last_expiry)
             continue
 
-        # 期限は時刻が進むだけで揺れないので、1 回の観測で決める。
-        at_once = condition in EXPIRY_CONDITIONS
+        # 期限は時刻が進むだけで揺れないので、1 回の観測で決める。例外は 2 つ。ホストの証明書の日付が無く、vCenter の
+        # 判定だけで該当にしたとき（日数の基準が違うので、日付が 1 回欠けただけで発火しないように）と、ライセンスの
+        # 解消（中身や一部の割り当てが欠けて返ると「期限なし」に見えるので）。
+        is_expiry = condition in EXPIRY_CONDITIONS
         stage = seen.expiry.stage if seen.expiry else None
+        met_at_once = is_expiry and seen.expiry is not None and seen.expiry.expires_at is not None
+        resolved_at_once = is_expiry and condition != LICENSE_CONDITION
         observed = {
             "last_judged_at": seen.observed_at, "entity_moid": seen.entity_moid, "entity_name": name,
             "resource_label": label, "stage": stage,
         }
         context = {"resource_label": label, "details": _details(condition, seen, expiry_days)}
         if seen.judgement is StateJudgement.MET:
-            if state.state in ("firing", "stale") and _stage_advanced(state.stage, stage):
+            if (
+                state.state in ("firing", "stale") and stage != state.stage and not met_at_once
+                and not (state.candidate_since is not None and _is_next_observation(state, seen))
+            ):
+                # 日付の無い 1 回目では、段を進めも戻しもしない（戻すと、日付を読めたときにもう一度知らせてしまう）。
+                since = as_utc(state.candidate_since) if state.candidate_since else seen.observed_at
+                await _write_changes(session, state, {
+                    **observed, "state": "firing", "stage": state.stage, "candidate_since": since,
+                })
+            elif state.state in ("firing", "stale") and _stage_advanced(state.stage, stage):
                 # 発火の時刻も進める。履歴・タイムライン・スナップショットの時刻になるため。``stale`` の間に進んだときも、
                 # まだ知らせていないので知らせる。
                 firing.append(FiringCandidate(
@@ -318,13 +339,13 @@ async def _evaluate(
             elif state.state in ("firing", "stale"):
                 # ``stale`` から戻るときは知らせない。同期が止まるたびに、ホストの数だけ 2 通ずつ出るのを避ける。
                 await _write_changes(session, state, {**observed, "state": "firing", "candidate_since": None})
-            elif state.state != "pending" and not at_once:
+            elif state.state != "pending" and not met_at_once:
                 # 1 回目の観測。発火の時刻はまだ無いので、観測の時刻を仮に入れる（列は NULL を許さない）。
                 await write_state(session, state, {
                     **observed, "state": "pending", "fired_at": seen.observed_at, "candidate_since": seen.observed_at,
                     "resolved_at": None,
                 })
-            elif at_once or _is_next_observation(state, seen):
+            elif met_at_once or _is_next_observation(state, seen):
                 firing.append(FiringCandidate(
                     state, "new", {**observed, "fired_at": now, "candidate_since": None}, context,
                 ))
@@ -333,31 +354,43 @@ async def _evaluate(
                 **observed, "state": "resolved", "resolved_at": now, "candidate_since": None,
             })
         elif state.state in ("firing", "stale"):
-            if state.candidate_since is None and not at_once:
-                await write_state(session, state, {**observed, "candidate_since": seen.observed_at})
-            elif at_once or _is_next_observation(state, seen):
+            # 解消するまでは段を残す（消すと、該当に戻ったときに、段が進んだとみなしてもう一度知らせてしまう）。
+            if state.candidate_since is None and not resolved_at_once:
+                await write_state(session, state, {
+                    **observed, "stage": state.stage, "candidate_since": seen.observed_at,
+                })
+            elif resolved_at_once or _is_next_observation(state, seen):
                 resolutions += 1
                 await register_closing(
                     deps, session, rule, state, to="resolved", extra_context=context,
                     values={**observed, "candidate_since": None},
                 )
             else:
-                await _write_changes(session, state, observed)
+                await _write_changes(session, state, {**observed, "stage": state.stage})
     notified = await stale_already_notified(
-        session, rule.id, [state for state, _, _ in going_stale], batch_size=IN_CHUNK_SIZE,
+        session, rule.id, [state for state, _, _, _ in going_stale], batch_size=IN_CHUNK_SIZE,
     )
-    for state, condition, limit in going_stale:
+    for state, condition, limit, last_expiry in going_stale:
         if state.context_key in notified:
             # 同じ発火の中の 2 回目から。読めたり読めなかったりするホストで、繰り返し知らせない。
             await write_state(session, state, {"state": "stale", "candidate_since": None})
         else:
-            await _to_stale(deps, session, rule, state, condition, limit)
+            await _to_stale(deps, session, rule, state, condition, limit, _last_expiry_text(condition, last_expiry, now))
     return len(units), await register_firings(deps, session, rule, firing), resolutions
+
+
+def _last_expiry_text(condition: str, at: datetime | None, now: datetime) -> str:
+    """読めない間に切れても「切れた」とは知らせない（替えたのかもしれない）ので、``stale`` の本文に期限を書く。"""
+    if condition not in EXPIRY_CONDITIONS:
+        return ""
+    if at is None:
+        return "\n最後に読めた期限: 記録に残っていません"
+    return f"\n最後に読めた期限: {_utc_text(at)}{'（過ぎています）' if at < now else ''}"
 
 
 async def _to_stale(
     deps: AlertEvaluationDeps, session: AsyncSession, rule: AlertRule, state: AlertState, condition: str,
-    limit: timedelta,
+    limit: timedelta, note: str,
 ) -> None:
     minutes = round(limit / timedelta(minutes=1))
     await register_closing(
@@ -365,6 +398,6 @@ async def _to_stale(
         extra_context={
             "resource_label": state.resource_label,
             "stale_reason": f"{minutes} 分以上、状態を判定できていません。{_STALE_NOTES[condition]}",
-            "details": f"{_condition_text(condition)}\n最後に判定できた観測: {_utc_text(state.last_judged_at)}",
+            "details": f"{_condition_text(condition)}\n最後に判定できた観測: {_utc_text(state.last_judged_at)}{note}",
         },
     )

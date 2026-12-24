@@ -200,23 +200,29 @@ class ExpiryJudgement:
     days_left: int | None = None
 
 
+def expiry_date(condition: str, value: StateValue) -> datetime | None:
+    """記録した期限の時刻。期限が無いか、読めなければ None。"""
+    if condition != LICENSE_CONDITION:
+        return parse_time(text_field(value, "not_after"))
+    return parse_time(text_field(value, "expires_at")) if text_field(value, "expiration") == "date" else None
+
+
 def judge_expiry(condition: str, value: StateValue, now: datetime, warn_days: int) -> ExpiryJudgement:
     """証明書かライセンス（``EXPIRY_CONDITIONS``）の期限が近いか、切れたか。
 
     期限があれば、期限と日数だけで決める（vCenter の ``status`` は使わない。vCenter の ``expiring`` は既定で 240 日前からで、
     別の基準のため）。ホストの証明書で期限が無く、vCenter が ``expired``・``expiring`` と判定しているものは、取りこぼさない
-    よう該当にする。期限の無いライセンス（``none``）は非該当、読めないもの（``unreadable``、型違い）は不明。
+    よう該当にする（このとき ``expires_at`` は None）。期限の無いライセンス（``none``）は非該当、読めないもの
+    （``unreadable``、型違い）は不明。収集は、ライセンスの中身が返らなかった割り当ても ``none`` と記録するので、名前も
+    エディションも無ければ不明にする。
     """
-    if condition == LICENSE_CONDITION:
-        expiration = text_field(value, "expiration")
-        if expiration == "none":
-            return ExpiryJudgement(StateJudgement.NOT_MET)
-        expires_at = parse_time(text_field(value, "expires_at")) if expiration == "date" else None
-    else:
-        expires_at = parse_time(text_field(value, "not_after"))
+    expires_at = expiry_date(condition, value)
     if expires_at is not None:
         days_left, stage = expiry_state(expires_at, now, warn_days)
         return ExpiryJudgement(_judge(stage is not None), stage, expires_at, days_left)
+    if condition == LICENSE_CONDITION and text_field(value, "expiration") == "none":
+        known = text_field(value, "license_name") or text_field(value, "edition_key")
+        return ExpiryJudgement(StateJudgement.NOT_MET if known else StateJudgement.UNKNOWN)
     status = text_field(value, "status") if condition == "host_certificate" else None
     if status in EXPIRY_STAGES:
         return ExpiryJudgement(StateJudgement.MET, cast(ExpiryStage, status))

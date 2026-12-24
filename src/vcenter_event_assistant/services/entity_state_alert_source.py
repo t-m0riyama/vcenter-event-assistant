@@ -35,6 +35,7 @@ from vcenter_event_assistant.services.entity_state_judgement import (
     StateJudgement,
     count_field,
     flag_field,
+    expiry_date,
     judge_expiry,
     judge_mount_inaccessible,
     judge_ntp_no_servers,
@@ -57,18 +58,17 @@ _EXPIRY_KEYS = {
     LICENSE_CONDITION: "vcenter.license",
 }
 _LICENSES_KEY = "vcenter.licenses"  # ライセンスの割り当ての一覧を読めたかの印（件数の要約）
-_DUPLICATE_SUFFIX = re.compile(r"#\d+$")  # 同じ割り当て先の 2 件目からに、収集が付ける
+# 同じ割り当て先の 2 件目からに、収集が付ける。名前の順番で、同じライセンスの印ではない（増減で別のライセンスに移る）。
+_DUPLICATE_SUFFIX = re.compile(r"#\d+$")
 
 
 @dataclass(frozen=True)
 class LicenseText:
-    """通知に書く、ライセンスの名前と割り当て先。"""
+    """通知に書く、1 つのライセンス。"""
 
     name: str | None
     evaluation: bool
-    # host・cluster・vcenter・other
-    assignee_kind: str | None
-    assignee: str | None
+    expires_at: datetime | None
 
 
 @dataclass(frozen=True)
@@ -91,17 +91,23 @@ class ConditionState:
     threshold_seconds: int | None = None
     inaccessible_mounts: int = 0
     expiry: ExpiryJudgement | None = None
-    license: LicenseText | None = None
+    # 最後に読めた期限。持ち越した値と古い値からも取る（判定には使わない）。
+    last_expiry: datetime | None = None
+    # ライセンスだけ: 割り当て先の種類（host・cluster・vcenter・other）と名前、該当するライセンス（期限の早い順。
+    # 該当が無ければ、最も早く切れる 1 つ）。
+    assignee_kind: str | None = None
+    assignee: str | None = None
+    licenses: tuple[LicenseText, ...] = ()
 
 
-# 鍵の元: (vCenter, 状態の行の moid, 条件の ID, ライセンスの割り当て先の要素)。割り当て先の種類は回によって分からないことがある
+# 鍵の元: (vCenter, 状態の行の moid, 条件の ID, ライセンスの割り当て先の ID)。割り当て先の種類は回によって分からないことがある
 # ので、ライセンスの moid はいつも vCenter 単位のもの（ServiceInstance）にし、鍵が変わらないようにする。
 Unit = tuple[UUID, str, str, str | None]
 
 
 class Conditions(NamedTuple):
     units: dict[Unit, ConditionState]
-    # ライセンスの割り当ての一覧を読めていない vCenter → 消えたホストの moid。``units`` に無い割り当ても、消えたホストの
+    # ライセンスの割り当ての一覧がそろっていない vCenter → 消えたホストの moid。``units`` に無い割り当ても、消えたホストの
     # もののほかは、外れたとは限らない（不明）。
     unread_licenses: dict[UUID, set[str]]
 
@@ -114,7 +120,7 @@ async def read_host_conditions(
 
     **返さない組は、対象から外れている**: vCenter が無い・無効、記録を設定で止めた、``conditions`` に無い、ホストが
     消えた、ライセンスの割り当てが外れた。値を読めないだけの組は「不明」で返すので、呼ぶ側は、返らない組を（不明と
-    分けて）解消できる。例外はライセンスで、割り当ての一覧を読めていない vCenter を ``unread_licenses`` で返す。
+    分けて）解消できる。例外はライセンスで、割り当ての一覧がそろっていない vCenter を ``unread_licenses`` で返す。
 
     ``sync_max_age``（VM とホストの同期）と ``mount_max_age``（マウントのジョブ）は、観測が古すぎて「不明」とする長さ。
     止まると、古い値がそのまま残るためである。``expiry_days`` は、期限の何日前から「近い」とするか。
@@ -214,9 +220,9 @@ async def _expiry_units(
     live: dict[str, str | None], removed: set[str], current: Callable[[datetime | None], bool], now: datetime,
     warn_days: int,
 ) -> tuple[dict[Unit, ConditionState], bool]:
-    """期限の条件の組と、ライセンスの割り当ての一覧を読めているか。
+    """期限の条件の組と、ライセンスの割り当ての一覧がそろっているか。
 
-    **割り当ての行と、一覧を読めたかの印は 1 つの問い合わせで読む。** 分けると、間に vCenter の入れ替わりの保存（行を全部
+    **割り当ての行と、一覧の要約は 1 つの問い合わせで読む。** 分けると、間に vCenter の入れ替わりの保存（行を全部
     消す）が入ったとき、読めていないだけの割り当てを「外れた」とみなしてしまう。
     """
     state = InventoryEntityState
@@ -229,44 +235,65 @@ async def _expiry_units(
     values = {(row.key, row.moid, row.element): row for row in rows}
     units: dict[Unit, ConditionState] = {}
 
-    def add(
-        condition: str, moid: str, element: str | None = None, *, target: tuple[str, str | None] | None = None,
-        license: LicenseText | None = None,
-    ) -> None:
-        row = values.get((_EXPIRY_KEYS[condition], moid, element or ""))
-        expiry = judge_expiry(condition, row.value if row and current(row.verified_at) else None, now, warn_days)
-        known = row is not None and expiry.judgement is not StateJudgement.UNKNOWN
-        units[vcenter_id, moid, condition, element] = ConditionState(
-            vcenter_name, *(target or (None, None)), expiry.judgement,
-            observed_at=as_utc(row.verified_at) if known else None, expiry=expiry, license=license,
+    def judge(condition: str, row: Any) -> ExpiryJudgement:
+        return judge_expiry(condition, row.value if row and current(row.verified_at) else None, now, warn_days)
+
+    def add(condition: str, moid: str, entity_moid: str | None = None, entity_name: str | None = None) -> None:
+        row = values.get((_EXPIRY_KEYS[condition], moid, ""))
+        expiry = judge(condition, row)
+        known = expiry.judgement is not StateJudgement.UNKNOWN
+        units[vcenter_id, moid, condition, None] = ConditionState(
+            vcenter_name, entity_moid, entity_name, expiry.judgement,
+            observed_at=as_utc(row.verified_at) if row and known else None, expiry=expiry,
+            last_expiry=expiry_date(condition, row.value) if row else None,
         )
 
     # 行の無い対象も「不明」で返す（vCenter の入れ替わりの後や、まだ読めていないとき）。
     if "host_certificate" in conditions:
         names = {row.moid: row.entity_name for row in rows if row.key == _EXPIRY_KEYS["host_certificate"]}
         for moid in (live.keys() | names.keys()) - removed:
-            add("host_certificate", moid, target=(moid, live.get(moid) or names.get(moid)))
+            add("host_certificate", moid, moid, live.get(moid) or names.get(moid))
     if "vcenter_certificate" in conditions:
         add("vcenter_certificate", VCENTER_MOID)
     if LICENSE_CONDITION not in conditions:
         return units, True
+    # ライセンスは割り当て先ごとに 1 件とし、1 つでも該当すれば該当とする。要素ごとに分けると、同じ割り当て先の
+    # ライセンスが増減したときに要素が別のライセンスを指し、切れたままなのに回復を知らせてしまう。
+    assignees: dict[str, list[Any]] = {}
     for row in rows:
-        if row.key != _EXPIRY_KEYS[LICENSE_CONDITION]:
-            continue
-        moid = _DUPLICATE_SUFFIX.sub("", row.element)
+        if row.key == _EXPIRY_KEYS[LICENSE_CONDITION]:
+            assignees.setdefault(_DUPLICATE_SUFFIX.sub("", row.element), []).append(row)
+    for moid, group in assignees.items():
         if moid in removed:
             continue  # 一覧を読めずに持ち越している、消えたホストの割り当て
-        kind = text_field(row.value, "target")
-        name = text_field(row.value, "entity_name")
-        # 割り当て先の ID は、vCenter では instance UUID になる。moid と分かるものだけを対象にし、ほかは外に出さない。
-        target = (moid, live.get(moid) or name or None) if kind in ("host", "cluster") else None
-        add(LICENSE_CONDITION, row.moid, row.element, target=target, license=LicenseText(
-            name=text_field(row.value, "license_name"), evaluation=flag_field(row.value, "evaluation") is True,
-            assignee_kind=kind, assignee=target[1] or moid if target else name if name != moid else None,
+        # 期限の早い順。期限の無いものは最後。
+        judged = sorted(((judge(LICENSE_CONDITION, row), row) for row in group), key=lambda item: (
+            item[0].expires_at is None, item[0].expires_at or now, text_field(item[1].value, "license_name") or "",
         ))
+        by = {
+            kind: [item for item in judged if item[0].judgement is kind]
+            for kind in (StateJudgement.MET, StateJudgement.UNKNOWN, StateJudgement.NOT_MET)
+        }
+        shown = by[StateJudgement.MET] or by[StateJudgement.UNKNOWN][:1] or by[StateJudgement.NOT_MET][:1]
+        expiry, first = shown[0]
+        kind, name = text_field(first.value, "target"), text_field(first.value, "entity_name")
+        # 割り当て先の ID は、vCenter では instance UUID になる。moid と分かるものだけを対象にし、ほかは外に出さない。
+        is_moid = kind in ("host", "cluster")
+        entity_name = live.get(moid) or name or None if is_moid else None
+        dates = [at for row in group if (at := expiry_date(LICENSE_CONDITION, row.value))]
+        units[vcenter_id, VCENTER_MOID, LICENSE_CONDITION, moid] = ConditionState(
+            vcenter_name, moid if is_moid else None, entity_name, expiry.judgement,
+            observed_at=None if expiry.judgement is StateJudgement.UNKNOWN else as_utc(first.verified_at), expiry=expiry,
+            last_expiry=min(dates, default=None), assignee_kind=kind,
+            assignee=entity_name or moid if is_moid else name if name != moid else None,
+            licenses=tuple(LicenseText(
+                text_field(row.value, "license_name"), flag_field(row.value, "evaluation") is True, item.expires_at,
+            ) for item, row in shown),
+        )
     summary = values.get((_LICENSES_KEY, VCENTER_MOID, ""))
-    # 上限で記録しなかった割り当てがあれば、行の無いことが、外れた証拠にならない。
-    return units, summary is not None and current(summary.verified_at) and not count_field(summary.value, "dropped")
+    # 記録しなかった割り当て（上限を超えた、割り当て先の ID が無い）があれば、行の無いことが、外れた証拠にならない。
+    # 要約が古くてもよい。割り当ての行と必ず一緒に書かれ、行の無いことは、最後に読めた一覧で分かっている。
+    return units, summary is not None and not any(count_field(summary.value, name) for name in ("dropped", "skipped"))
 
 
 def _number(value: dict[str, Any] | None, field: str) -> float | None:

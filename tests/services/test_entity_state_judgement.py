@@ -276,7 +276,11 @@ def test_expiry_is_met_exactly_when_the_list_showed_it(condition: str) -> None:
     ("host_certificate", {"not_after": "2030-01-01T00:00:00Z", "status": "expiring"}, NOT_MET),
     ("host_certificate", {"not_after": None, "status": "expired"}, MET),
     ("vcenter_certificate", {"not_after": None, "status": "expired"}, UNKNOWN),
-    ("license", {"expiration": "none", "expires_at": None}, NOT_MET),
+    ("license", {"expiration": "none", "expires_at": None, "license_name": "x"}, NOT_MET),
+    ("license", {"expiration": "none", "expires_at": None, "edition_key": "x"}, NOT_MET),
+    # 収集は、中身（assignedLicense）の返らなかった割り当ても none と記録する
+    ("license", {"expiration": "none", "expires_at": None, "license_name": None, "edition_key": None}, UNKNOWN),
+    ("license", {"expiration": "none", "truncated": True, "license_name": "", "edition_key": None}, UNKNOWN),
     ("license", {"expiration": "unreadable", "expires_at": None}, UNKNOWN),
     ("license", {"expiration": "date", "expires_at": "x"}, UNKNOWN),
     ("license", {"truncated": True, "bytes": 5000}, UNKNOWN),
