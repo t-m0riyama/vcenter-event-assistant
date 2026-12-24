@@ -125,7 +125,8 @@ def _expiry_text(condition: str, seen: ConditionState, days: int) -> str:
         text = "期限が切れています"
     else:
         text = "期限が近づいています" if seen.expiry.stage else "期限が近い状態ではなくなりました"
-        text += f"（{'残り 1 日未満。' if left == 0 else '' if left is None else f'残り {left} 日。'}しきい値 {days} 日）"
+        if seen.expiry.stage is None or left is not None:  # vCenter の判定だけで決めたときは、日数を使っていない
+            text += f"（{'残り 1 日未満。' if left == 0 else '' if left is None else f'残り {left} 日。'}しきい値 {days} 日）"
     if expires_at is not None:
         text += f"\n期限: {_utc_text(expires_at)}"
     else:

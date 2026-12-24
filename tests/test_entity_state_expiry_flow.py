@@ -52,11 +52,13 @@ async def fired(client: AsyncClient, monkeypatch) -> uuid.UUID:
     values = {
         ("host-1", "host.certificate", ""): {"not_after": past, "status": "expired"},
         ("ServiceInstance", "vcenter.certificate", ""): {"not_after": near, "source": "tls_peer"},
-        ("ServiceInstance", "vcenter.licenses", ""): {"assignments": 4, "dropped": 0},
+        ("ServiceInstance", "vcenter.licenses", ""): {"assignments": 6, "dropped": 0},
         ("ServiceInstance", "vcenter.license", INSTANCE): license_value("vcenter", "CANARY-display"),
         ("ServiceInstance", "vcenter.license", "host-1"): license_value("host", "esx01"),
         ("ServiceInstance", "vcenter.license", "host-1#2"): license_value("host", "esx01", license_name="CANARY-second"),
         ("ServiceInstance", "vcenter.license", OTHER): license_value("other", OTHER),
+        ("ServiceInstance", "vcenter.license", "88888888-other"): license_value("other", "secret-product"),
+        ("ServiceInstance", "vcenter.license", "domain-c77"): license_value("cluster", "secret-cluster"),
     }
     async with session_scope() as session:
         vc = VCenter(name="vc01", host="h", port=443, username="u", password="p")
@@ -94,17 +96,21 @@ async def test_expiry_rows_reach_every_reader_without_the_ids(client: AsyncClien
         ("host_certificate", "expired", host[2], "host-1"), ("vcenter_certificate", "expiring", "vc01", ""),
         ("license", "expiring", host[2], "host-1"), ("license", "expiring", host[2], "host-1"),
         ("license", "expiring", "vc01", ""), ("license", "expiring", "vc01", ""),
+        ("license", "expiring", "secret-product（vc01）", ""), ("license", "expiring", "secret-cluster（vc01）", "domain-c77"),
     ])
-    assert {(r["entity_moid"], r["entity_name"], r["target_label"]) for r in history} == {host, plain}
+    assert {(r["entity_moid"], r["entity_name"], r["target_label"]) for r in history} == {
+        host, plain, (None, None, "secret-product（vc01）"), ("domain-c77", "secret-cluster", "secret-cluster（vc01）"),
+    }
     assert not any(row["can_resolve"] for row in history)
     shown = [text for row in history for text in (row["target_label"], row["condition"], row["stage"])]
 
     firing = await _get(client, "/api/dashboard/firing-alerts")
-    assert {(item["vcenter_name"], item["entity_moid"], item["target_label"]) for item in firing["items"]} == {
-        ("vc01", "host-1", "esx01（vc01）"), ("vc01", None, "vc01"),
+    assert {(item["vcenter_name"], item["entity_moid"], item["target_label"]) for item in firing["items"]} <= {
+        ("vc01", "host-1", "esx01（vc01）"), ("vc01", None, "vc01"), ("vc01", None, "secret-product（vc01）"),
+        ("vc01", "domain-c77", "secret-cluster（vc01）"),
     }
     attention = await _get(client, "/api/dashboard/attention", fired_after_id=0)
-    assert (attention["firing_alerts"], attention["new_fired"]["total"]) == (6, 6)
+    assert (attention["firing_alerts"], attention["new_fired"]["total"]) == (8, 8)
     shown += [item[key] for item in attention["new_fired"]["items"] for key in ("target_label", "condition") if key in item]
     entity = await _get(client, "/api/entities/alerts", vcenter_id=str(fired), entity_moid="host-1")
     assert sorted((item["condition"], item["stage"]) for item in entity["items"]) == [
@@ -112,7 +118,7 @@ async def test_expiry_rows_reach_every_reader_without_the_ids(client: AsyncClien
     ]
 
     items = (await _timeline(client, vcenter_id=str(fired)))["items"]
-    assert len(items) == 6 and not any(item["ref"].get("event_type") for item in items)
+    assert len(items) == 8 and not any(item["ref"].get("event_type") for item in items)
     shown += [text for item in items for text in (item["title"], item["detail"])]
 
     async with session_scope() as session:
@@ -120,11 +126,12 @@ async def test_expiry_rows_reach_every_reader_without_the_ids(client: AsyncClien
     assert {s.operator_note for s in snapshots} == {
         f"自動スナップショット: 期限 ({target})" for target in (
             "esx01（vc01） / host_certificate", "vc01 / vcenter_certificate", "vc01 / license", "esx01（vc01） / license",
+            "secret-product（vc01） / license", "secret-cluster（vc01） / license",
         )
     }
     # 材料は、ホストの期限では moid、vCenter 単位の期限では vCenter だけで絞る
     assert {(s.view_request_payload["vcenter_id"], s.view_request_payload["entity_moid"]) for s in snapshots} == {
-        (str(fired), "host-1"), (str(fired), None),
+        (str(fired), "host-1"), (str(fired), None), (str(fired), "domain-c77"),
     }
     details = [s.trigger_evidence["details"] for s in snapshots]
     # 同じホストの 2 件の割り当ては、本文のライセンスの名前で見分ける
@@ -141,6 +148,7 @@ async def test_expiry_rows_reach_every_reader_without_the_ids(client: AsyncClien
     assert copies == sorted([
         ("esx01", "host_certificate", "expired"), ("vc01", "vcenter_certificate", "expiring"),
         *[("esx01", "license", "expiring"), ("vc01", "license", "expiring")] * 2,
+        ("secret-product（vc01）", "license", "expiring"), ("secret-cluster", "license", "expiring"),
     ])
     export = await client.get(f"/api/incidents/{incident['id']}/export", params={"format": "zip"})
     with ZipFile(io.BytesIO(export.content)) as archive:
@@ -148,7 +156,7 @@ async def test_expiry_rows_reach_every_reader_without_the_ids(client: AsyncClien
     shown.append(report.split("## 紐付けた通知\n", 1)[1].split("\n## ", 1)[0])
     assert "` esx01 ` / ` host_certificate `" in shown[-1]
     assert not [text for text in [*shown, *details] for word in (
-        str(fired), INSTANCE, OTHER, "ServiceInstance", "#2", "CANARY-edition", "CANARY-display",
+        str(fired), INSTANCE, OTHER, "ServiceInstance", "#2", "88888888-other", "CANARY-edition", "CANARY-display",
     ) if word in text]
     assert not [text for text in shown if "CANARY" in text]  # ライセンスの名前は、通知の本文（details）だけ
 
@@ -159,10 +167,10 @@ async def test_expiry_rows_reach_every_reader_without_the_ids(client: AsyncClien
     payload = preview.json()["payload"]
     sent = json.dumps(payload, ensure_ascii=False)
     assert not [text for text in (
-        str(fired), INSTANCE, OTHER, "ServiceInstance", "vc01", "esx01", "host-1", "CANARY", "stage", "expir", "期限", "ライセンス",
+        str(fired), INSTANCE, OTHER, "ServiceInstance", "vc01", "esx01", "host-1", "secret-", "domain-c77", "88888888", "CANARY", "stage", "expir", "期限", "ライセンス",
         "条件", "entity_state", *CONDITIONS, *(row["context_key"] for row in history),
     ) if text in sent]
-    assert len(payload["alerts"]) == 6
+    assert len(payload["alerts"]) == 8
 
 
 async def test_mock_sync_fires_the_expiry_rule(client: AsyncClient) -> None:

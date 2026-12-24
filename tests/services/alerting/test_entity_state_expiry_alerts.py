@@ -239,7 +239,7 @@ async def test_rows_and_texts_for_each_target(world: World) -> None:
     await world.rule(config={"conditions": CONDITIONS})
     near, past = world.now + NEAR, world.now - NEAR
     await save(
-        world, certs={HOST: cert(near), "host-2": cert(None, "expired")}, tls={"not_after": utc_text(near), "source": "tls_peer"},
+        world, certs={HOST: cert(near), "host-2": cert(None, "expired"), "host-3": cert(None, "expiring")}, tls={"not_after": utc_text(near), "source": "tls_peer"},
         licenses={
             INSTANCE: lic(past, target="vcenter", entity_name="CANARY-display", license_name="vCenter Standard"),
             HOST: lic(near, license_name="Evaluation Mode", evaluation=True),
@@ -255,6 +255,7 @@ async def test_rows_and_texts_for_each_target(world: World) -> None:
     assert {key: (row.entity_moid, row.entity_name, row.condition, row.stage, row.resource_label) for key, row in states.items()} == {
         f"{VC}:{HOST}:host_certificate": (HOST, "esx01", "host_certificate", "expiring", "esx01（vc01）"),
         f"{VC}:host-2:host_certificate": ("host-2", "esx01", "host_certificate", "expired", "esx01（vc01）"),
+        f"{VC}:host-3:host_certificate": ("host-3", "esx01", "host_certificate", "expiring", "esx01（vc01）"),
         f"{prefix}:vcenter_certificate": (None, None, "vcenter_certificate", "expiring", "vc01"),
         f"{prefix}:license:{INSTANCE}": (None, None, "license", "expired", "vc01"),
         f"{prefix}:license:{HOST}": (HOST, "esx01", "license", "expiring", "esx01（vc01）"),
@@ -274,6 +275,8 @@ async def test_rows_and_texts_for_each_target(world: World) -> None:
             f"期限: {near:%Y-%m-%d %H:%M:%S} UTC", "確かめた時刻: ",
         ),
         f"{VC}:host-2:host_certificate": ("期限が切れています", "期限: 不明（vCenter の判定）"),
+        # vCenter の判定では日数を使わないので、しきい値を書かない
+        f"{VC}:host-3:host_certificate": ("期限が近づいています\n期限: 不明（vCenter の判定）",),
         f"{prefix}:vcenter_certificate": ("条件: vCenter の証明書の期限（vcenter_certificate）", "接続の相手の証明書", "負荷分散装置"),
         f"{prefix}:license:{INSTANCE}": ("期限が切れています", "ライセンス: vCenter Standard", "割り当て先: vCenter"),
         f"{prefix}:license:{HOST}": ("ライセンス: Evaluation Mode（評価版）", "割り当て先: ホスト esx01"),
@@ -494,6 +497,20 @@ async def test_failed_sync_does_not_close_or_recover(world: World) -> None:
     await world.fail_sync()
     await world.evaluate(10)
     assert await rows(world) == [E] * 3 + ["stale/expiring"] * 3
+
+
+async def test_expired_vcenter_certificate_is_notified_although_the_sync_stops(world: World) -> None:
+    """切れると vCenter につなげず、同期の全体が失敗する。最後に読めた値が古くなる前の評価で、切れたことを知らせる。"""
+    await world.rule(config={"conditions": ["vcenter_certificate"]})
+    expires = world.now + timedelta(minutes=1)
+    await observe(world, "vcenter_certificate", expires)
+    await world.evaluate()
+    assert await rows(world) == [E]
+    for history in ([E, X], [E, X], [E, X, "stale/expired"], [E, X, "stale/expired"]):
+        world.now += timedelta(minutes=10)
+        await world.fail_sync()
+        await world.evaluate()
+        assert await rows(world) == history
 
 
 # --- 2.6 の筋書き (j) と上限 ---
