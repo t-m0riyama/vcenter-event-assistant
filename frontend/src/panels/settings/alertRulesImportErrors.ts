@@ -1,6 +1,6 @@
 import type { ZodIssue } from 'zod'
 
-import { STATE_RULE_TYPE_LABEL } from '../../alerts/stateConditions'
+import { BASELINE_RULE_TYPE_LABEL, STATE_RULE_TYPE_LABEL } from '../../alerts/stateConditions'
 import { durationImportError } from './alertRuleDurations'
 import { formatImportApiError } from './importExport/fastApiImportError'
 import { formatJsonFileParseError, zodIssuePathKey } from './importExport/formatJsonFileParseError'
@@ -26,6 +26,10 @@ const SENSOR_LEVEL_MESSAGE = 'sensor_level（知らせるセンサーの重さ�
 const SENSOR_LEVEL_RULE_TYPE_MESSAGE =
   `sensor_level は${STATE_RULE_TYPE_LABEL}（entity_state）のルールだけに指定できます。ほかの種類のルールからは sensor_level を消してください。`
 const SENSOR_LEVEL_UNUSED_MESSAGE = 'sensor_level は、センサーの条件（sensor）があるルールだけに指定できます。'
+
+const EXCLUDE_TYPES_MESSAGE = 'exclude_event_types（除くイベントの種別）は、空でない文字列の配列で指定してください。'
+const EXCLUDE_TYPES_RULE_TYPE_MESSAGE =
+  `exclude_event_types は${BASELINE_RULE_TYPE_LABEL}（baseline_unusual）のルールだけに指定できます。ほかの種類のルールからは exclude_event_types を消してください。`
 
 const unknownConditionsMessage = (ids: string) => `このサーバーで使えない条件が指定されています（${ids}）。`
 
@@ -66,7 +70,7 @@ export function describeAlertRulesZodIssues(issues: readonly ZodIssue[]): string
     return 'ルール名（name）は 1〜255 文字の文字列として指定してください。'
   }
   if (pathStr.includes('rule_type')) {
-    return 'rule_type は "event_score" / "metric_threshold" / "event_pattern" / "entity_state" のいずれか を指定してください。'
+    return 'rule_type は "event_score" / "metric_threshold" / "event_pattern" / "entity_state" / "baseline_unusual" のいずれか を指定してください。'
   }
   if (pathStr.includes('alert_level')) {
     return 'alert_level は "critical" / "error" / "warning" のいずれかを指定してください。'
@@ -96,6 +100,9 @@ export function describeAlertRulesZodIssues(issues: readonly ZodIssue[]): string
   if (pathArr.includes('sensor_level')) {
     if (first.message === 'sensor_level_unused') return SENSOR_LEVEL_UNUSED_MESSAGE
     return first.message === 'sensor_level_rule_type' ? SENSOR_LEVEL_RULE_TYPE_MESSAGE : SENSOR_LEVEL_MESSAGE
+  }
+  if (pathArr.includes('exclude_event_types')) {
+    return first.message === 'exclude_event_types_rule_type' ? EXCLUDE_TYPES_RULE_TYPE_MESSAGE : EXCLUDE_TYPES_MESSAGE
   }
   if (pathArr.includes('cooldown_minutes')) {
     return 'cooldown_minutes は 1 以上の整数で指定してください。'
@@ -134,6 +141,11 @@ export function formatAlertRulesImportApiError(err: unknown): string {
       if (unknownCondition) return unknownConditionsMessage(unknownCondition)
       const extraKey = detailText?.match(/entity_state config does not accept: ([^/]+)/)?.[1]?.trim()
       if (extraKey) return `${STATE_RULE_TYPE_LABEL}（entity_state）のルールでは使えない設定があります（${extraKey}）。`
+      // 平常との比較（Issue #576 の PR D1）。文は tests/test_baseline_alert_flow.py で固定している。
+      if (detailText?.includes('config.exclude_event_types must be')) return EXCLUDE_TYPES_MESSAGE
+      if (detailText?.includes('config.exclude_event_types is only for baseline_unusual')) return EXCLUDE_TYPES_RULE_TYPE_MESSAGE
+      const extraBaselineKey = detailText?.match(/baseline_unusual config does not accept: ([^/]+)/)?.[1]?.trim()
+      if (extraBaselineKey) return `${BASELINE_RULE_TYPE_LABEL}（baseline_unusual）のルールでは使えない設定があります（${extraBaselineKey}）。`
       const duration = durationImportError(detailText)
       if (duration) return duration
       return 'サーバーが送信内容を検証できませんでした。ルールの値（name、rule_type、alert_level、config）を確認してください。'

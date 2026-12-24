@@ -2203,8 +2203,9 @@ def _alert_entry(
         # 種類は列に無い。ホストだけ moid の形で決め、LLM の材料でほかの行と同じ区分（host）のトークンにする
         # （インシデントの写しの ``_s_alert_name`` と同じ規則）。
         entity_type = "HostSystem" if (moid or "").startswith("host-") else None
-        by_event_type = row.rule_type == "event_score"
-        if by_event_type:
+        # 平常との比較（``baseline_unusual``）の条件も種別だが、``ref.event_type`` は LLM にそのまま渡るので入れない。
+        by_event_type = row.rule_type in ("event_score", "baseline_unusual")
+        if row.rule_type == "event_score":
             ref["event_type"] = row.condition
         target = (f"{entity_name} ({moid})" if entity_name and moid else entity_name or moid) or row.resource_label
         parts = (

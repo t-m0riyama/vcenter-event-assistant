@@ -181,6 +181,8 @@ class AlertEvaluationDeps:
     enqueue: (
         Callable[[PendingAlertNotification, AsyncSession], Awaitable[None]] | None
     ) = None
+    # 1 回の ``evaluate_all`` の中で、ルールの間で使い回す計算（平常との比較の判定）。
+    shared: dict[str, Any] = field(default_factory=dict)
     _pending: list[PendingAlertNotification] = field(default_factory=list)
 
     def queue_notify(

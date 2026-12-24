@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 /** ルールの種類。知らない種類が 1 件でもあると一覧の全体が読めないので、サーバーが受け付ける種類（`AlertRuleType`）と揃える。 */
-const alertRuleTypeSchema = z.enum(['event_score', 'metric_threshold', 'event_pattern', 'entity_state'])
+const alertRuleTypeSchema = z.enum(['event_score', 'metric_threshold', 'event_pattern', 'entity_state', 'baseline_unusual'])
 
 /** 状態と期限のルール（`entity_state`）の条件。サーバーの `STATE_CONDITIONS`（`entity_state_judgement.py`）と揃える。 */
 export const ENTITY_STATE_CONDITIONS = [
@@ -100,8 +100,8 @@ const alertRulesFileShape = z
   }))
 
 /**
- * 読み込むファイル。送る前に、アラートの分け方（`key_by`）と状態の条件（`conditions`・`expiry_days`・`sensor_level`。どれも Issue #576）も
- * サーバーと同じ規則で確かめる。
+ * 読み込むファイル。送る前に、アラートの分け方（`key_by`）、状態の条件（`conditions`・`expiry_days`・`sensor_level`）、平常との比較で
+ * 除く種別（`exclude_event_types`。どれも Issue #576）も、サーバーと同じ規則で確かめる。
  */
 export const alertRulesFileSchema = alertRulesFileShape.superRefine((file, ctx) => {
   file.rules.forEach(({ name: ruleName, rule_type, config }, i) => {
@@ -110,6 +110,13 @@ export const alertRulesFileSchema = alertRulesFileShape.superRefine((file, ctx) 
     if ('key_by' in config) {
       if (rule_type !== 'event_score') report('key_by', 'key_by_rule_type')
       else if (config.key_by !== 'event_type' && config.key_by !== 'entity') report('key_by', 'key_by')
+    }
+    if ('exclude_event_types' in config) {
+      const types = config.exclude_event_types
+      if (rule_type !== 'baseline_unusual') report('exclude_event_types', 'exclude_event_types_rule_type')
+      else if (!Array.isArray(types) || types.some((id) => typeof id !== 'string' || id.trim() === '')) {
+        report('exclude_event_types', 'exclude_event_types')
+      }
     }
     const { conditions, expiry_days: days, sensor_level: level } = config
     if ('expiry_days' in config) {

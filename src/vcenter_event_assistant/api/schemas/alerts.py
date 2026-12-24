@@ -24,10 +24,12 @@ from vcenter_event_assistant.services.entity_state_judgement import (
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 
 
-AlertRuleType = Literal["event_score", "metric_threshold", "event_pattern", "entity_state"]
+AlertRuleType = Literal["event_score", "metric_threshold", "event_pattern", "entity_state", "baseline_unusual"]
 # 状態のアラート（Issue #576 の計画書 2.3）の設定。知らない項目は断る（保存できたのに効かない設定にしない）。
 # ``expiry_days`` は期限の条件、``sensor_level`` はセンサーの条件があるときだけ受け付ける。
 _ENTITY_STATE_CONFIG_KEYS = {"conditions", "capture_evidence"}
+# 平常との比較（同 2.4）の設定。同じく、知らない項目は断る。
+_BASELINE_UNUSUAL_CONFIG_KEYS = {"exclude_event_types", "capture_evidence"}
 
 
 class AlertRuleCreate(BaseModel):
@@ -77,6 +79,9 @@ def validate_alert_rule_config(rule_type: str, cfg: dict) -> dict:
         raise ValueError("config.expiry_days is only for entity_state rules")
     if rule_type != "entity_state" and "sensor_level" in cfg:
         raise ValueError("config.sensor_level is only for entity_state rules")
+    # 平常との比較で除く種別（Issue #576 の PR D1）。
+    if rule_type != "baseline_unusual" and "exclude_event_types" in cfg:
+        raise ValueError("config.exclude_event_types is only for baseline_unusual rules")
     if rule_type == "metric_threshold":
         if "metric_key" not in cfg or not isinstance(cfg.get("metric_key"), str) or not cfg["metric_key"].strip():
             raise ValueError("metric_threshold config requires non-empty string metric_key")
@@ -128,6 +133,15 @@ def validate_alert_rule_config(rule_type: str, cfg: dict) -> dict:
         if "sensor_level" in cfg and cfg["sensor_level"] not in SENSOR_STAGES:
             raise ValueError('entity_state config.sensor_level must be "red" or "yellow"')
         return {**cfg, "conditions": list(dict.fromkeys(conditions))}
+    elif rule_type == "baseline_unusual":
+        extra = sorted(set(cfg) - _BASELINE_UNUSUAL_CONFIG_KEYS)
+        if extra:
+            raise ValueError(f"baseline_unusual config does not accept: {', '.join(extra)}")
+        if "exclude_event_types" in cfg:
+            types = cfg["exclude_event_types"]
+            if not isinstance(types, list) or any(not isinstance(item, str) or not item.strip() for item in types):
+                raise ValueError("baseline_unusual config.exclude_event_types must be an array of non-empty strings")
+            return {**cfg, "exclude_event_types": list(dict.fromkeys(item.strip() for item in types))}
     return cfg
 
 

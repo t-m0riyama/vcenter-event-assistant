@@ -1,4 +1,5 @@
-"""通知の規則（Issue #576 の計画書 2.6。②③④⑤ に共通）。使うのは、対象ごとの ``event_score`` と、状態のアラートのルール。
+"""通知の規則（Issue #576 の計画書 2.6。②③④⑤ に共通）。使うのは、対象ごとの ``event_score`` と、状態のアラートと、平常との
+比較のルール。
 ほかの種類の評価は、種類を変えたルールに残った、対象を列に持つ行を閉じるとき（``close_target_rows``）にだけ使う。
 
 知らせた事実は履歴、受け側から見た開閉は ``open_targets``、行の版と送った順は ``notify_seq`` で表す。
@@ -19,6 +20,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from vcenter_event_assistant.db.models import AlertHistory, AlertRule, AlertState
 from vcenter_event_assistant.services.alerting import notification_outbox
+from vcenter_event_assistant.services.alerting.alert_entity_resolution import IN_CHUNK_SIZE, chunks
 from vcenter_event_assistant.services.alerting.alert_eval_common import AlertEvaluationDeps, as_utc
 
 T = TypeVar("T")
@@ -107,6 +109,23 @@ async def write_state(session: AsyncSession, state: AlertState, values: Mapping[
         raise AlertStateChanged(state.context_key)
     for name, value in changed.items():
         set_committed_value(state, name, value)
+
+
+async def read_rule_states(session: AsyncSession, rule: AlertRule, keys: Iterable[str]) -> dict[str, AlertState]:
+    """解消していない行（種類を変えたルールに残った行を含む）の全部と、``keys`` の行。
+
+    解消した行は通知履歴の保持期間まで残るので、全部は読まない。
+    """
+    rows = await session.scalars(
+        select(AlertState).where(AlertState.rule_id == rule.id, AlertState.state != "resolved").order_by(AlertState.id)
+    )
+    states = {row.context_key: row for row in rows}
+    for batch in chunks([key for key in keys if key not in states], IN_CHUNK_SIZE):
+        rows = await session.scalars(
+            select(AlertState).where(AlertState.rule_id == rule.id, AlertState.context_key.in_(batch))
+        )
+        states.update((row.context_key, row) for row in rows)
+    return states
 
 
 async def retry_if_changed(attempt: Callable[[], Awaitable[T]], *, tries: int = 3) -> T:

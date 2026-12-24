@@ -1,0 +1,692 @@
+"""平常との比較のアラート（``rule_type: "baseline_unusual"``。Issue #576 の計画書 2.4・2.6、PR D1）。
+
+評価は本体の入口（``AlertEvaluator``）から通し、集計の行は、集計のジョブ（``services/baseline/rollup.py``）が残す形で直接作る。
+時計は固定で、実際の日付と曜日に左右されない。PostgreSQL は ``VEA_TEST_POSTGRES_URL`` が専用のテスト DB を指すときだけ流す
+（自分のスキーマを作って消す）。
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta, timezone
+from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
+
+import pytest
+from sqlalchemy import delete, select, text, update
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from vcenter_event_assistant.db import session as db
+from vcenter_event_assistant.db.models import (
+    AlertEventPatternUnit,
+    AlertHistory,
+    AlertNotificationOutbox,
+    AlertRule,
+    AlertState,
+    BaselineRollupState,
+    Base,
+    EventCollectionSpan,
+    EventRecord,
+    HourlyCoverage,
+    HourlyEventCount,
+    HourlyEventCoverage,
+    VCenter,
+)
+from vcenter_event_assistant.db.session import session_scope
+from vcenter_event_assistant.services.alerting import alert_eval_baseline_unusual, notification_outbox
+from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
+from vcenter_event_assistant.services.alerting.notify_rules import FIRING_LIMIT
+from vcenter_event_assistant.services.baseline import compare
+from vcenter_event_assistant.services.baseline.hours import hour_start
+from vcenter_event_assistant.services.baseline.judge import shift_weeks
+from vcenter_event_assistant.services.baseline.rollup import _delete_all_rollups
+from vcenter_event_assistant.settings import get_settings
+
+VC, VC_B = UUID(int=1), UUID(int=2)
+KIND = "vim.event.X"
+KEY = f"{VC}::{KIND}"
+H, W = timedelta(hours=1), timedelta(weeks=1)
+# 2026-11-24（火）12:30 JST。今の時間帯は 12:00 JST（03:00 UTC）から。
+NOW = datetime(2026, 11, 24, 3, 30, tzinfo=timezone.utc)
+COLLECTOR = "builtin.vcenter.events"
+
+
+class World:
+    """1 つのルールと、時計と、集計の行。"""
+
+    def __init__(self) -> None:
+        self.now = NOW
+        self.rule_id = 0
+        self.configure()
+
+    def configure(self, **values) -> None:
+        self.settings = get_settings().model_copy(update={
+            "smtp_host": "smtp.test", "alert_email_to": "ops@example.com", "scheduler_enabled": True,
+            "digest_display_timezone": "Asia/Tokyo", "baseline_enabled": True, "baseline_weeks": 4, **values,
+        })
+        self.tz = ZoneInfo(self.settings.digest_display_timezone)
+
+    @property
+    def hour(self) -> datetime:
+        return hour_start(self.now, self.tz)
+
+    async def rule(self, **values) -> None:
+        """ルールを変え、版を進める（API の更新と同じ。次の評価は、間隔を待たない）。"""
+        async with session_scope() as session:
+            await session.execute(update(AlertRule).where(AlertRule.id == self.rule_id).values(**values, revision=uuid4()))
+
+    async def count(self, hour: datetime, counts: dict[str, int], *, vc: UUID = VC) -> None:
+        """集計のジョブが、1 つの時間帯を数え直した。"""
+        async with session_scope() as session:
+            await session.execute(delete(HourlyEventCount).where(
+                HourlyEventCount.vcenter_id == vc, HourlyEventCount.hour_start == hour,
+            ))
+            session.add_all([
+                HourlyEventCount(vcenter_id=vc, hour_start=hour, event_type=kind, event_count=n) for kind, n in counts.items()
+            ])
+            await session.merge(HourlyCoverage(vcenter_id=vc, hour_start=hour))
+
+    async def past(self, hour: datetime, counts: dict[str, int], *, vc: UUID = VC, weeks=(1, 2, 3, 4)) -> None:
+        """過去の週の、同じ曜日・同じ時間帯の集計。"""
+        for k in weeks:
+            shifted = shift_weeks(hour, k, self.tz)
+            if shifted is not None:
+                await self.count(shifted, counts, vc=vc)
+
+    async def quiet_day(self, *, vc: UUID = VC, weeks=(1, 2, 3, 4), counts: dict[str, int] | None = None) -> None:
+        """今の 1 つ前の時間帯と、前後の時間帯の過去の週。"""
+        for step in range(-1, 6):
+            await self.past(self.hour + step * H, counts or {}, vc=vc, weeks=weeks)
+        await self.count(self.hour - H, counts or {}, vc=vc)
+
+    async def evaluate(self, minutes: float = 0) -> tuple[int, int]:
+        self.now += timedelta(minutes=minutes)
+        summary = await AlertEvaluator(self.settings).evaluate_all()
+        return summary.firings, summary.resolutions
+
+    async def fire(self) -> None:
+        """今の時間帯に 6 件（過去は 0 件）で発火させる。"""
+        await self.quiet_day()
+        await self.count(self.hour, {KIND: 6})
+        assert await self.evaluate() == (1, 0)
+
+    async def states(self) -> dict[str, AlertState]:
+        async with session_scope() as session:
+            return {row.context_key: row for row in await session.scalars(select(AlertState).order_by(AlertState.id))}
+
+    async def state(self) -> AlertState:
+        [state] = (await self.states()).values()
+        return state
+
+    async def history(self) -> list[str]:
+        async with session_scope() as session:
+            rows = await session.execute(select(AlertHistory.state, AlertHistory.notify_reason).order_by(AlertHistory.id))
+            return [f"{state}:{reason}" if reason else state for state, reason in rows]
+
+    async def mails(self) -> list[tuple[str, str]]:
+        async with session_scope() as session:
+            rows = await session.execute(select(AlertNotificationOutbox.subject, AlertNotificationOutbox.body).order_by(
+                AlertNotificationOutbox.history_id))
+            return [tuple(row) for row in rows]
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+async def world(request, tmp_path, monkeypatch):
+    schema, options = None, {}
+    url = f"sqlite+aiosqlite:///{tmp_path / 'baseline.db'}"
+    if request.param == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL", "")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+        schema = f"baseline_{uuid4().hex}"
+        options = {"connect_args": {"server_settings": {"search_path": schema}}}
+        admin = create_async_engine(url)
+        async with admin.begin() as conn:
+            await conn.execute(text(f"CREATE SCHEMA {schema}"))
+    engine = create_async_engine(url, **options)
+    monkeypatch.setattr(db, "_session_factory", async_sessionmaker(engine, expire_on_commit=False))
+    world = World()
+    monkeypatch.setattr(notification_outbox, "utc_now", lambda: world.now)
+    monkeypatch.setattr(alert_eval_baseline_unusual, "_PROCESS_STARTED_AT", NOW - timedelta(days=1))
+    monkeypatch.setattr(alert_eval_baseline_unusual, "_last_evaluations", {})
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with session_scope() as session:
+            session.add_all([
+                VCenter(id=vc, name=name, host=name, username="u", password="p") for vc, name in ((VC, "vc01"), (VC_B, "vc02"))
+            ])
+            session.add(BaselineRollupState(id=1, timezone="Asia/Tokyo", started_at=NOW - 8 * W))
+            rule = AlertRule(name="平常", rule_type="baseline_unusual", config={})
+            session.add(rule)
+            await session.flush()
+            world.rule_id = rule.id
+        yield world
+    finally:
+        await engine.dispose()
+        if schema:
+            async with admin.begin() as conn:
+                await conn.execute(text(f"DROP SCHEMA {schema} CASCADE"))
+            await admin.dispose()
+
+
+# --- 状態の移り方（2.4 の表） ---
+
+
+async def test_firing_carries_the_target_and_the_text_hides_the_key(world: World) -> None:
+    await world.quiet_day(counts={KIND: 2})
+    await world.count(world.hour - W, {KIND: 3})
+    await world.count(world.hour, {KIND: 8, "vim.event.Few": 4})
+    assert await world.evaluate() == (1, 0)
+    row = await world.state()
+    assert (row.context_key, row.state, row.vcenter_id, row.condition, row.resource_label) == (KEY, "firing", VC, KIND, "vc01")
+    assert (row.entity_moid, row.entity_name, row.stage, row.candidate_since) == (None, None, None, None)
+    assert (row.open_targets, row.notify_seq) == (["email"], 1)
+    assert {row.fired_at.replace(tzinfo=timezone.utc), row.last_judged_at.replace(tzinfo=timezone.utc)} == {NOW}
+    [(subject, body)] = await world.mails()
+    assert "vc01" in subject
+    for part in (KIND, "8 件", "平常: 2〜3 件（過去 4 週", "中央値 2 件", "2026-11-24 12:00 JST"):
+        assert part in body, part
+    assert not [part for part in (str(VC), "vim.event.Few", "context") if part in subject + body]
+
+
+async def test_type_absent_from_the_past_weeks_is_told_apart(world: World) -> None:
+    await world.fire()
+    [(_, body)] = await world.mails()
+    assert "過去 4 週の同じ曜日・同じ時間帯には、1 件もありませんでした" in body
+
+
+async def test_stays_firing_until_both_hours_are_back_to_normal(world: World) -> None:
+    await world.fire()
+    assert await world.evaluate(20) == (0, 0)  # 12:50。再通知しない
+    await world.count(world.hour + H, {})
+    assert await world.evaluate(20) == (0, 0)  # 13:10。1 つ前の時間帯がまだ多い
+    judged_at = (await world.state()).last_judged_at.replace(tzinfo=timezone.utc)
+    assert judged_at == world.now
+    assert await world.evaluate(55) == (0, 0)  # 14:05。今の時間帯の集計がまだ無い
+    assert (await world.state()).state == "firing"
+    await world.count(world.hour, {KIND: 1})
+    assert await world.evaluate(10) == (0, 1)
+    row = await world.state()
+    assert (row.state, row.open_targets) == ("resolved", ["email"])
+    assert (await world.history(), len(await world.mails())) == (["firing"], 1)  # 回復は知らせない
+    # 次に多くなったら、新しい発火
+    await world.count(world.hour, {KIND: 9})
+    assert await world.evaluate(10) == (1, 0)
+    assert await world.history() == ["firing", "firing"]
+
+
+async def test_growth_at_the_end_of_an_hour_is_caught_in_the_next_hour(world: World) -> None:
+    await world.quiet_day()
+    world.now = world.hour + timedelta(minutes=55)
+    await world.count(world.hour, {KIND: 4})
+    assert await world.evaluate() == (0, 0)
+    await world.count(world.hour, {KIND: 9})  # 集計は 10 分ごとなので、次の時間帯に入ってから届く
+    assert await world.evaluate(10) == (1, 0)
+    assert "2026-11-24 12:00 JST" in (await world.mails())[0][1]
+
+
+async def test_more_than_ten_types_fire_and_do_not_flap(world: World) -> None:
+    """画面の一覧は 10 件で切るが、アラートは切らない。切ると、11 件目からが多くないように見えて解消する。"""
+    kinds = {f"vim.event.T{n:02}": 10 + n for n in range(15)}
+    assert len(kinds) > compare.LIST_LIMIT
+    await world.quiet_day()
+    await world.count(world.hour, kinds)
+    assert await world.evaluate() == (15, 0)
+    await world.count(world.hour, {kind: 40 - n for kind, n in kinds.items()})  # 順が入れ替わる
+    for _ in range(2):
+        assert await world.evaluate(10) == (0, 0)
+    assert {row.state for row in (await world.states()).values()} == {"firing"}
+    assert len(await world.history()) == 15
+
+
+async def test_each_vcenter_has_its_own_alert(world: World) -> None:
+    await world.quiet_day()
+    await world.quiet_day(vc=VC_B, counts={KIND: 6})
+    await world.count(world.hour, {KIND: 6})
+    await world.count(world.hour, {KIND: 6}, vc=VC_B)  # この vCenter ではいつもの件数
+    assert await world.evaluate() == (1, 0)
+    assert set(await world.states()) == {KEY}
+
+
+async def test_firings_over_the_limit_are_kept_in_the_history(world: World) -> None:
+    await world.quiet_day()
+    await world.count(world.hour, {f"vim.event.T{n:02}": 10 for n in range(FIRING_LIMIT + 5)})
+    assert await world.evaluate() == (FIRING_LIMIT, 0)
+    assert sorted(await world.history()) == ["firing"] * FIRING_LIMIT + ["firing:rate_limit"] * 5
+    assert "ほかに 5 件が発火しています" in (await world.mails())[-1][1]
+
+
+# --- 判定できない（2.4）。発火も解消もさせない ---
+
+
+async def _no_row_now(world: World) -> None:
+    """今の時間帯の集計が無い（集計か収集が止まっている）。"""
+
+
+async def _few_weeks(world: World) -> None:
+    await world.count(world.hour, {})
+    async with session_scope() as session:
+        await session.execute(delete(HourlyCoverage).where(HourlyCoverage.hour_start < NOW - W - 12 * H))
+
+
+async def _previous_hour_has_few_weeks(world: World) -> None:
+    await world.count(world.hour, {})
+    async with session_scope() as session:
+        await session.execute(delete(HourlyCoverage).where(
+            HourlyCoverage.hour_start.in_([world.hour - H - k * W for k in (1, 2, 3)]),
+        ))
+
+
+async def _record(world: World, hours: dict[datetime, bool]) -> None:
+    await world.count(world.hour, {})
+    async with session_scope() as session:
+        session.add(EventCollectionSpan(
+            vcenter_id=VC, collector_id=COLLECTOR, span_start=world.now - 12 * H, span_end=world.now - 2 * H,
+            claimed_end=world.now - 2 * H,
+        ))
+        session.add_all([
+            HourlyEventCoverage(vcenter_id=VC, collector_id=COLLECTOR, hour_start=hour, complete=complete)
+            for hour, complete in hours.items()
+        ])
+
+
+async def _events_not_collected_now(world: World) -> None:
+    """メトリクスは届いているが、イベントの収集だけが止まっている。"""
+    await _record(world, {world.hour - H: True})
+
+
+async def _previous_hour_not_finished(world: World) -> None:
+    await _record(world, {world.hour - H: False, world.hour: False})
+
+
+UNKNOWN = [_no_row_now, _few_weeks, _previous_hour_has_few_weeks, _events_not_collected_now, _previous_hour_not_finished]
+
+
+@pytest.mark.parametrize("unknown", UNKNOWN, ids=lambda step: step.__name__.strip("_"))
+async def test_unknown_keeps_the_firing_row_for_two_hours(
+    world: World, unknown: Callable[[World], Awaitable[None]],
+) -> None:
+    await world.fire()
+    fired = world.now
+    # 発火のもとになった時間帯が窓を出た後（14:10）
+    world.now += timedelta(minutes=100)
+    await world.count(world.hour - H, {})
+    await unknown(world)
+    async with session_scope() as session:
+        await session.execute(update(AlertState).values(last_judged_at=world.now))
+    assert await world.evaluate() == (0, 0)
+    assert await world.evaluate(20) == (0, 0)
+    row = await world.state()
+    assert (row.state, row.fired_at.replace(tzinfo=timezone.utc)) == ("firing", fired)
+    assert await world.history() == ["firing"]
+
+
+async def test_collected_hours_are_judged(world: World) -> None:
+    """上の「止まっている」の 2 つの逆。取りきっていれば、非該当として解消する。"""
+    await world.fire()
+    world.now += timedelta(minutes=100)
+    await world.count(world.hour - H, {})
+    await _record(world, {world.hour - H: True, world.hour: False})
+    assert await world.evaluate() == (0, 1)
+
+
+async def test_unknown_for_two_hours_closes_without_a_notification(world: World) -> None:
+    await world.fire()
+    # 集計が止まった。13:59 までは、1 つ前の時間帯（12 時台）が多いまま
+    assert await world.evaluate(80) == (0, 0)  # 13:50。最後に判定できた時刻
+    assert await world.evaluate(110) == (0, 0)  # 15:40
+    assert (await world.state()).state == "firing"
+    assert await world.evaluate(10) == (0, 1)
+    assert ((await world.state()).state, await world.history()) == ("resolved", ["firing"])
+    assert await world.evaluate(10) == (0, 0)
+
+
+async def test_unknown_time_does_not_reach_back_before_the_start(world: World, monkeypatch) -> None:
+    """長く止めて再起動した直後は、集計が追いつく前に閉じない。"""
+    await world.fire()
+    world.now += 5 * H
+    monkeypatch.setattr(alert_eval_baseline_unusual, "_PROCESS_STARTED_AT", world.now)
+    assert await world.evaluate(1) == (0, 0)
+    assert await world.evaluate(110) == (0, 0)
+    assert (await world.state()).state == "firing"
+    assert await world.evaluate(10) == (0, 1)
+
+
+@pytest.mark.parametrize("weeks", [(), (1,)])
+async def test_warming_up_does_not_fire(world: World, weeks: tuple[int, ...]) -> None:
+    await world.quiet_day(weeks=weeks)
+    await world.count(world.hour, {KIND: 500})
+    assert await world.evaluate() == (0, 0)
+    assert await world.states() == {}
+
+
+async def test_exactly_on_the_hour_uses_the_two_hours_before(world: World) -> None:
+    await world.fire()
+    world.now = world.hour + 2 * H  # 14:00:00。13 時台と 12 時台で決める
+    await world.count(world.hour - H, {})
+    assert await world.evaluate() == (0, 0)
+    assert (await world.state()).last_judged_at.replace(tzinfo=timezone.utc) == world.now
+    assert (await world.state()).state == "firing"
+
+
+# --- 時間帯の境目と夏時間 ---
+
+
+async def test_hours_follow_a_timezone_with_a_half_hour_offset(world: World) -> None:
+    world.configure(digest_display_timezone="Asia/Kolkata")
+    world.now = datetime(2026, 11, 24, 6, 40, tzinfo=timezone.utc)  # 12:10 IST。時間帯は 06:30 UTC から
+    assert world.hour == datetime(2026, 11, 24, 6, 30, tzinfo=timezone.utc)
+    await world.quiet_day()
+    await world.count(world.hour, {KIND: 6})
+    assert await world.evaluate() == (1, 0)
+    assert "2026-11-24 12:00 IST" in (await world.mails())[0][1]
+
+
+@pytest.mark.parametrize(("at", "shown"), [
+    # 夏時間の始まり。01 時台（EST）の次が 03 時台（EDT）
+    (datetime(2026, 3, 8, 7, 30, tzinfo=timezone.utc), "2026-03-08 03:00 EDT"),
+    # 始まりの 1 週後。1 週前の 02 時台は無いので、残りの 3 週と比べる
+    (datetime(2026, 3, 15, 6, 30, tzinfo=timezone.utc), "2026-03-15 02:00 EDT"),
+    # 夏時間の終わり。01 時台が 2 回あり、どちらも過去の 01 時台と比べる
+    (datetime(2026, 11, 1, 5, 30, tzinfo=timezone.utc), "2026-11-01 01:00 EDT"),
+    (datetime(2026, 11, 1, 6, 30, tzinfo=timezone.utc), "2026-11-01 01:00 EST"),
+])
+async def test_days_when_the_clock_changes(world: World, at: datetime, shown: str) -> None:
+    world.configure(digest_display_timezone="America/New_York")
+    world.now = at
+    await world.quiet_day(counts={KIND: 10})
+    await world.count(world.hour, {KIND: 10})
+    assert await world.evaluate() == (0, 0)  # いつもの件数では発火しない
+    await world.count(world.hour, {KIND: 30})
+    assert await world.evaluate(10) == (1, 0)
+    body = (await world.mails())[0][1]
+    assert shown in body and "平常: 10 件（過去" in body
+    # 次の 2 つの時間帯が平常なら解消する
+    for _ in range(2):
+        world.now += H
+        await world.count(world.hour, {KIND: 10})
+    assert await world.evaluate() == (0, 1)
+
+
+# --- 読む間の割り込み（集計のジョブの確定） ---
+
+
+async def _evaluate_while_saving(
+    world: World, monkeypatch, before: int, save: Callable[[], Awaitable[None]],
+) -> int:
+    """判定の ``before`` 番目の問い合わせの直前に、別のセッションの保存を確定させる。問い合わせの数を返す。"""
+    calls = 0
+
+    class Interrupted:
+        def __init__(self, session) -> None:
+            self.session = session
+
+        def get_bind(self, *args, **kwargs):
+            return self.session.get_bind(*args, **kwargs)
+
+        async def execute(self, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == before:
+                await save()
+            return await self.session.execute(*args, **kwargs)
+
+    read = alert_eval_baseline_unusual.read_unusual_event_types
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            alert_eval_baseline_unusual, "read_unusual_event_types",
+            lambda session, *args, **kwargs: read(Interrupted(session), *args, **kwargs),
+        )
+        await world.evaluate()
+    return calls
+
+
+async def test_rebuilt_rollups_while_reading_do_not_fire_or_resolve(world: World, monkeypatch) -> None:
+    """タイムゾーンの変更で集計が全部消えると、いつもの件数が「過去は 0 件」に見える。"""
+    async def rebuild() -> None:
+        async with session_scope() as session:
+            await _delete_all_rollups(session)
+            await session.execute(update(BaselineRollupState).values(started_at=world.now))
+
+    before, calls = 1, 99
+    while before <= calls:
+        async with session_scope() as session:
+            await _delete_all_rollups(session)
+            for table in (AlertNotificationOutbox, AlertHistory, AlertState):
+                await session.execute(delete(table))
+            await session.execute(update(BaselineRollupState).values(started_at=NOW - 8 * W))
+        world.now = NOW
+        await world.quiet_day(counts={"vim.event.Usual": 10})
+        await world.count(world.hour, {"vim.event.Usual": 10, KIND: 6})
+        await world.rule()
+        assert await world.evaluate() == (1, 0)
+        # 14:10。発火のもとになった時間帯は窓を出ている。いつもの種別は 10 件
+        world.now += timedelta(minutes=100)
+        for hour in (world.hour - H, world.hour):
+            await world.count(hour, {"vim.event.Usual": 10, KIND: 6})
+        await world.rule()
+        calls = await _evaluate_while_saving(world, monkeypatch, before, rebuild)
+        assert {key: row.state for key, row in (await world.states()).items()} == {KEY: "firing"}, before
+        assert await world.history() == ["firing"], before
+        before += 1
+    assert calls >= 10
+
+
+async def test_hour_counted_while_reading_does_not_resolve_a_type_that_is_still_high(world: World, monkeypatch) -> None:
+    """集計の印（取った記録）を件数より後に読むと、数える前の 0 件を、数えた後の値として読んで解消する。"""
+    before, calls = 1, 99
+    while before <= calls:
+        async with session_scope() as session:
+            await _delete_all_rollups(session)
+            for table in (AlertNotificationOutbox, AlertHistory, AlertState):
+                await session.execute(delete(table))
+        world.now = NOW
+        await world.rule()
+        await world.fire()
+        world.now += timedelta(minutes=100)
+        await world.count(world.hour - H, {})
+        await world.rule()
+        hour = world.hour
+        calls = await _evaluate_while_saving(world, monkeypatch, before, lambda: world.count(hour, {KIND: 8}))
+        assert (await world.state()).state == "firing", before
+        assert await world.evaluate(10) == (0, 0), before
+        assert await world.history() == ["firing"], before
+        before += 1
+    assert calls >= 10
+
+
+# --- 判定の対象から外れた行 ---
+
+
+async def _disable_vcenter(world: World) -> None:
+    async with session_scope() as session:
+        await session.execute(update(VCenter).where(VCenter.id == VC).values(is_enabled=False))
+
+
+async def _delete_vcenter(world: World) -> None:
+    async with session_scope() as session:
+        for table in (HourlyEventCount, HourlyCoverage):
+            await session.execute(delete(table).where(table.vcenter_id == VC))
+        await session.execute(delete(VCenter).where(VCenter.id == VC))
+
+
+async def _disable_baseline(world: World) -> None:
+    world.configure(baseline_enabled=False)
+
+
+async def _exclude(world: World) -> None:
+    await world.rule(config={"exclude_event_types": ["vim.event.Y", KIND]})
+
+
+@pytest.mark.parametrize(
+    "change", [_disable_vcenter, _delete_vcenter, _disable_baseline, _exclude], ids=lambda step: step.__name__.strip("_"),
+)
+async def test_rows_out_of_scope_are_closed_silently(world: World, change: Callable[[World], Awaitable[None]]) -> None:
+    await world.fire()
+    await change(world)
+    assert await world.evaluate(10) == (0, 1)  # まだ多いままでも閉じる
+    assert ((await world.state()).state, await world.history()) == ("resolved", ["firing"])
+    assert await world.evaluate(10) == (0, 0)
+
+
+async def test_type_still_high_fires_again_when_it_comes_back_into_scope(world: World) -> None:
+    await world.fire()
+    await _exclude(world)
+    await world.evaluate()
+    await world.rule(config={})
+    assert await world.evaluate(1) == (1, 0)  # 版が変われば間隔を待たない
+    assert await world.history() == ["firing", "firing"]
+
+
+async def test_disabled_vcenter_and_excluded_type_never_fire(world: World) -> None:
+    await world.quiet_day()
+    await world.quiet_day(vc=VC_B)
+    await world.count(world.hour, {KIND: 9})
+    await world.count(world.hour, {KIND: 9, "vim.event.Y": 9}, vc=VC_B)
+    await _disable_vcenter(world)
+    await world.rule(config={"exclude_event_types": [KIND]})
+    assert await world.evaluate() == (1, 0)
+    assert set(await world.states()) == {f"{VC_B}::vim.event.Y"}
+
+
+@pytest.mark.parametrize(("stored", "fired"), [("vim.event.X", True), ([1, KIND], False), (None, True)])
+async def test_unusable_exclusions_are_ignored_with_a_warning(world: World, caplog, stored, fired: bool) -> None:
+    await world.rule(config={"exclude_event_types": stored})
+    await world.quiet_day()
+    await world.count(world.hour, {KIND: 9})
+    with caplog.at_level(logging.WARNING):
+        assert await world.evaluate() == (int(fired), 0)
+    assert any("exclude_event_types" in record.message for record in caplog.records)
+
+
+# --- 評価の間隔と、判定の使い回し ---
+
+
+async def test_interval_survives_a_new_evaluator_and_a_failed_run(world: World, monkeypatch) -> None:
+    await world.quiet_day()
+    await world.evaluate()
+    await world.count(world.hour, {KIND: 6})
+    assert await world.evaluate(9) == (0, 0)
+    with monkeypatch.context() as patch:
+        async def fail(*args, **kwargs):
+            raise RuntimeError("DB の失敗")
+        patch.setattr(alert_eval_baseline_unusual, "read_unusual_event_types", fail)
+        assert await world.evaluate(1) == (0, 0)
+    assert await world.evaluate(1) == (1, 0)
+    world.now -= 2 * timedelta(minutes=5)  # 時計を戻しても、追いつくまで待たない
+    await world.count(world.hour, {KIND: 6, "vim.event.Y": 6})
+    assert await world.evaluate() == (1, 0)
+
+
+async def test_rules_share_one_judgement_in_a_run(world: World, monkeypatch) -> None:
+    async with session_scope() as session:
+        session.add(AlertRule(name="平常 2", rule_type="baseline_unusual", config={"exclude_event_types": [KIND]}))
+    await world.quiet_day()
+    await world.count(world.hour, {KIND: 6, "vim.event.Y": 6})
+    reads = 0
+    read = alert_eval_baseline_unusual.read_unusual_event_types
+
+    async def counted(*args, **kwargs):
+        nonlocal reads
+        reads += 1
+        return await read(*args, **kwargs)
+
+    monkeypatch.setattr(alert_eval_baseline_unusual, "read_unusual_event_types", counted)
+    assert await world.evaluate() == (3, 0)
+    assert reads == 1
+    assert await world.evaluate(10) == (0, 0)
+    assert reads == 2
+
+
+async def test_manual_resolve_is_rejected(world: World) -> None:
+    await world.fire()
+    with pytest.raises(ValueError):
+        await AlertEvaluator(world.settings).resolve_event_alert_manually(world.rule_id, KEY)
+
+
+# --- 読み込みで種類を変えたルールに残る行 ---
+
+OTHER_TYPES = {
+    "metric": ("metric_threshold", {"metric_key": "host.cpu.usage_pct", "threshold": 90}),
+    "pattern": ("event_pattern", {}),
+    "pattern-shared": ("event_pattern", {"grouping": "shared"}),
+    "score": ("event_score", {"threshold": 60}),
+    "score-entity": ("event_score", {"threshold": 60, "key_by": "entity"}),
+    "state": ("entity_state", {"conditions": ["time_skew"]}),
+}
+
+
+async def _import_rule(open_client, rule_type: str, config: dict) -> None:
+    rule = {"name": "平常", "rule_type": rule_type, "is_enabled": True, "alert_level": "warning", "config": config}
+    async with open_client("admin", username=uuid4().hex) as client:
+        response = await client.post("/api/alerts/rules/import", json={"rules": [rule], "overwrite_existing": True})
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize("target", OTHER_TYPES)
+async def test_rows_are_closed_when_the_rule_becomes_another_type(world: World, open_client, target: str) -> None:
+    await world.fire()
+    await _import_rule(open_client, *OTHER_TYPES[target])
+    assert await world.evaluate() == (0, 1)
+    assert ((await world.state()).state, await world.history(), len(await world.mails())) == ("resolved", ["firing"], 1)
+    async with session_scope() as session:
+        assert (await session.scalars(select(AlertEventPatternUnit))).all() == []
+    assert await world.evaluate(10) == (0, 0)
+
+
+async def test_rows_of_every_other_type_are_closed(world: World, open_client) -> None:
+    """対象を列に持たない行と、状態のアラート・対象ごとのスコアの行。moid の無い行も、鍵と条件で見分ける。"""
+    at = NOW - H
+    plain = {"vim.event.X": "firing", f"{VC}:host-1": "stale", f"{VC}:host-2": "firing", f"{VC}:host-1:apd": "firing"}
+    targeted = [
+        (f"{VC}:host-1:time_skew", "pending", "host-1", "time_skew", at),
+        (f"{VC}:ServiceInstance:vcenter_certificate", "stale", None, "vcenter_certificate", at),
+        (f"{VC}:ServiceInstance:license:domain-c1", "firing", None, "license", at),
+        (f"{VC}:host-1:{KIND}", "firing", "host-1", KIND, None),
+        (f"{VC}::vim.event.Quiet", "firing", None, "vim.event.Quiet", None),
+    ]
+    async with session_scope() as session:
+        session.add_all([
+            AlertState(rule_id=world.rule_id, state=state, context_key=key, fired_at=at) for key, state in plain.items()
+        ] + [
+            AlertState(rule_id=world.rule_id, state=state, context_key=key, fired_at=at, vcenter_id=VC, entity_moid=moid,
+                       condition=condition, last_judged_at=judged, open_targets=[])
+            for key, state, moid, condition, judged in targeted
+        ])
+    await _import_rule(open_client, "baseline_unusual", {})
+    # 平常と比べられない間（ならし中）でも、残さない
+    assert await world.evaluate() == (0, 8)
+    assert {row.state for row in (await world.states()).values()} == {"resolved"} and await world.history() == []
+
+
+async def test_score_row_with_the_same_key_is_replaced_by_a_new_firing(world: World, open_client) -> None:
+    """対象の分からないイベントの、対象ごとのスコアの行は、鍵が同じ文字列になる。前の種類の発火を引き継がない。"""
+    await world.rule(rule_type=OTHER_TYPES["score-entity"][0], config=OTHER_TYPES["score-entity"][1])
+    async with session_scope() as session:
+        session.add(EventRecord(vcenter_id=VC, occurred_at=world.now, event_type=KIND, message="m", vmware_key=1, notable_score=80))
+    assert await world.evaluate() == (1, 0)
+    assert set(await world.states()) == {KEY}
+    await world.quiet_day()
+    await world.count(world.hour, {KIND: 6})
+    await _import_rule(open_client, "baseline_unusual", {})
+    assert await world.evaluate() == (1, 1)
+    row = await world.state()
+    assert (row.state, row.open_targets, row.last_judged_at is not None) == ("firing", ["email"], True)
+    assert await world.evaluate(10) == (0, 0)
+
+    # 逆向き。鍵が同じ行は、しきい値以上のイベントが窓にある間だけ残り、消えたら知らせずに閉じる
+    mails = len(await world.mails())
+    await _import_rule(open_client, *OTHER_TYPES["score-entity"])
+    assert await world.evaluate() == (0, 0)
+    assert await world.evaluate(60) == (0, 1)
+    assert ((await world.state()).state, len(await world.mails())) == ("resolved", mails)
+
+
+async def test_summary_log_has_counts_and_no_names(world: World, caplog) -> None:
+    with caplog.at_level(logging.INFO):
+        await world.fire()
+    [message] = [r.getMessage() for r in caplog.records if "baseline alerts evaluated" in r.getMessage()]
+    assert "firings=1" in message and KIND not in message and str(VC) not in message

@@ -45,6 +45,7 @@ from vcenter_event_assistant.api.schemas.incident_timeline_view import (
 )
 from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
 from vcenter_event_assistant.db.models import (
+    BaselineRollupState,
     EventCollectionSpan,
     HourlyCoverage,
     HourlyEventCount,
@@ -55,7 +56,7 @@ from vcenter_event_assistant.db.models import (
     VCenter,
 )
 from vcenter_event_assistant.services.alerting.alert_entity_resolution import chunks
-from vcenter_event_assistant.services.baseline.hours import HOUR, hour_starts
+from vcenter_event_assistant.services.baseline.hours import HOUR, hour_start, hour_starts
 from vcenter_event_assistant.services.baseline.judge import (
     MIN_WEEKS,
     Band,
@@ -611,3 +612,86 @@ async def collect_baseline_comparison(
             for sid, f in top_metrics
         ]
         highlights.unusual_metrics_total = len(metrics or {})
+
+
+# --- アラート用（Issue #576 の計画書 2.4） ---------------------------------------------
+
+
+@dataclass(frozen=True)
+class UnusualEventType:
+    """平常より多い種別の、外れの最も大きい時間帯。"""
+
+    count: int
+    band: Band
+    hour_start: datetime
+
+
+@dataclass(frozen=True)
+class UnusualEventTypes:
+    """今の時間帯と 1 つ前の時間帯の判定。
+
+    ``judged`` に無い vCenter の、``found`` に無い種別は、多くないのではなく、判定できない。
+    """
+
+    found: dict[tuple[UUID, str], UnusualEventType]
+    # 2 つの時間帯をどちらも判定できた vCenter。
+    judged: frozenset[UUID]
+    judged_at: datetime
+
+
+async def _rollup_state(session: AsyncSession) -> tuple[str, datetime] | None:
+    # 行ではなく列を読む（同じセッションで 2 回読んでも、前に読んだ値が返らないように）。
+    return (await session.execute(select(BaselineRollupState.timezone, BaselineRollupState.started_at))).tuples().one_or_none()
+
+
+async def _judged_vcenters(
+    session: AsyncSession, comparison: _Comparison, usable: dict[tuple[UUID, int], list[int]], hours: list[datetime],
+) -> frozenset[UUID]:
+    """どちらの時間帯も「多くない」と言える vCenter。
+
+    集計（``hourly_coverage``）はメトリクスだけでも付くので、イベントの収集だけが止まった時間帯は 0 件に見える。取った記録を
+    付けているコレクタは、今の時間帯を取り始めていて、1 つ前の時間帯を取りきっていることも確かめる。
+    """
+    records = await session.execute(
+        select(
+            HourlyEventCoverage.vcenter_id, HourlyEventCoverage.collector_id, HourlyEventCoverage.hour_start,
+            HourlyEventCoverage.complete,
+        ).where(HourlyEventCoverage.hour_start.in_(hours))
+    )
+    collected = {
+        (vc, collector, as_utc(hour)) for vc, collector, hour, complete in records.tuples() if complete or as_utc(hour) == hours[-1]
+    }
+    missing = {
+        vc for (vc, collector), since in comparison.recorded_since.items() for hour in hours
+        if since <= hour and (vc, collector, hour) not in collected
+    }
+    return frozenset(
+        vc for vc in {vc for vc, _ in usable} - missing
+        if all(len(usable.get((vc, slot), [])) >= MIN_WEEKS for slot in range(len(hours)))
+    )
+
+
+async def read_unusual_event_types(session: AsyncSession, settings: Settings, *, now: datetime) -> UnusualEventTypes:
+    """平常より多いイベント種別を、画面の一覧の上限（``LIST_LIMIT``）で切らずに全部返す。式は画面と同じ。
+
+    窓は今の時間帯と 1 つ前の時間帯。集計は最大 10 分ほど遅れるので、今の時間帯だけでは、終わり際に増えた分を見落とす。
+    """
+    now = as_utc(now)
+    tz, _ = resolve_digest_timezone(settings)
+    # ちょうど正時なら、始まっていない時間帯ではなく、終わったばかりの 2 つを見る。
+    current = hour_start(now - timedelta(microseconds=1), tz)
+    hours = [current - HOUR, current]
+    plan = plan_window(hours[0], now, tz=tz, weeks=settings.baseline_weeks, now=now)
+    assert plan is not None and [slot[0] for slot in plan.slots] == hours
+    comparison = _Comparison(session, plan, weeks=settings.baseline_weeks, vcenter_id=None)
+    before = await _rollup_state(session)
+    # 判定できるかを、件数より先に読む。後に読むと、数える前の件数を、数えた後の値として「多くない」と読む。
+    usable = await comparison.usable_event_weeks()
+    judged = await _judged_vcenters(session, comparison, usable, hours)
+    found = await comparison.unusual_event_types(usable, ())
+    if await _rollup_state(session) != before:
+        # 読む間に、タイムゾーンの変更で集計が作り直された。消えた過去の週が 0 件に見えるので、この回は何も判定しない。
+        return UnusualEventTypes({}, frozenset(), now)
+    return UnusualEventTypes(
+        {key: UnusualEventType(int(hit.value), hit.band, hours[hit.slot]) for key, hit in found.items()}, judged, now,
+    )

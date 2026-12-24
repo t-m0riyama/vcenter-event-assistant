@@ -5,6 +5,8 @@ import type { ENTITY_STATE_CONDITIONS } from '../api/schemas/alerts'
  * インシデント・デスクトップ通知で同じにする。サーバーの応答は ID のままで、画面で名前に直す。
  */
 export const STATE_RULE_TYPE_LABEL = '状態と期限'
+/** 平常との比較のアラート（`rule_type: "baseline_unusual"`。同 2.4）の種類の名前。条件はイベントの種別なので、言葉に替えずに出す。 */
+export const BASELINE_RULE_TYPE_LABEL = '平常との比較'
 
 export type StateCondition = (typeof ENTITY_STATE_CONDITIONS)[number]
 

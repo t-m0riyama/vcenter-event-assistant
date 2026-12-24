@@ -16,13 +16,12 @@ from time import perf_counter
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.db.models import AlertRule, AlertState
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.alerting import notification_outbox
-from vcenter_event_assistant.services.alerting.alert_entity_resolution import IN_CHUNK_SIZE, chunks
+from vcenter_event_assistant.services.alerting.alert_entity_resolution import IN_CHUNK_SIZE
 from vcenter_event_assistant.services.alerting.alert_eval_common import (
     AlertEvaluationDeps,
     as_utc,
@@ -31,6 +30,7 @@ from vcenter_event_assistant.services.alerting.alert_eval_common import (
 from vcenter_event_assistant.services.alerting.notify_rules import (
     FiringCandidate,
     close_rows_silently,
+    read_rule_states,
     register_closing,
     register_firings,
     stale_already_notified,
@@ -225,20 +225,6 @@ def _details(condition: str, seen: ConditionState, expiry_days: int, sensor_leve
     return f"{_condition_text(condition)}\n{text}\n確かめた時刻: {_utc_text(seen.observed_at)}"
 
 
-async def _read_states(session: AsyncSession, rule: AlertRule, keys: list[str]) -> dict[str, AlertState]:
-    """解消していない行の全部と、``keys`` の行。解消した行は通知履歴の保持期間まで残るので、全部は読まない。"""
-    rows = await session.scalars(
-        select(AlertState).where(AlertState.rule_id == rule.id, AlertState.state != "resolved").order_by(AlertState.id)
-    )
-    states = {row.context_key: row for row in rows}
-    for batch in chunks([key for key in keys if key not in states], IN_CHUNK_SIZE):
-        rows = await session.scalars(
-            select(AlertState).where(AlertState.rule_id == rule.id, AlertState.context_key.in_(batch))
-        )
-        states.update((row.context_key, row) for row in rows)
-    return states
-
-
 async def _write_changes(session: AsyncSession, state: AlertState, values: Mapping[str, Any]) -> None:
     """変わる列があるときだけ行を変える。"""
     def same(old: Any, new: Any) -> bool:
@@ -336,7 +322,7 @@ async def _evaluate(
     units: dict[str, tuple[Unit, ConditionState]] = {
         entity_condition_context_key(*unit): (unit, seen) for unit, seen in found.items()
     }
-    states = await _read_states(
+    states = await read_rule_states(
         session, rule, [key for key, (_, seen) in units.items() if seen.judgement is StateJudgement.MET],
     )
     firing: list[FiringCandidate] = []
