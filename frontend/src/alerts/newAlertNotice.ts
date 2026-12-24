@@ -39,7 +39,8 @@ type AlarmRow = NonNullable<DashboardAttention['new_red_alarms']>['items'][numbe
 export type NewAlertNotification = { title: string; body: string; tag: string; hash: string }
 
 function firedTarget(row: FiredRow): string {
-  return row.scope_name || row.target_label || row.entity_name || row.context_key
+  // 対象を列に持つ行（Issue #576）の鍵は UUID を含むので、名前が無ければ条件を出す
+  return row.scope_name || row.target_label || row.entity_name || row.condition || row.context_key
 }
 
 function firedName(row: FiredRow): string {

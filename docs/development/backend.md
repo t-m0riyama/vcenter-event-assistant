@@ -132,9 +132,9 @@
 - **鍵:** `alert_eval_common.entity_condition_context_key()` で作る。形は `{vcenter_id}:{moid}:{条件}` で、moid と条件の中の `%` を `%25` に、`:` を `%3A` に替える。512 文字を超えたら、vCenter の ID より後ろの全体を `%h` と SHA-256 の 16 進に替える。元に戻せないので鍵は分解せず、対象は列から読む（`parse_metric_context_key`・`parse_event_pattern_context_key` に渡さない）。今の 3 種類の鍵は変えていない。
 - **配送に渡す経路:** 評価が `AlertState` の行の列に値を入れれば、`AlertEvaluationDeps.queue_notify()` と手動の解消が `PendingAlertNotification` に写し、`enqueue_notification()` が `alert_history` の列・描画の変数・送信待ちの JSON に入れる。JSON と描画の変数には、値のある項目だけを入れる。読み戻す `pending_from_outbox()` は `payload.get` を使う（更新の前に作った送信待ちの行と、今の種類の行にはキーが無い）。
 - **読む側:** `vcenter_id` が NULL でない行は、種類によらず対象を列から読み、鍵を分解しない。NULL の行は上の鍵の規則のまま。
-  - 通知履歴・概要の発火中の行・新着の行: `vcenter_id`・`entity_moid`・`entity_name` に列の値を入れる（`scope_*` は `null`）。`target_label`（通知に出した表記 = `resource_label`）を足す。通知履歴と概要には `condition`・`stage` も、`GET /api/entities/alerts` には `condition`・`stage` だけを足す。値の無い行ではキーごと省くので、今の種類の応答は変わらない。
+  - 通知履歴・概要の発火中の行・新着の行: `vcenter_id`・`entity_moid`・`entity_name` に列の値を入れる（`scope_*` は `null`）。`target_label`（通知に出した表記 = `resource_label`）を足す。新着の行には `condition` も、通知履歴と概要には `condition`・`stage` も、`GET /api/entities/alerts` には `condition`・`stage` だけを足す。値の無い行ではキーごと省くので、今の種類の応答は変わらない。
   - 対象の絞り込み（`GET /api/entities/alerts` とタイムラインの moid の指定）: `entity_alert_keys.entity_alert_row_condition()`。列の完全一致か、`vcenter_id` が NULL の行の鍵の完全一致。
-  - タイムラインの vCenter の絞り込み: 列の一致か、`vcenter_id` が NULL の行の今の規則（種別だけの `event_score` は残す）。行の `detail` は「イベント種別: … / 対象: …」（`event_score` 以外は「条件: …」）。`ref.event_type` は LLM の材料にそのまま渡るので、`event_score` の `condition` だけを入れ、鍵と条件の ID は入れない。
+  - タイムラインの vCenter の絞り込み: 列の一致か、`vcenter_id` が NULL の行の今の規則（種別だけの `event_score` は残す）。行の `detail` は「イベント種別: … / 対象: …」（`event_score` 以外は「条件: …」）。`ref.event_type` は LLM の材料にそのまま渡るので、`event_score` の `condition` だけを入れ、鍵と条件の ID は入れない。`entity_type` は列に無いので、moid が `host-` で始まる行だけ `HostSystem` にし、ほかは null。
   - 発火時の材料: 列の vCenter と moid でタイムラインを絞る（moid が無ければ vCenter だけ）。状態と影響範囲も同じ対象で集める。
   - インシデントへの写し: 列の値を写す。moid も名前も無い通知だけ、`entity_name` に表記を写す（1,024 文字まで。画面はこれをタイムラインの絞り込みに使わない）。`incident_alerts` に条件と段の列は無い。
   - `GET /api/entities/alerts` の `enabled_rule_count` は、まだ `metric_threshold` と `event_pattern` だけを数える。対象を列に持つルールは、その設定か種類を受け付ける PR で足す。

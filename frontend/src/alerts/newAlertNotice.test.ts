@@ -253,6 +253,11 @@ describe('まとめた知らせと行き先', () => {
     ], []))!
     expect(nameless.body).toBe('vc-1 の証明書')
     expect(new URLSearchParams(nameless.hash.split('?')[1]).has('entity')).toBe(false)
+    // 表記も名前も無ければ、鍵（UUID 入り）ではなく条件を出す
+    const conditionOnly = poll(attention(8, null, [
+      fired(8, { rule_type: 'entity_state', entity_moid: null, entity_name: null, condition: 'vcenter_certificate' }),
+    ], []))!
+    expect(conditionOnly.body).toBe('vcenter_certificate')
   })
 
   it('重大アラーム 1 件はアラームの名前と対象で、起点付きのタイムラインへ', () => {

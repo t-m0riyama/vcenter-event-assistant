@@ -2190,6 +2190,9 @@ def _alert_entry(
         vcenter_id, entity_name = row.vcenter_id, row.entity_name or None
         moid = row.entity_moid or None
         ref["entity_moid"] = moid
+        # 種類は列に無い。ホストだけ moid の形で決め、LLM の材料でほかの行と同じ区分（host）のトークンにする
+        # （インシデントの写しの ``_s_alert_name`` と同じ規則）。
+        entity_type = "HostSystem" if (moid or "").startswith("host-") else None
         by_event_type = row.rule_type == "event_score"
         if by_event_type:
             ref["event_type"] = row.condition

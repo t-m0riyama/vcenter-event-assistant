@@ -133,6 +133,7 @@ async def _new_fired(
                 entity_name=target.entity_name,
                 scope_name=target.scope_name,
                 target_label=target.target_label,
+                condition=item.condition,
             )
             for item, target in fired.rows
         ],

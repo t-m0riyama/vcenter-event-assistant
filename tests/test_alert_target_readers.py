@@ -148,7 +148,8 @@ async def test_dashboard_rows_read_the_target_from_the_columns(client: AsyncClie
     fired = {row["rule_name"]: row for row in attention["new_fired"]["items"]}
     assert (fired[named["rule_name"]]["entity_name"], fired[named["rule_name"]]["vcenter_id"]) == ("esx01", str(vid))
     assert fired[nameless["rule_name"]]["target_label"] == "vc01 の証明書"
-    assert "target_label" not in fired[plain["rule_name"]]
+    assert fired[nameless["rule_name"]]["condition"] == "vcenter_certificate"
+    assert not NEW_KEYS & set(fired[plain["rule_name"]])
 
 
 # --- 対象の詳細 ---------------------------------------------------------------------------
@@ -236,6 +237,21 @@ async def test_history_link_opens_a_timeline_with_the_row(client: AsyncClient) -
     for row_id, row in (await _history(client)).items():
         link = {"vcenter_id": row["vcenter_id"], "entity": row["entity_name"], "entity_moid": row["entity_moid"]}
         assert row_id in await _timeline(client, **{k: v for k, v in link.items() if v})
+
+
+@pytest.mark.asyncio
+async def test_timeline_gives_hosts_the_host_type(client: AsyncClient) -> None:
+    """LLM の材料で、同じホストがほかの行と同じ区分のトークンになる。種類の分からない行と今の種類の行は null のまま。"""
+    vid = await _vcenter("vc01")
+    host = await _column_row(vid, "host-1", EVENT, name="esx01")
+    vm = await _column_row(vid, "vm-1", EVENT, name="web01")
+    nameless = await _column_row(vid, None, "vcenter_certificate", rule_type=STATE)
+    metric = await _row("metric_threshold", f"{vid}:host-1")
+    plain = await _row("event_score", EVENT)
+    rows = await _timeline(client)
+    assert {i: rows[i]["entity_type"] for i in rows} == {
+        host: "HostSystem", vm: None, nameless: None, metric: None, plain: None,
+    }
 
 
 # --- インシデントの写し ------------------------------------------------------------------

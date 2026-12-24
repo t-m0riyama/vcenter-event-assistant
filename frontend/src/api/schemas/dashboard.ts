@@ -47,8 +47,9 @@ export const dashboardAttentionSchema = z.object({
       entity_moid: z.string().nullable().optional(),
       entity_name: z.string().nullable().optional(),
       scope_name: z.string().nullable().optional(),
-      /** 対象を列に持つ行（Issue #576）だけ。通知に出した表記。 */
+      /** 対象を列に持つ行（Issue #576）だけ。通知に出した表記と、イベントの種別か条件の ID。ほかの行ではキーが無い。 */
       target_label: z.string().nullish(),
+      condition: z.string().nullish(),
     })),
   }).nullable().optional(),
   new_red_alarms: z.object({

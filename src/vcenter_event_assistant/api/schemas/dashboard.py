@@ -75,8 +75,9 @@ class NewFiredAlertRow(BaseModel):
     entity_moid: str | None = None
     entity_name: str | None = None
     scope_name: str | None = None
-    # 対象を列に持つ行（Issue #576）だけに入る、通知に出した表記。値の無い行ではキーごと無い。
+    # 対象を列に持つ行（Issue #576）だけに入る、通知に出した表記と、イベントの種別か条件の ID。値の無い行ではキーごと無い。
     target_label: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    condition: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("occurred_at", mode="before")
     @classmethod
