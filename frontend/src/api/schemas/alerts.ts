@@ -91,14 +91,25 @@ const alertRulesFileShape = z
     }),
   }))
 
-/** 読み込むファイル。送る前に、アラートの分け方（`key_by`。Issue #576）もサーバーと同じ規則で確かめる。 */
+/**
+ * 読み込むファイル。送る前に、アラートの分け方（`key_by`）と状態の条件（`conditions`。どちらも Issue #576）も
+ * サーバーと同じ規則で確かめる。使える条件の ID かどうかは、サーバーの版で変わるので確かめない。
+ */
 export const alertRulesFileSchema = alertRulesFileShape.superRefine((file, ctx) => {
   file.rules.forEach(({ name: ruleName, rule_type, config }, i) => {
-    if (!('key_by' in config)) return
-    const issue = { code: 'custom' as const, path: ['rules', i, 'config', 'key_by'], params: { ruleName } }
-    if (rule_type !== 'event_score') ctx.addIssue({ ...issue, message: 'key_by_rule_type' })
-    else if (config.key_by !== 'event_type' && config.key_by !== 'entity') {
-      ctx.addIssue({ ...issue, message: 'key_by' })
+    const report = (key: string, message: string) =>
+      ctx.addIssue({ code: 'custom', path: ['rules', i, 'config', key], params: { ruleName }, message })
+    if ('key_by' in config) {
+      if (rule_type !== 'event_score') report('key_by', 'key_by_rule_type')
+      else if (config.key_by !== 'event_type' && config.key_by !== 'entity') report('key_by', 'key_by')
+    }
+    const { conditions } = config
+    if (rule_type !== 'entity_state') {
+      if ('conditions' in config) report('conditions', 'conditions_rule_type')
+    } else if (
+      !Array.isArray(conditions) || conditions.length === 0 || conditions.some((id) => typeof id !== 'string')
+    ) {
+      report('conditions', 'conditions')
     }
   })
 })

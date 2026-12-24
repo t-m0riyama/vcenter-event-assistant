@@ -92,6 +92,8 @@ describe('ファイルの検証のエラーに、どのルールかを書く（I
 
   it.each([
     [{ config: { key_by: 'host' } }, '2 件目のルール「Bad」: key_by は "event_type"'],
+    [{ config: { conditions: ['time_skew'] } }, '2 件目のルール「Bad」: conditions はホストの状態（entity_state）のルールだけ'],
+    [{ rule_type: 'entity_state', config: { conditions: [] } }, '2 件目のルール「Bad」: conditions には、状態のアラートの条件の ID を'],
     [{ config: { grouping: 'shared' } }, '2 件目のルール「Bad」: grouping は障害パターン'],
     [{ rule_type: 'event_pattern', config: { cooldown_minutes: 0 } }, '2 件目のルール「Bad」: cooldown_minutes は'],
     [{ name: 'First' }, '2 件目のルール「First」: ファイル内で同じルール名'],

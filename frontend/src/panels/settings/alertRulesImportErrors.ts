@@ -69,6 +69,9 @@ export function describeAlertRulesZodIssues(issues: readonly ZodIssue[]): string
   if (pathArr.includes('key_by')) {
     return first.message === 'key_by_rule_type' ? KEY_BY_RULE_TYPE_MESSAGE : KEY_BY_MESSAGE
   }
+  if (pathArr.includes('conditions')) {
+    return first.message === 'conditions_rule_type' ? CONDITIONS_RULE_TYPE_MESSAGE : CONDITIONS_MESSAGE
+  }
   if (pathArr.includes('cooldown_minutes')) {
     return 'cooldown_minutes は 1 以上の整数で指定してください。'
   }
