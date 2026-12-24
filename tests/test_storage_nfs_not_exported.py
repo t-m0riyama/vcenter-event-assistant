@@ -81,9 +81,9 @@ VETTED_READERS: dict[str, frozenset[str]] = {
     # 状態のアラート（Issue #576 の計画書 2.3 の「C1b への申し送り」）: host.time・host.ntp・storage.mount と、期限
     # （host.certificate・vcenter.certificate・vcenter.license。PR C2）の、判定に要る項目だけを読む。返すのは判定・時刻・対象の
     # 名前・差の秒数・届かないマウントの数・期限と、ライセンスの名前・評価版か・割り当て先（計画書 2.3 の「通知に出す範囲」）で、
-    # NTP のサーバー名・データストア名・ライセンスの editionKey と要素の ID は返さない（通知に出ないことは
-    # tests/services/alerting/test_entity_state_alerts.py・test_entity_state_expiry_alerts.py と
-    # tests/test_entity_state_alert_flow.py・test_entity_state_expiry_flow.py で固定）。届いてよいのは、評価と、それを呼ぶ alert_eval だけ。
+    # NTP のサーバー名・データストア名・ライセンスの editionKey と要素の ID・センサーの名前と ID は返さない（通知に出ないことは
+    # tests/services/alerting/test_entity_state_alerts.py・test_entity_state_expiry_alerts.py・test_entity_state_sensor_alerts.py と
+    # tests/test_entity_state_alert_flow.py・test_entity_state_expiry_flow.py・test_entity_state_sensor_flow.py で固定）。届いてよいのは、評価と、それを呼ぶ alert_eval だけ。
     "services.entity_state_alert_source": frozenset({
         "services.alerting.alert_eval",
         "services.alerting.alert_eval_entity_state",

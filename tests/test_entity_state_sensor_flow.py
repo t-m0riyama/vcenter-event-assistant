@@ -50,7 +50,8 @@ async def history(client: AsyncClient, monkeypatch) -> list[dict]:
                 for module, name in ((notification_outbox, "utc_now"), (inventory, "utcnow"), (mock_inventory, "utcnow")):
                     patch.setattr(module, name, lambda at=at: at)
                 await inventory.sync_inventory(settings)
-                await AlertEvaluator(settings).evaluate_all()
+                # スナップショットは、模擬の配送では送るときに作る。ここでは送らないので、宛先の無い本物の設定で評価する。
+                await AlertEvaluator(settings.model_copy(update={"mock_mode": False})).evaluate_all()
         yield (await _get(client, "/api/alerts/history", rule_type="entity_state"))["items"]
     finally:
         bind_settings(get_settings())
