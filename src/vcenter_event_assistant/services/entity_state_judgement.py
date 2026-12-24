@@ -20,6 +20,11 @@ from typing import Any, Literal, NoReturn
 RecordingStatus = Literal["disabled", "not_recorded", "ok"]
 StateValue = dict[str, Any] | None
 
+# 状態のアラートの条件の ID。評価できるものだけを並べる（API はここに無い ID を断る。期限とセンサーは後の PR で足す）。
+TIME_CONDITIONS = ("time_skew", "ntp_no_servers", "ntp_not_running")
+MOUNT_CONDITION = "mount_inaccessible"
+STATE_CONDITIONS = (*TIME_CONDITIONS, MOUNT_CONDITION)
+
 
 class StateJudgement(Enum):
     MET = "met"  # 該当

@@ -82,14 +82,12 @@ from vcenter_event_assistant.services.entity_state_judgement import ntp_servers 
 from vcenter_event_assistant.services.entity_state_judgement import text_field as _text
 # InvalidCursor は api/routes/inventory.py が捕まえるので、ここからも同じクラスを出す。
 from vcenter_event_assistant.services.page_cursor import InvalidCursor, decode_cursor, encode_cursor
+from vcenter_event_assistant.services.state_recording import inventory_state_enabled, storage_mount_enabled
 from vcenter_event_assistant.services.storage_mapping import (
     STORAGE_NFS_RULES,
     storage_mapping_enabled,
 )
-from vcenter_event_assistant.services.storage_mounts import (
-    STORAGE_MOUNT_RULES,
-    storage_mount_enabled,
-)
+from vcenter_event_assistant.services.storage_mounts import STORAGE_MOUNT_RULES
 from vcenter_event_assistant.services.storage_paths import storage_paths_enabled
 from vcenter_event_assistant.settings import Settings
 
@@ -133,14 +131,6 @@ _VM_KEYS = ("vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots")
 ATTENTION_REASONS: tuple[AttentionReason, ...] = get_args(AttentionReason)
 _HOST_ATTENTION_KEYS = ("host.time", "host.ntp")
 HOST_ATTENTION_REASONS: tuple[HostAttentionReason, ...] = get_args(HostAttentionReason)
-
-
-def inventory_state_enabled(settings: Settings) -> bool:
-    return (
-        settings.scheduler_enabled
-        and settings.inventory_sync_enabled
-        and settings.inventory_state_enabled
-    )
 
 
 @dataclass(frozen=True)

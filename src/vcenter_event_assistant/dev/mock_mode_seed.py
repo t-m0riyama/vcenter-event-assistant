@@ -28,6 +28,7 @@ from vcenter_event_assistant.dev.pattern_seed import add_pdl_demo_events
 from vcenter_event_assistant.mocks.mock_collectors import MOCK_HOST_MOID, MOCK_VM_MOID
 from vcenter_event_assistant.mocks.mock_inventory import MOCK_HOSTS
 from vcenter_event_assistant.rules.notable import final_notable_score
+from vcenter_event_assistant.services.entity_state_judgement import STATE_CONDITIONS
 from vcenter_event_assistant.settings_binding import require_settings
 
 logger = logging.getLogger(__name__)
@@ -246,6 +247,14 @@ async def run_mock_mode_seed_if_enabled() -> None:
                 is_enabled=True,
                 alert_level="error",
                 config={"pattern_ids": ["host-conn-flapping"], "cooldown_minutes": 10},
+            ),
+            # 状態のアラート（Issue #576）。行は評価が、模擬の同期が記録した時刻と NTP の値から作る（2 回の同期の後）。
+            AlertRule(
+                name="mock-demo-entity-state",
+                rule_type="entity_state",
+                is_enabled=True,
+                alert_level="warning",
+                config={"conditions": list(STATE_CONDITIONS)},
             ),
         ):
             existing_id = await session.scalar(select(AlertRule.id).where(AlertRule.name == rule.name))

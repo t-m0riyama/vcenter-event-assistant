@@ -3,8 +3,8 @@
 - 行はタイムラインと同じ ``entity_alert_row_condition``（対象の列か、鍵の完全一致の ``IN`` とルールの種類の組）で引く。
 - 行の数え方は概要の発火中のアラートとタブの印と同じ（``state = 'firing'`` かつ有効なルール）。``stale`` は出さない。
 - ``enabled_rule_count`` は、対象の鍵を持ちうるルール（``metric_threshold``・``event_pattern``・対象ごとの
-  ``event_score``）の有効なものだけを数える。状態のアラートと平常との比較（Issue #576 の ③④）は、その種類を受け付ける
-  PR（C1b・D1）で数に足す。
+  ``event_score``・状態のアラートの ``entity_state``）の有効なものだけを数える。平常との比較（Issue #576 の ④）は、その種類を
+  受け付ける PR（D1）で決める。
 - 並びは発火の新しい順、同じなら ``AlertState.id`` の順。
 """
 
@@ -27,7 +27,7 @@ from vcenter_event_assistant.services.dashboard_attention import FIRING_ALERT_CO
 
 # 1 つの対象のアラートを持ちうるルール。種別ごとの ``event_score`` は、有っても対象を確かめない。
 _ENTITY_RULES = or_(
-    AlertRule.rule_type.in_((METRIC_RULE_TYPE, EVENT_PATTERN_RULE_TYPE)),
+    AlertRule.rule_type.in_((METRIC_RULE_TYPE, EVENT_PATTERN_RULE_TYPE, "entity_state")),
     and_(AlertRule.rule_type == "event_score", AlertRule.config["key_by"].as_string() == EVENT_SCORE_KEY_BY_ENTITY),
 )
 

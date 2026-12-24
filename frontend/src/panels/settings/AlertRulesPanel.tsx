@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { ApiError, NetworkError, apiGet, apiPost, apiPatch, apiDelete } from '../../api'
 import {
+  type ENTITY_STATE_CONDITIONS,
   alertRuleRowSchema,
   alertRulesFileSchema,
   alertRulesImportResponseSchema,
@@ -81,6 +82,25 @@ const RULE_TYPE_LABELS: Record<AlertRuleType, string> = {
   event_score: 'イベントスコア',
   metric_threshold: 'メトリクスしきい値',
   event_pattern: '障害パターン',
+  entity_state: 'ホストの状態',
+}
+
+/** 画面で追加できる種類。状態のアラート（Issue #576）の条件の欄はまだ無いので、出さない（名前・レベル・有効だけを変えられる）。 */
+type AddableRuleType = Exclude<AlertRuleType, 'entity_state'>
+const ADDABLE_RULE_TYPES: readonly AddableRuleType[] = ['event_score', 'metric_threshold', 'event_pattern']
+
+/** 状態のアラートの条件。通知の本文（`alert_eval_entity_state.py` の `_LABELS`）と同じ言葉にする。 */
+const STATE_CONDITION_LABELS: Record<(typeof ENTITY_STATE_CONDITIONS)[number], string> = {
+  time_skew: 'ホストの時刻のずれ',
+  ntp_no_servers: 'NTP サーバーの設定なし',
+  ntp_not_running: 'NTP サービスの停止',
+  mount_inaccessible: '届かないマウント',
+}
+
+function stateConditionsText(conditions: unknown): string {
+  if (!Array.isArray(conditions) || conditions.length === 0) return '条件なし'
+  const labels: Partial<Record<string, string>> = STATE_CONDITION_LABELS
+  return conditions.map((id) => labels[String(id)] ?? String(id)).join('、')
 }
 
 function PatternSelection({ catalog, selected, ruleName, disabled, onChange }: {
@@ -235,7 +255,7 @@ export function AlertRulesPanel({
   })
 
   const [newName, setNewName] = useState('')
-  const [newType, setNewType] = useState<AlertRuleType>('event_score')
+  const [newType, setNewType] = useState<AddableRuleType>('event_score')
   const [newAlertLevel, setNewAlertLevel] = useState<AlertLevel>('warning')
   const [newThreshold, setNewThreshold] = useState(60)
   const [newPatternIds, setNewPatternIds] = useState<string[]>([])
@@ -451,6 +471,8 @@ export function AlertRulesPanel({
     if (draft.name.trim() !== rule.name) return true
     if (draft.alert_level !== rule.alert_level) return true
     if (draft.is_enabled !== rule.is_enabled) return true
+    // 設定の欄を出さない種類（設定は送らない）。
+    if (rule.rule_type === 'entity_state') return false
     if (rule.rule_type === 'event_pattern' && !samePatternIds(rule.config.pattern_ids ?? [], draft.pattern_ids)) return true
     if (rule.rule_type === 'event_pattern' && groupingOf(rule.config) !== draft.grouping) return true
     if (rule.rule_type === 'event_score' && keyByOf(rule) !== draft.key_by) return true
@@ -523,6 +545,8 @@ export function AlertRulesPanel({
     }
     // key_by（Issue #576 の PR B2b）も同じ。前の版で入った使えない値と、イベントスコア以外の種類の key_by を外す。
     if (!hasUsableKeyBy(rule)) delete nextConfig.key_by
+    // 状態の条件も、ほかの種類に残っていると 422 になる。
+    if (rule.rule_type !== 'entity_state') delete nextConfig.conditions
     // 変えたときだけ送る（上で使えない値を外した後に入れる）。種別ごとに戻したときは、新規作成と同じくキーを消す。
     if (rule.rule_type === 'event_score' && edits.key_by !== undefined) {
       if (edits.key_by === 'entity') nextConfig.key_by = 'entity'
@@ -688,7 +712,7 @@ export function AlertRulesPanel({
                 <select
                   value={newType}
                   onChange={(e) => {
-                    setNewType(e.target.value as AlertRuleType)
+                    setNewType(e.target.value as AddableRuleType)
                     // 種別で出し入れされる欄の理由だけを消す（ルール名の理由は残す）
                     addErrors.clear('metric_key')
                     addErrors.clear('cooldown')
@@ -696,8 +720,8 @@ export function AlertRulesPanel({
                     for (const field of DURATION_FIELDS) addErrors.clear(field)
                   }}
                 >
-                  {Object.entries(RULE_TYPE_LABELS).map(([type, label]) => (
-                    <option key={type} value={type}>{label}</option>
+                  {ADDABLE_RULE_TYPES.map((type) => (
+                    <option key={type} value={type}>{RULE_TYPE_LABELS[type]}</option>
                   ))}
                 </select>
               </label>
@@ -854,6 +878,9 @@ export function AlertRulesPanel({
                 condition = r.config.pattern_ids?.map((id) => patternTitles.get(id) ?? id).join('、') || 'すべてのパターン'
                 if (groupingOf(r.config) === 'shared') condition += '・まとめて通知'
                 break
+              case 'entity_state':
+                condition = stateConditionsText(r.config.conditions)
+                break
             }
             return (
               <SettingsListRow
@@ -908,7 +935,10 @@ export function AlertRulesPanel({
                     />
                     有効（判定の対象にする）
                   </label>
-                  {r.rule_type !== 'event_pattern' && (
+                  {r.rule_type === 'entity_state' && (
+                    <p className="hint">条件と、発火の時点の材料の保存は、この画面ではまだ変更できません。</p>
+                  )}
+                  {r.rule_type !== 'event_pattern' && r.rule_type !== 'entity_state' && (
                     <label>
                       しきい値
                       <input
@@ -932,7 +962,7 @@ export function AlertRulesPanel({
                         aria-label={`${r.name} のメトリクスキー`}
                       />
                     </label>
-                  ) : (
+                  ) : r.rule_type === 'entity_state' ? null : (
                     <label title={r.rule_type === 'event_pattern' ? '同じパターン・対象で再通知するまでの間隔' : COOLDOWN_NOTES[draft.key_by]}>
                       再通知間隔（分）
                       <input
@@ -977,15 +1007,17 @@ export function AlertRulesPanel({
                       onChange={(field, text) => updateDraft(r, { [field]: text })}
                     />
                   )}
-                  <AlertRuleEvidenceField
-                    checked={draft.capture_evidence}
-                    ruleType={r.rule_type}
-                    byEntity={draft.key_by === 'entity'}
-                    ruleName={r.name}
-                    settings={evidenceSettings}
-                    disabled={!editable}
-                    onChange={(capture_evidence) => updateDraft(r, { capture_evidence })}
-                  />
+                  {r.rule_type !== 'entity_state' && (
+                    <AlertRuleEvidenceField
+                      checked={draft.capture_evidence}
+                      ruleType={r.rule_type}
+                      byEntity={draft.key_by === 'entity'}
+                      ruleName={r.name}
+                      settings={evidenceSettings}
+                      disabled={!editable}
+                      onChange={(capture_evidence) => updateDraft(r, { capture_evidence })}
+                    />
+                  )}
                   {r.rule_type === 'event_pattern' && (
                     <PatternSelection
                       catalog={patternTitles}

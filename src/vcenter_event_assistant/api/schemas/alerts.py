@@ -13,10 +13,14 @@ from pydantic import BaseModel, ConfigDict, Field, UUID4, model_validator
 from vcenter_event_assistant.services.alerting.alert_eval_common import EVENT_PATTERN_GROUPINGS
 from vcenter_event_assistant.services.alerting.alert_eval_event_score_config import EVENT_SCORE_KEY_BY
 from vcenter_event_assistant.services.alerting.metric_run import MAX_DURATION_MINUTES, METRIC_DURATION_KEYS
+from vcenter_event_assistant.services.entity_state_judgement import STATE_CONDITIONS
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 
 
-AlertRuleType = Literal["event_score", "metric_threshold", "event_pattern"]
+AlertRuleType = Literal["event_score", "metric_threshold", "event_pattern", "entity_state"]
+# 状態のアラート（Issue #576 の計画書 2.3）の設定。知らない項目は断る（まだ評価しない ``expiry_days`` などを、保存できたのに
+# 効かない設定にしない）。
+_ENTITY_STATE_CONFIG_KEYS = {"conditions", "capture_evidence"}
 
 
 class AlertRuleCreate(BaseModel):
@@ -37,7 +41,7 @@ def ensure_alert_rule_config_json(config: dict) -> None:
 
 def validate_alert_rule_config(rule_type: str, cfg: dict) -> dict:
     """種類に応じて検証し、保存用の設定を返す。"""
-    # 発火時の材料（Issue #577 の計画書 4.6、PR E1c）。3 種類のどれでも集められるので、どれでも受け付ける。真偽だけを
+    # 発火時の材料（Issue #577 の計画書 4.6、PR E1c）。どの種類でも集められるので、どれでも受け付ける。真偽だけを
     # 受け付け、省略はオフ。集めるのは True そのもののとき（``alert_rule_captures_evidence``）なので、"true" や 1 を
     # 黙って無効にしないよう断る。
     if "capture_evidence" in cfg and not isinstance(cfg["capture_evidence"], bool):
@@ -59,6 +63,9 @@ def validate_alert_rule_config(rule_type: str, cfg: dict) -> dict:
             raise ValueError("config.key_by is only for event_score rules")
         if cfg["key_by"] not in EVENT_SCORE_KEY_BY:
             raise ValueError('event_score config.key_by must be "event_type" or "entity"')
+    # 状態のアラートの条件（Issue #576 の PR C1b）。
+    if rule_type != "entity_state" and "conditions" in cfg:
+        raise ValueError("config.conditions is only for entity_state rules")
     if rule_type == "metric_threshold":
         if "metric_key" not in cfg or not isinstance(cfg.get("metric_key"), str) or not cfg["metric_key"].strip():
             raise ValueError("metric_threshold config requires non-empty string metric_key")
@@ -90,6 +97,17 @@ def validate_alert_rule_config(rule_type: str, cfg: dict) -> dict:
             raise ValueError('event_pattern config.grouping must be "host" or "shared"')
         if "pattern_ids" in cfg:
             return {**cfg, "pattern_ids": list(dict.fromkeys(pattern_ids))}
+    elif rule_type == "entity_state":
+        conditions = cfg.get("conditions")
+        if not isinstance(conditions, list) or not conditions or any(not isinstance(item, str) for item in conditions):
+            raise ValueError("entity_state config.conditions must be a non-empty array of strings")
+        unknown = sorted(set(conditions) - set(STATE_CONDITIONS))
+        if unknown:
+            raise ValueError(f"unknown entity_state conditions: {', '.join(unknown)}")
+        extra = sorted(set(cfg) - _ENTITY_STATE_CONFIG_KEYS)
+        if extra:
+            raise ValueError(f"entity_state config does not accept: {', '.join(extra)}")
+        return {**cfg, "conditions": list(dict.fromkeys(conditions))}
     return cfg
 
 

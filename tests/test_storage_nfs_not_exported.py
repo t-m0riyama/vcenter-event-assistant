@@ -56,6 +56,8 @@ ALLOWED = {
     # マウントの状態だけを evidence_payload に残し、LUN とパスと NFS の接続先は読まない（材料は PR E2 で
     # 調査資料の出力に入る）。守る側の入口から import で届かないことは READERS で固定する。
     "services.alert_evidence",
+    # 状態のアラート（Issue #576 の PR C1b）。下の VETTED_READERS を見る。
+    "services.entity_state_alert_source",
 }
 # 守る側の入口から届いてよい、対応の表を読むモジュール（決めた理由つき）。名前の照合からも外す。
 # - group_relations（Issue #573 の PR G）: 検知の時点の対応の表で、デバイスがローカルか共有かを決め、共有なら
@@ -75,6 +77,14 @@ VETTED_READERS: dict[str, frozenset[str]] = {
         # Issue #555 の PR D1: プレビューはタイムラインを組み立てて送る（build_incident_timeline_view を呼ぶ）。
         # データストアの名前は材料の分類表（incident_llm_material）でトークンに置き換え、原文は送らない。
         "services.incident_llm_preview",
+    }),
+    # 状態のアラート（Issue #576 の計画書 2.3 の「C1b への申し送り」）: host.time・host.ntp・storage.mount の、判定に要る
+    # 項目だけを読む。返すのは判定・時刻・ホストの名前・差の秒数・届かないマウントの数で、NTP のサーバー名とデータストア名は
+    # 返さない（通知に出ないことは tests/services/alerting/test_entity_state_alerts.py と
+    # tests/test_entity_state_alert_flow.py で固定）。届いてよいのは、評価と、それを呼ぶ alert_eval だけ。
+    "services.entity_state_alert_source": frozenset({
+        "services.alerting.alert_eval",
+        "services.alerting.alert_eval_entity_state",
     }),
 }
 # まとまりに添えたデータストア（PR G の ``device_datastores``）を名前で参照してよいモジュール。

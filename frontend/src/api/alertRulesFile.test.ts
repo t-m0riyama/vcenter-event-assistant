@@ -187,3 +187,44 @@ describe('アラートの分け方（key_by。Issue #576 の B3）', () => {
     expect(buildAlertRulesExportPayload([row({ key_by: 'host' })]).rules[0].config.key_by).toBe('host')
   })
 })
+
+describe('状態の条件（conditions。Issue #576 の PR C1b）', () => {
+  const entry = (config: Record<string, unknown>, rule_type = 'entity_state') => ({
+    name: 'State', rule_type, is_enabled: true, alert_level: 'warning', config,
+  })
+  const file = (...rules: unknown[]) => ({ format: 'vea-alert-rules', version: 1, rules })
+  const row = (config: Record<string, unknown>) => ({
+    id: 1, name: 'State', rule_type: 'entity_state' as const, is_enabled: true, alert_level: 'warning' as const, config,
+    created_at: '2026-12-24T00:00:00Z', revision: '81d535f3-9d2b-4050-a276-284566833a48',
+  })
+
+  it('全部の条件を往復させる', () => {
+    const config = { conditions: ['time_skew', 'ntp_no_servers', 'ntp_not_running', 'mount_inaccessible'] }
+    const payload = JSON.parse(JSON.stringify(buildAlertRulesExportPayload([row(config)])))
+    expect(alertRulesFileSchema.parse(payload).rules[0].config).toEqual(config)
+  })
+
+  it.each([{}, { conditions: null }, { conditions: [] }, { conditions: 'time_skew' }, { conditions: ['time_skew', 1] }])(
+    '使えない値 %j は読み込まない', (config) => {
+      const result = alertRulesFileSchema.safeParse(file(entry({ conditions: ['time_skew'] }), { ...entry(config), name: 'Other' }))
+      expect(result.error?.issues).toMatchObject([{ message: 'conditions', path: ['rules', 1, 'config', 'conditions'] }])
+    },
+  )
+
+  it('使えない ID は、重ねずに全部を挙げる', () => {
+    const result = alertRulesFileSchema.safeParse(file(entry({ conditions: ['sensor', 'time_skew', 'x', 'sensor'] })))
+    expect(result.error?.issues).toMatchObject([
+      { message: 'conditions_unknown', path: ['rules', 0, 'config', 'conditions'], params: { unknown: 'sensor, x' } },
+    ])
+  })
+
+  it.each(['metric_threshold', 'event_score', 'event_pattern'])('%s に残った conditions は、値が使えても読み込まない', (rule_type) => {
+    const result = alertRulesFileSchema.safeParse(file(entry({ conditions: ['time_skew'] }, rule_type)))
+    expect(result.error?.issues).toMatchObject([{ message: 'conditions_rule_type', path: ['rules', 0, 'config', 'conditions'] }])
+  })
+
+  it('使えない値が残ったルールがあっても、全体を書き出せる', () => {
+    expect(buildAlertRulesExportPayload([row({ conditions: [] })]).rules[0].config.conditions).toEqual([])
+    expect(buildAlertRulesExportPayload([row({ conditions: ['x'] })]).rules[0].config.conditions).toEqual(['x'])
+  })
+})

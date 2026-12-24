@@ -60,6 +60,8 @@ export interface AlertRuleDraftSource {
     key_by?: unknown
     for_minutes?: unknown
     resolve_minutes?: unknown
+    /** 状態のアラートの条件の ID（Issue #576）。画面では、まだ変えられない。 */
+    conditions?: unknown
   }
 }
 

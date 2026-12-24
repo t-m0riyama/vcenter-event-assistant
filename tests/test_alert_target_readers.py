@@ -176,8 +176,8 @@ async def test_entity_alerts_match_the_columns_exactly(client: AsyncClient) -> N
 
     body = await alerts(one, "x")
     assert [item.get("condition") for item in body["items"]] == [EVENT, "time_skew", None]
-    # 数え方は、対象を持つ設定や種類を受け付ける PR（B2b・C1b・D1）まで変えない
-    assert body["enabled_rule_count"] == 2
+    # 指標のルール 2 つと、状態のアラートのルール 1 つ（PR C1b から数える）。種別ごとの event_score は数えない
+    assert body["enabled_rule_count"] == 3
     assert [item["condition"] for item in (await alerts(one, "x:y"))["items"]] == ["colon"]
     assert [item["condition"] for item in (await alerts(two, "x"))["items"]] == ["other-vc"]
 

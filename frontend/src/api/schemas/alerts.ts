@@ -1,11 +1,17 @@
 import { z } from 'zod'
 
+/** ルールの種類。知らない種類が 1 件でもあると一覧の全体が読めないので、サーバーが受け付ける種類（`AlertRuleType`）と揃える。 */
+const alertRuleTypeSchema = z.enum(['event_score', 'metric_threshold', 'event_pattern', 'entity_state'])
+
+/** 状態のアラート（`entity_state`）の条件。サーバーの `STATE_CONDITIONS`（`entity_state_judgement.py`）と揃える。 */
+export const ENTITY_STATE_CONDITIONS = ['time_skew', 'ntp_no_servers', 'ntp_not_running', 'mount_inaccessible'] as const
+
 export const alertRuleConfigSchema = z.record(z.string(), z.unknown())
 
 export const alertRuleRowSchema = z.object({
   id: z.number(),
   name: z.string(),
-  rule_type: z.enum(['event_score', 'metric_threshold', 'event_pattern']),
+  rule_type: alertRuleTypeSchema,
   is_enabled: z.boolean(),
   alert_level: z.enum(['critical', 'error', 'warning']),
   config: alertRuleConfigSchema,
@@ -21,7 +27,7 @@ export const alertRuleExportEntrySchema = z.object({
     .string()
     .transform((s) => s.trim())
     .pipe(z.string().min(1).max(255)),
-  rule_type: z.enum(['event_score', 'metric_threshold', 'event_pattern']),
+  rule_type: alertRuleTypeSchema,
   is_enabled: z.boolean(),
   alert_level: z.enum(['critical', 'error', 'warning']),
   config: alertRuleConfigSchema,
@@ -88,14 +94,30 @@ const alertRulesFileShape = z
     }),
   }))
 
-/** 読み込むファイル。送る前に、アラートの分け方（`key_by`。Issue #576）もサーバーと同じ規則で確かめる。 */
+/**
+ * 読み込むファイル。送る前に、アラートの分け方（`key_by`）と状態の条件（`conditions`。どちらも Issue #576）も
+ * サーバーと同じ規則で確かめる。
+ */
 export const alertRulesFileSchema = alertRulesFileShape.superRefine((file, ctx) => {
   file.rules.forEach(({ name: ruleName, rule_type, config }, i) => {
-    if (!('key_by' in config)) return
-    const issue = { code: 'custom' as const, path: ['rules', i, 'config', 'key_by'], params: { ruleName } }
-    if (rule_type !== 'event_score') ctx.addIssue({ ...issue, message: 'key_by_rule_type' })
-    else if (config.key_by !== 'event_type' && config.key_by !== 'entity') {
-      ctx.addIssue({ ...issue, message: 'key_by' })
+    const report = (key: string, message: string, params = {}) =>
+      ctx.addIssue({ code: 'custom', path: ['rules', i, 'config', key], params: { ruleName, ...params }, message })
+    if ('key_by' in config) {
+      if (rule_type !== 'event_score') report('key_by', 'key_by_rule_type')
+      else if (config.key_by !== 'event_type' && config.key_by !== 'entity') report('key_by', 'key_by')
+    }
+    const { conditions } = config
+    if (rule_type !== 'entity_state') {
+      if ('conditions' in config) report('conditions', 'conditions_rule_type')
+    } else if (
+      !Array.isArray(conditions) || conditions.length === 0 || conditions.some((id) => typeof id !== 'string')
+    ) {
+      report('conditions', 'conditions')
+    } else {
+      const unknown = [...new Set<string>(conditions)].filter(
+        (id) => !(ENTITY_STATE_CONDITIONS as readonly string[]).includes(id),
+      )
+      if (unknown.length > 0) report('conditions', 'conditions_unknown', { unknown: unknown.join(', ') })
     }
   })
 })

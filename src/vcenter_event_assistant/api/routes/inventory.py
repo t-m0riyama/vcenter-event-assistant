@@ -45,10 +45,8 @@ from vcenter_event_assistant.services.storage_mapping import (
     valid_lookup_host_moid,
     storage_mapping_enabled,
 )
-from vcenter_event_assistant.services.storage_mounts import (
-    STORAGE_MOUNT_RULES,
-    storage_mount_enabled,
-)
+from vcenter_event_assistant.services.state_recording import inventory_state_enabled, storage_mount_enabled
+from vcenter_event_assistant.services.storage_mounts import STORAGE_MOUNT_RULES
 from vcenter_event_assistant.services.storage_paths import storage_paths_enabled
 from vcenter_event_assistant.services.entity_state_views import (
     InvalidCursor,
@@ -59,7 +57,6 @@ from vcenter_event_assistant.services.entity_state_views import (
     get_expirations,
     get_storage_mounts,
     get_storage_paths,
-    inventory_state_enabled,
 )
 from vcenter_event_assistant.services.inventory_config_diffs import (
     get_inventory_config_diffs,

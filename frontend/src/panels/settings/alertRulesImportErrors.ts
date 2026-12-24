@@ -11,6 +11,12 @@ const KEY_BY_MESSAGE = 'key_by は "event_type"（イベント種別ごと）か
 const KEY_BY_RULE_TYPE_MESSAGE =
   'key_by はイベントスコア（event_score）のルールだけに指定できます。ほかの種類のルールからは key_by を消してください。'
 
+const CONDITIONS_MESSAGE = 'conditions には、状態のアラートの条件の ID を 1 つ以上の配列で指定してください。'
+const CONDITIONS_RULE_TYPE_MESSAGE =
+  'conditions はホストの状態（entity_state）のルールだけに指定できます。ほかの種類のルールからは conditions を消してください。'
+
+const unknownConditionsMessage = (ids: string) => `このサーバーで使えない状態の条件が指定されています（${ids}）。`
+
 /** 理由のあるルール（「3 件目のルール「名前」: 」）。名前は、ファイルの検証が添えたときだけ書く。ルールの理由でなければ空。 */
 function ruleLabel(issue: ZodIssue | undefined): string {
   const [root, index] = issue?.path ?? []
@@ -48,7 +54,7 @@ export function describeAlertRulesZodIssues(issues: readonly ZodIssue[]): string
     return 'ルール名（name）は 1〜255 文字の文字列として指定してください。'
   }
   if (pathStr.includes('rule_type')) {
-    return 'rule_type は "event_score" / "metric_threshold" / "event_pattern" のいずれか を指定してください。'
+    return 'rule_type は "event_score" / "metric_threshold" / "event_pattern" / "entity_state" のいずれか を指定してください。'
   }
   if (pathStr.includes('alert_level')) {
     return 'alert_level は "critical" / "error" / "warning" のいずれかを指定してください。'
@@ -64,6 +70,12 @@ export function describeAlertRulesZodIssues(issues: readonly ZodIssue[]): string
   }
   if (pathArr.includes('key_by')) {
     return first.message === 'key_by_rule_type' ? KEY_BY_RULE_TYPE_MESSAGE : KEY_BY_MESSAGE
+  }
+  if (pathArr.includes('conditions')) {
+    if (first.message === 'conditions_unknown' && first.code === 'custom') {
+      return unknownConditionsMessage(String(first.params?.unknown))
+    }
+    return first.message === 'conditions_rule_type' ? CONDITIONS_RULE_TYPE_MESSAGE : CONDITIONS_MESSAGE
   }
   if (pathArr.includes('cooldown_minutes')) {
     return 'cooldown_minutes は 1 以上の整数で指定してください。'
@@ -91,6 +103,13 @@ export function formatAlertRulesImportApiError(err: unknown): string {
       if (detailText?.includes('config.grouping is only for event_pattern')) return GROUPING_RULE_TYPE_MESSAGE
       if (detailText?.includes('config.key_by must be')) return KEY_BY_MESSAGE
       if (detailText?.includes('config.key_by is only for event_score')) return KEY_BY_RULE_TYPE_MESSAGE
+      // 状態のアラート（Issue #576）。文は tests/test_entity_state_alert_flow.py で固定している。
+      if (detailText?.includes('config.conditions must be')) return CONDITIONS_MESSAGE
+      if (detailText?.includes('config.conditions is only for entity_state')) return CONDITIONS_RULE_TYPE_MESSAGE
+      const unknownCondition = detailText?.match(/unknown entity_state conditions: ([^/]+)/)?.[1]?.trim()
+      if (unknownCondition) return unknownConditionsMessage(unknownCondition)
+      const extraKey = detailText?.match(/entity_state config does not accept: ([^/]+)/)?.[1]?.trim()
+      if (extraKey) return `ホストの状態（entity_state）のルールでは使えない設定があります（${extraKey}）。`
       const duration = durationImportError(detailText)
       if (duration) return duration
       return 'サーバーが送信内容を検証できませんでした。ルールの値（name、rule_type、alert_level、config）を確認してください。'

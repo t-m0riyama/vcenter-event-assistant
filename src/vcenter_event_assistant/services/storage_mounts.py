@@ -75,15 +75,6 @@ _reads: dict[UUID, Thread] = {}
 _reads_closed = False
 
 
-def storage_mount_enabled(settings: Settings) -> bool:
-    """ジョブが動く設定か（スケジューラ・インベントリの同期・マウントの記録がすべて有効）。"""
-    return (
-        settings.scheduler_enabled
-        and settings.inventory_sync_enabled
-        and settings.storage_mount_enabled
-    )
-
-
 def start_storage_mount_reads() -> None:
     """アプリの起動時に、マウントの読み取りを受け付ける。"""
     global _reads_closed
