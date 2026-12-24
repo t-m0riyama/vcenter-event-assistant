@@ -156,3 +156,34 @@ describe('続いた時間の条件（Issue #576 の A2）', () => {
     expect(buildAlertRulesExportPayload([row({ for_minutes: '10' })]).rules[0].config.for_minutes).toBe('10')
   })
 })
+
+describe('アラートの分け方（key_by。Issue #576 の B3）', () => {
+  const entry = (config: Record<string, unknown>, rule_type = 'event_score') => ({
+    name: 'Score', rule_type, is_enabled: true, alert_level: 'warning', config: { threshold: 60, ...config },
+  })
+  const file = (...rules: unknown[]) => ({ format: 'vea-alert-rules', version: 1, rules })
+  const row = (config: Record<string, unknown>) => ({
+    id: 1, name: 'Score', rule_type: 'event_score' as const, is_enabled: true, alert_level: 'warning' as const,
+    config: { threshold: 60, ...config },
+    created_at: '2026-12-24T00:00:00Z', revision: '81d535f3-9d2b-4050-a276-284566833a48',
+  })
+
+  it.each([{ key_by: 'entity' }, { key_by: 'event_type' }, {}])('%j を往復させ、勝手に足さない', (config) => {
+    const payload = JSON.parse(JSON.stringify(buildAlertRulesExportPayload([row(config)])))
+    expect(alertRulesFileSchema.parse(payload).rules[0].config).toEqual({ threshold: 60, ...config })
+  })
+
+  it.each(['host', 'ENTITY', '', null, 1, ['entity']])('使えない値 %j は読み込まない', (key_by) => {
+    const result = alertRulesFileSchema.safeParse(file(entry({}), { ...entry({ key_by }), name: 'Other' }))
+    expect(result.error?.issues).toMatchObject([{ message: 'key_by', path: ['rules', 1, 'config', 'key_by'] }])
+  })
+
+  it.each(['metric_threshold', 'event_pattern'])('%s に付けた key_by は、値が使えても読み込まない', (rule_type) => {
+    const result = alertRulesFileSchema.safeParse(file(entry({ key_by: 'entity' }, rule_type)))
+    expect(result.error?.issues).toMatchObject([{ message: 'key_by_rule_type', path: ['rules', 0, 'config', 'key_by'] }])
+  })
+
+  it('前の版の使えない値が残ったルールがあっても、全体を書き出せる', () => {
+    expect(buildAlertRulesExportPayload([row({ key_by: 'host' })]).rules[0].config.key_by).toBe('host')
+  })
+})

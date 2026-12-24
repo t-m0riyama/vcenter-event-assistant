@@ -58,6 +58,17 @@ describe('アラートの分け方（key_by）のエラー（Issue #576 の PR B
   })
 })
 
+describe('アラートの分け方（key_by）のファイルの検証のエラー（Issue #576 の B3）', () => {
+  it.each([
+    ['key_by_rule_type', 'key_by はイベントスコア（event_score）のルールだけに指定できます。ほかの種類のルールからは key_by を消してください。'],
+    ['key_by', 'key_by は "event_type"（イベント種別ごと）か "entity"（対象ごと）で指定してください。'],
+  ])('%s を、HTTP 422 と同じ文にする', (code, message) => {
+    expect(describeAlertRulesZodIssues([
+      { code: 'custom', message: code, path: ['rules', 0, 'config', 'key_by'], input: 'host' },
+    ] as never)).toBe(message)
+  })
+})
+
 describe('続いた時間の条件のエラー（Issue #576 の A2）', () => {
   it('HTTP 422 の詳細を日本語にする', () => {
     const error = new ApiError('m', 422, null, null, 'metric_threshold config.for_minutes must be an integer in 0..1440')

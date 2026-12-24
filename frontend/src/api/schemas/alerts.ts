@@ -29,8 +29,13 @@ export const alertRuleExportEntrySchema = z.object({
 
 export type AlertRuleExportEntry = z.infer<typeof alertRuleExportEntrySchema>
 
-/** アラートルール JSON ファイル本体 */
-export const alertRulesFileSchema = z
+/**
+ * アラートルール JSON ファイル本体。書き出しもこの形で確かめる。
+ *
+ * 前の版の API が断らなかった値（続いた時間の条件、`key_by`）は、ここでは確かめない。確かめると、使えない値の残った
+ * ルール 1 件で、全体を書き出せなくなる。読み込みだけの検証は `alertRulesFileSchema` に足す。
+ */
+const alertRulesFileShape = z
   .object({
     format: z.literal('vea-alert-rules'),
     version: z.number().int().min(1),
@@ -80,6 +85,18 @@ export const alertRulesFileSchema = z
     }),
   }))
 
+/** 読み込むファイル。送る前に、アラートの分け方（`key_by`。Issue #576）もサーバーと同じ規則で確かめる。 */
+export const alertRulesFileSchema = alertRulesFileShape.superRefine((file, ctx) => {
+  file.rules.forEach(({ rule_type, config }, i) => {
+    if (!('key_by' in config)) return
+    const path = ['rules', i, 'config', 'key_by']
+    if (rule_type !== 'event_score') ctx.addIssue({ code: 'custom', message: 'key_by_rule_type', path })
+    else if (config.key_by !== 'event_type' && config.key_by !== 'entity') {
+      ctx.addIssue({ code: 'custom', message: 'key_by', path })
+    }
+  })
+})
+
 export type AlertRulesFile = z.infer<typeof alertRulesFileSchema>
 
 /** `POST /api/alerts/rules/import` のレスポンス */
@@ -105,7 +122,7 @@ export function buildAlertRulesExportPayload(rows: readonly AlertRuleRow[]): Ale
       config: r.config,
     }),
   )
-  return alertRulesFileSchema.parse({
+  return alertRulesFileShape.parse({
     format: 'vea-alert-rules',
     version: 1,
     exportedAt: new Date().toISOString(),

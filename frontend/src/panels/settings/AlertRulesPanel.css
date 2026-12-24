@@ -74,7 +74,7 @@
   padding: var(--spacing-2) var(--spacing-3);
 }
 
-/* 通知のまとめ方（Issue #573）。選択肢の文が長いので、パターンの欄と同じく行の幅を使い、隣の欄を押し広げない。 */
+/* 通知のまとめ方（Issue #573）とアラートの分け方（Issue #576）。選択肢と説明の文が長いので、パターンの欄と同じく行の幅を使い、隣の欄を押し広げない。 */
 .alert-rule-grouping {
   grid-column: 1 / -1;
   min-inline-size: 0;
@@ -82,6 +82,16 @@
 
 .alert-rule-grouping select {
   max-inline-size: 100%;
+}
+
+/* App.css の .hint は後から読まれるので、包みのクラスを添えて上書きする。 */
+.alert-rule-grouping .alert-rule-grouping__hint {
+  margin: var(--spacing-1) 0 0;
+}
+
+/* 保存すると起きることの注意。 */
+.alert-rule-grouping .alert-rule-grouping__switch {
+  color: var(--color-warning-text);
 }
 
 .alert-rule-grouping__more {

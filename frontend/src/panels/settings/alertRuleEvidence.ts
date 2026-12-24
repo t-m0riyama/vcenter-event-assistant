@@ -36,16 +36,22 @@ function keptText(settings: AlertEvidenceSettings | null | undefined): string {
     : `保存したものは ${rows} 日で消え、インシデントに紐付けたものはインシデントを消すまで残ります。`
 }
 
-/** 何を保存するかの説明。数はサーバーの設定から入れる（読めないときは数を書かない）。 */
+/**
+ * 何を保存するかの説明。数はサーバーの設定から入れる（読めないときは数を書かない）。
+ * `byEntity` は対象ごとのイベントスコアのルール（Issue #576）。対象を列に持つので、ほかの種類と同じ材料も集める。
+ */
 export function evidenceHint(
   settings: AlertEvidenceSettings | null | undefined,
   ruleType: AlertRuleRow['rule_type'],
+  byEntity = false,
 ): string {
   const window = settings
     ? `発火の ${settings.before_hours} 時間前から ${settings.after_minutes} 分後まで`
     : '発火の前後'
   // 上限は直前の 24 時間で数える（incident_timeline_snapshot の add_alert_evidence_capture）。
-  const what = ruleType === 'event_score'
+  const what = ruleType === 'event_score' && byEntity
+    ? `発火の約 1 分後に、実行中のタスク・対象の状態・影響範囲などをその時点の値で保存し、後で${window}のタイムラインを、その対象に絞って保存します。対象の分からないイベントでは vCenter だけで絞り、対象の状態と影響範囲は保存しません。`
+    : ruleType === 'event_score'
     ? `イベントスコアのルールでは、${window}のタイムラインだけを保存します（対象で絞らず、すべての vCenter の分です）。実行中のタスクや対象の状態は保存しませんが、発火ごとに 24 時間の上限を 1 件使います。`
     : `発火の約 1 分後に、実行中のタスク・対象の状態・影響範囲などをその時点の値で保存し、後で${window}のタイムラインを保存します。`
   // 止まっているときは「24 時間に 0 件まで」とは書かず、最後に止まっていることだけを書く。

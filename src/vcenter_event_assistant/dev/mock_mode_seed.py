@@ -232,6 +232,14 @@ async def run_mock_mode_seed_if_enabled() -> None:
                 alert_level="warning",
                 config={"threshold": 40, "cooldown_minutes": 15},
             ),
+            # 対象ごとに発火するルール（Issue #576）。行は評価が、上のイベントから対象ごとに作る。
+            AlertRule(
+                name="mock-demo-event-score-by-entity",
+                rule_type="event_score",
+                is_enabled=True,
+                alert_level="warning",
+                config={"threshold": 40, "cooldown_minutes": 15, "key_by": "entity"},
+            ),
             AlertRule(
                 name="mock-demo-event-pattern",
                 rule_type="event_pattern",
