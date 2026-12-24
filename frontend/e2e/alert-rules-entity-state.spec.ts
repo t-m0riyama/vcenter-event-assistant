@@ -1,0 +1,64 @@
+import { expect, test } from './fixtures'
+import { USING_EXISTING_SERVER } from './credentials'
+import { expectNoErrorBanner } from './helpers'
+
+/**
+ * 設定のアラートで、状態と期限のルール（Issue #576 の C3）を追加・編集し、読み直しても残ること。期限の条件を全部外すと、
+ * 日数も設定から消える（残すとサーバーが 422 にする）。追加と編集は、キーボードだけで行う。
+ */
+test('状態と期限のルールを追加し、条件と日数を変えて保存する', async ({ page }) => {
+  // 既起動のサーバー（運用中のデータ）にはルールを作らない
+  test.skip(USING_EXISTING_SERVER, '既起動のサーバー')
+  const name = `e2e-state-${Date.now()}`
+  const summary = page.getByLabel(new RegExp(`^${name}、`))
+  const row = page.locator('li.settings-list__item', { has: summary })
+  const form = page.locator('form.alert-rules-add-form')
+  const daysLabel = '期限の何日前から知らせるか（日）'
+  const stored = async () => {
+    const rules = await (await page.request.get('/api/alerts/rules')).json() as {
+      name: string; config: Record<string, unknown>
+    }[]
+    return rules.find((rule) => rule.name === name)?.config
+  }
+
+  await page.goto('/#/settings/alerts')
+  await form.getByLabel('ルール名', { exact: true }).fill(name)
+  await form.getByLabel('タイプ').selectOption('entity_state')
+  // 条件を選ばずに Enter で送ると、理由を出して最初の条件へ移る。
+  await form.getByLabel('ルール名', { exact: true }).press('Enter')
+  await expect(form.getByText('条件を 1 つ以上選んでください。')).toBeVisible()
+  await expect(form.getByLabel('ホストの時刻のずれ')).toBeFocused()
+  await page.keyboard.press('Space')
+  await expect(form.getByText('条件を 1 つ以上選んでください。')).toHaveCount(0)
+  await form.getByLabel('ライセンスの期限').press('Space')
+  await page.keyboard.press('Tab')
+  await expect(form.getByLabel(daysLabel)).toBeFocused()
+  await page.keyboard.type('60')
+  await page.keyboard.press('Enter')
+  await expect(summary).toContainText('ホストの時刻のずれ、ライセンスの期限・期限の 60 日前から')
+  expect(await stored()).toEqual({ conditions: ['time_skew', 'license'], expiry_days: 60 })
+
+  await page.reload()
+  await summary.press('Enter')
+  const license = row.getByLabel('ライセンスの期限')
+  await expect(license).toBeChecked()
+  await expect(row.getByLabel(`${name} の${daysLabel}`)).toHaveValue('60')
+  await license.press('Space')
+  await expect(row.getByText(/^保存すると、外した条件で発火中のアラートを、/)).toBeVisible()
+  await expect(row.getByLabel(`${name} の${daysLabel}`)).toHaveCount(0)
+  await row.getByLabel('届かないマウント').press('Space')
+  await row.getByRole('button', { name: '保存' }).press('Enter')
+  await expect(summary).toContainText('ホストの時刻のずれ、届かないマウント')
+  expect(await stored()).toEqual({ conditions: ['time_skew', 'mount_inaccessible'] })
+
+  await page.reload()
+  await summary.click()
+  await expect(row.getByLabel('届かないマウント')).toBeChecked()
+  await expect(license).not.toBeChecked()
+  await expectNoErrorBanner(page)
+
+  // 後片付け（共有の DB に残さない）。
+  await row.getByRole('button', { name: '削除' }).click()
+  await page.getByRole('alertdialog', { name: 'アラートルールの削除' }).getByRole('button', { name: '削除する' }).click()
+  await expect(summary).toHaveCount(0)
+})

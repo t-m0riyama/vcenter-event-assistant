@@ -9,7 +9,7 @@ export const ENTITY_STATE_CONDITIONS = [
   'host_certificate', 'vcenter_certificate', 'license',
 ] as const
 /** 期限の条件。期限の何日前から知らせるか（`expiry_days`）は、これがあるルールだけに指定できる。 */
-const EXPIRY_CONDITIONS: readonly string[] = ['host_certificate', 'vcenter_certificate', 'license']
+export const EXPIRY_CONDITIONS: readonly string[] = ['host_certificate', 'vcenter_certificate', 'license']
 
 export const alertRuleConfigSchema = z.record(z.string(), z.unknown())
 

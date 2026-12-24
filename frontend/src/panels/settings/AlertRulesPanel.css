@@ -179,3 +179,54 @@
 .alert-rule-key-by details ul {
   padding-inline-start: var(--spacing-4);
 }
+
+/* 状態と期限のルールの条件（Issue #576）。条件ごとの説明を 2 列に並べ、幅が足りなければ縦に積む。 */
+.alert-rule-states {
+  grid-column: 1 / -1;
+  min-inline-size: 0;
+  margin: 0 0 var(--spacing-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm, 4px);
+  padding: var(--spacing-2) var(--spacing-3);
+}
+
+.alert-rule-states__options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  gap: var(--spacing-2) var(--spacing-3);
+  margin-block-end: var(--spacing-2);
+}
+
+.alert-rule-states .hint {
+  margin: var(--spacing-1) 0 0;
+  overflow-wrap: anywhere; /* 設定の変数の名前が、狭い幅ではみ出さないように */
+}
+
+/* 保存すると起きることの注意。 */
+.alert-rule-states .alert-rule-states__removing {
+  color: var(--color-warning-text);
+}
+
+.alert-rule-states__days {
+  margin-block: var(--spacing-2);
+}
+
+.alert-rule-states__days label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-1);
+}
+
+.alert-rule-states__days input {
+  max-inline-size: 240px;
+}
+
+.alert-rule-states summary {
+  cursor: pointer;
+  inline-size: fit-content;
+}
+
+.alert-rule-states details ul {
+  margin: var(--spacing-1) 0 0;
+  padding-inline-start: var(--spacing-4);
+}
