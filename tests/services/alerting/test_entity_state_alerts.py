@@ -37,7 +37,7 @@ from vcenter_event_assistant.db.models import (
     VCenter,
 )
 from vcenter_event_assistant.db.session import session_scope
-from vcenter_event_assistant.services.alerting import notification_outbox
+from vcenter_event_assistant.services.alerting import alert_eval_entity_state, notification_outbox
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.alerting.alert_eval_common import as_utc
 from vcenter_event_assistant.services.alerting.notify_rules import FIRING_LIMIT
@@ -580,6 +580,83 @@ async def test_removed_mount_resolves_with_a_slow_sync(world: World) -> None:
         await world.mounts({"host-2": {"ds": REACHED}})
         await world.evaluate()
     assert await world.history() == ["firing", "resolved"]
+
+
+async def _evaluate_while_saving(world: World, monkeypatch, before: int, save) -> None:
+    """記録を読む ``before`` 番目の問い合わせの直前に、別の接続で次の回の保存を確定させて評価する。"""
+    calls = 0
+
+    class Interrupted:
+        def __init__(self, session) -> None:
+            self.session = session
+
+        async def execute(self, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == before:
+                await save()
+            return await self.session.execute(*args, **kwargs)
+
+    read = alert_eval_entity_state.read_host_conditions
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            alert_eval_entity_state, "read_host_conditions",
+            lambda session, *args, **kwargs: read(Interrupted(session), *args, **kwargs),
+        )
+        await world.evaluate()
+    assert calls >= before  # vc01 の、同期の記録・ホストの一覧・値の順に読む。どの間にも割り込む
+
+
+@pytest.mark.parametrize("before", [1, 2, 3])
+@pytest.mark.parametrize("closing", [False, True])
+@pytest.mark.parametrize("condition", ["time_skew", "mount_inaccessible"])
+async def test_carried_value_is_not_a_new_observation_when_a_save_lands_while_reading(
+    world: World, monkeypatch, condition: str, closing: bool, before: int,
+) -> None:
+    """読む間に保存された回が、ほかのホストだけを読めていても、持ち越したホストの 2 回目の観測にはしない。"""
+    await world.rule(config={"conditions": [condition]})
+
+    async def save(reached: bool | None) -> None:
+        if condition == "mount_inaccessible":
+            await world.sync({HOST: {}, "host-2": {}})
+            await world.read_mounts({"a": None if reached is None else {HOST: reached}, "b": {"host-2": True}})
+        else:
+            host = {} if reached is None else {"time": ON_TIME if reached else SKEWED}
+            await world.sync({HOST: host, "host-2": {"time": ON_TIME}})
+
+    for reached in (False, False, True) if closing else (False,):
+        world.now += timedelta(minutes=10)
+        await save(reached)
+        await world.evaluate()
+    before_state = await world.state()
+    assert (before_state.state, before_state.candidate_since is not None) == ("firing" if closing else "pending", True)
+    world.now += timedelta(minutes=10)
+    await _evaluate_while_saving(world, monkeypatch, before, lambda: save(None))
+    assert (await world.state()).state == before_state.state
+    assert await world.history() == (["firing"] if closing else [])
+    world.now += timedelta(minutes=10)
+    await save(closing)
+    await world.evaluate()
+    assert await world.history() == (["firing", "resolved"] if closing else ["firing"])
+
+
+@pytest.mark.parametrize("before", [1, 2, 3])
+@pytest.mark.parametrize("condition", ["time_skew", "mount_inaccessible"])
+async def test_one_observation_saved_while_reading_is_not_counted_twice(
+    world: World, monkeypatch, condition: str, before: int,
+) -> None:
+    await world.rule(config={"conditions": [condition]})
+    await world.observe(condition, "N")
+    await world.evaluate(5)
+    world.now += timedelta(minutes=10)
+    await _evaluate_while_saving(world, monkeypatch, before, lambda: world.observe(condition, "M"))
+    await world.evaluate(10)  # 新しい観測は無い
+    assert await world.history() == []
+    await world.observe(condition, "M")
+    await world.evaluate(10)
+    await world.observe(condition, "M")
+    await world.evaluate(10)
+    assert await world.history() == ["firing"]
 
 
 async def _swap_vcenter(world: World, datastores: dict, *, times: int, **kwargs) -> None:
