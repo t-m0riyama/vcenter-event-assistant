@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import event as sa_event
+from sqlalchemy import event as sql_event
 from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -308,7 +308,7 @@ async def test_a_hundred_targets_are_limited_and_only_sent_bodies_are_read(world
         if "events.message" in statement:
             reads.append(len(parameters))
 
-    sa_event.listen(world.engine.sync_engine, "before_cursor_execute", record)
+    sql_event.listen(world.engine.sync_engine, "before_cursor_execute", record)
     assert await world.evaluate() == (20, 0)
     assert reads == [20]
     history = await world.history()
@@ -344,7 +344,7 @@ async def test_events_are_aggregated_through_the_time_index(world) -> None:
         if "GROUP BY events" in statement:
             statements.append((statement, parameters))
 
-    sa_event.listen(world.engine.sync_engine, "before_cursor_execute", record)
+    sql_event.listen(world.engine.sync_engine, "before_cursor_execute", record)
     await world.evaluate()
     [(statement, parameters)] = statements
     async with world.engine.connect() as conn:
