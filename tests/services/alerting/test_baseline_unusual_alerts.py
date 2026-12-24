@@ -183,6 +183,7 @@ async def world(request, tmp_path, monkeypatch):
     monkeypatch.setattr(notification_outbox, "utc_now", lambda: world.now)
     monkeypatch.setattr(alert_eval_baseline_unusual, "_PROCESS_STARTED_AT", NOW - timedelta(days=1))
     monkeypatch.setattr(alert_eval_baseline_unusual, "_last_evaluations", {})
+    monkeypatch.setattr(registry, "_registry", None)  # 前のテストが残した一覧で、コレクタを「外したもの」にしない
     try:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
@@ -756,6 +757,30 @@ async def test_hour_counted_while_reading_does_not_resolve_a_type_that_is_still_
         assert await world.history() == ["firing"], before
         before += 1
     assert calls >= 10
+
+
+async def test_values_that_never_settle_are_not_judged(world: World, monkeypatch) -> None:
+    """読み直すたびに集計が変わる間は、発火も解消もしない。収まれば、次の評価で決まる。"""
+    await world.fire()
+    await world.count(world.hour, {KIND: 6, "vim.event.Y": 6})
+    read, reads = compare._read_once, 0
+
+    async def unsettled(*args):
+        nonlocal reads
+        reads += 1
+        result = await read(*args)
+        await world.count(world.hour, {"vim.event.Y": 6 + reads})  # 1 件目の種別は消えて見え、2 件目は毎回変わる
+        return result
+
+    world.now += timedelta(minutes=100)
+    await world.count(world.hour - H, {})
+    await world.count(world.hour, {"vim.event.Y": 6})
+    with monkeypatch.context() as patch:
+        patch.setattr(compare, "_read_once", unsettled)
+        assert await world.evaluate() == (0, 0)
+    assert reads == compare._MAX_READS
+    assert await world.history() == ["firing"]
+    assert await world.evaluate(10) == (1, 1)
 
 
 async def test_events_counted_while_reading_do_not_fire_against_failed_weeks(world: World, monkeypatch) -> None:
