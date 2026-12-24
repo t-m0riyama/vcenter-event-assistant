@@ -379,6 +379,8 @@ export function AlertRulesPanel({
     })
     if (addErrors.show(errors)) return
     setAdding(true)
+    const sent: ConfigValues = { ...newDurations, ...newStates }
+    const unchanged = () => latestAdd.current.type === newType && sameConfigValues(latestAdd.current.values, sent)
     try {
       let config: AlertRuleDraftSource['config']
       switch (newType) {
@@ -409,6 +411,10 @@ export function AlertRulesPanel({
         alert_level: newAlertLevel,
         config,
       }, undefined, timeoutSignal(ADD_TIMEOUT_MS))
+      // 条件を戻すと日数の欄が消える。そこにフォーカスがあれば、ルール名へ移す（ほかの場所からは奪わない）。
+      if (unchanged() && document.activeElement?.id === addErrors.fieldId('expiry_days')) {
+        document.getElementById(addErrors.fieldId('name'))?.focus()
+      }
       // 応答を待つ間に打った値（次のルール）は消さない。
       setNewName((current) => (current === newName ? '' : current))
       setNewKeyBy((current) => (current === newKeyBy ? 'event_type' : current))
@@ -417,11 +423,10 @@ export function AlertRulesPanel({
       setNewStates((current) => (current === newStates ? NO_STATE : current))
       fetchRules()
     } catch (e) {
-      const sent: ConfigValues = { ...newDurations, ...newStates }
       const errors = configServerErrors(e, sent)
       if (e instanceof DOMException && e.name === 'TimeoutError') onError(new NetworkError(e, true).message)
       else if (!errors) onError(toErrorMessage(e))
-      else if (latestAdd.current.type === newType && sameConfigValues(latestAdd.current.values, sent)) {
+      else if (unchanged()) {
         addErrors.show(errors, { focus: mayMoveFocus(addForm.current) })
         // 移らなかったとき（ほかの場所を操作している、サブタブが隠れている）は、上の帯でも知らせる。
         const first = CONFIG_FIELDS.find((field) => errors[field])

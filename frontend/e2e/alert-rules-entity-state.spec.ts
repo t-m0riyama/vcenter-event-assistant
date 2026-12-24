@@ -36,6 +36,9 @@ test('状態と期限のルールを追加し、条件と日数を変えて保�
   await page.keyboard.type('60')
   await page.keyboard.press('Enter')
   await expect(summary).toContainText('ホストの時刻のずれ、ライセンスの期限・期限の 60 日前から')
+  // 条件を戻すと日数の欄は消えるので、次のルールの名前へ移る。
+  await expect(form.getByLabel(daysLabel)).toHaveCount(0)
+  await expect(form.getByLabel('ルール名', { exact: true })).toBeFocused()
   expect(await stored()).toEqual({ conditions: ['time_skew', 'license'], expiry_days: 60 })
 
   await page.reload()

@@ -33,8 +33,8 @@ export function AlertRuleStateFields({ values, stored, errors, fieldId, ruleName
   const { conditions } = values
   const errorId = (field: StateField) => (errors[field] ? `${fieldId(field)}-error` : undefined)
   const describedBy = (...ids: (string | undefined)[]) => ids.filter(Boolean).join(' ')
-  // この版で使えない条件も、外せるように並べる。
-  const options = [...ENTITY_STATE_CONDITIONS, ...conditions.filter((condition) => !isStateCondition(condition))]
+  // この版で使えない条件も、外せるように並べる。外しても、保存するまでは残す（欄が消えると、フォーカスを失って戻せない）。
+  const options = [...new Set<string>([...ENTITY_STATE_CONDITIONS, ...(stored ?? []), ...conditions])]
   const removing = stored?.some((condition) => !conditions.includes(condition)) ?? false
   // 行では、最後の 1 つを外したときなどに、その場で理由が出る。追加では、押した後に理由を指す欄へ移る。
   const live = ruleName ? 'alert' : undefined
