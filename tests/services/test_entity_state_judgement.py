@@ -18,7 +18,15 @@ MET = StateJudgement.MET
 NOT_MET = StateJudgement.NOT_MET
 UNKNOWN = StateJudgement.UNKNOWN
 
-MISSING = object()
+class _Missing:
+    """キーが無いことの目印。テストの名前に使うので、表記を固定する（既定の表記はメモリ上の番地を含み、
+    並列のプロセスごとに名前が食い違って、テストを集める段階で止まる）。"""
+
+    def __repr__(self) -> str:
+        return "MISSING"
+
+
+MISSING = _Missing()
 
 
 def _reasons_before_c1a(values):
