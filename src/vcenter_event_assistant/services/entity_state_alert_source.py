@@ -1,15 +1,17 @@
 """状態のアラート（Issue #576 の計画書 2.3 の ③）の、状態の記録の読み取りと判定。
 
 ``services.alerting`` は状態の表を読めない決まりなので（``tests/test_storage_nfs_not_exported.py``）、評価に要る項目だけを
-ここで読む。返すのは判定・時刻・ホストの名前・差の秒数・数だけで、**NTP のサーバー名とデータストア名は返さない**。
+ここで読む。返すのは判定・時刻・対象の名前・差の秒数・数・期限と、ライセンスの名前・評価版か・割り当て先だけで、**NTP の
+サーバー名、データストア名、ライセンスの要素の ID と ``editionKey`` は返さない**。
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection
+import re
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID
 
 from sqlalchemy import and_, case, func, or_, select
@@ -23,15 +25,22 @@ from vcenter_event_assistant.db.models import (
     InventorySyncState,
     VCenter,
 )
+from vcenter_event_assistant.services.entity_state import VCENTER_MOID
 from vcenter_event_assistant.services.entity_state_judgement import (
+    EXPIRY_CONDITIONS,
+    LICENSE_CONDITION,
     MOUNT_CONDITION,
     TIME_CONDITIONS,
+    ExpiryJudgement,
     StateJudgement,
     count_field,
+    flag_field,
+    judge_expiry,
     judge_mount_inaccessible,
     judge_ntp_no_servers,
     judge_ntp_not_running,
     judge_time_skew,
+    text_field,
 )
 from vcenter_event_assistant.services.state_recording import inventory_state_enabled, storage_mount_enabled
 from vcenter_event_assistant.settings import Settings
@@ -42,14 +51,34 @@ _TIME_JUDGES = {
     "ntp_no_servers": ("host.ntp", judge_ntp_no_servers),
     "ntp_not_running": ("host.ntp", judge_ntp_not_running),
 }
+_EXPIRY_KEYS = {
+    "host_certificate": "host.certificate",
+    "vcenter_certificate": "vcenter.certificate",
+    LICENSE_CONDITION: "vcenter.license",
+}
+_LICENSES_KEY = "vcenter.licenses"  # ライセンスの割り当ての一覧を読めたかの印（件数の要約）
+_DUPLICATE_SUFFIX = re.compile(r"#\d+$")  # 同じ割り当て先の 2 件目からに、収集が付ける
 
 
 @dataclass(frozen=True)
-class HostCondition:
-    """1 台のホストの、1 つの条件の判定。"""
+class LicenseText:
+    """通知に書く、ライセンスの名前と割り当て先。"""
+
+    name: str | None
+    evaluation: bool
+    # host・cluster・vcenter・other
+    assignee_kind: str | None
+    assignee: str | None
+
+
+@dataclass(frozen=True)
+class ConditionState:
+    """1 つの対象の、1 つの条件の判定。"""
 
     vcenter_name: str
-    host_name: str | None
+    # 対象の moid と名前。vCenter 単位の期限と、moid の分からないライセンスの割り当て先では、どちらも None。
+    entity_moid: str | None
+    entity_name: str | None
     judgement: StateJudgement
     # 判定に使った観測の時刻。不明のときは None。
     observed_at: datetime | None = None
@@ -61,23 +90,34 @@ class HostCondition:
     skew_seconds: float | None = None
     threshold_seconds: int | None = None
     inaccessible_mounts: int = 0
+    expiry: ExpiryJudgement | None = None
+    license: LicenseText | None = None
 
 
-# (vCenter, ホストの moid, 条件の ID)
-Unit = tuple[UUID, str, str]
+# 鍵の元: (vCenter, 状態の行の moid, 条件の ID, ライセンスの割り当て先の要素)。割り当て先の種類は回によって分からないことがある
+# ので、ライセンスの moid はいつも vCenter 単位のもの（ServiceInstance）にし、鍵が変わらないようにする。
+Unit = tuple[UUID, str, str, str | None]
+
+
+class Conditions(NamedTuple):
+    units: dict[Unit, ConditionState]
+    # ライセンスの割り当ての一覧を読めていない vCenter → 消えたホストの moid。``units`` に無い割り当ても、消えたホストの
+    # もののほかは、外れたとは限らない（不明）。
+    unread_licenses: dict[UUID, set[str]]
 
 
 async def read_host_conditions(
     session: AsyncSession, settings: Settings, conditions: Collection[str], *,
-    now: datetime, sync_max_age: timedelta, mount_max_age: timedelta,
-) -> dict[Unit, HostCondition]:
-    """判定の対象になっている、ホストと条件の組の全部を返す。
+    now: datetime, sync_max_age: timedelta, mount_max_age: timedelta, expiry_days: int,
+) -> Conditions:
+    """判定の対象になっている、対象（ホスト、vCenter、ライセンスの割り当て先）と条件の組の全部を返す。
 
     **返さない組は、対象から外れている**: vCenter が無い・無効、記録を設定で止めた、``conditions`` に無い、ホストが
-    消えた。値を読めないだけの組は「不明」で返すので、呼ぶ側は、返らない組を（不明と分けて）解消できる。
+    消えた、ライセンスの割り当てが外れた。値を読めないだけの組は「不明」で返すので、呼ぶ側は、返らない組を（不明と
+    分けて）解消できる。例外はライセンスで、割り当ての一覧を読めていない vCenter を ``unread_licenses`` で返す。
 
     ``sync_max_age``（VM とホストの同期）と ``mount_max_age``（マウントのジョブ）は、観測が古すぎて「不明」とする長さ。
-    止まると、古い値がそのまま残るためである。
+    止まると、古い値がそのまま残るためである。``expiry_days`` は、期限の何日前から「近い」とするか。
     """
     def fresh(at: datetime | None, limit: timedelta) -> bool:
         return at is not None and now - as_utc(at) < limit
@@ -86,11 +126,15 @@ async def read_host_conditions(
     if not (inventory_state_enabled(settings) and settings.inventory_state_time_enabled):
         # 時刻と NTP だけを止める設定は、同期の記録の状態には出ない。
         time_conditions = []
+    expiries = [name for name in EXPIRY_CONDITIONS if name in conditions]
+    if not (inventory_state_enabled(settings) and settings.inventory_state_expiry_enabled):
+        expiries = []
     mounts = MOUNT_CONDITION in conditions and storage_mount_enabled(settings)
-    found: dict[Unit, HostCondition] = {}
-    if not time_conditions and not mounts:
-        return found
-    # 同期の記録を、値より先に読む。逆だと、間に終わった同期の後で、読んだばかりの値が持ち越しに見える。時刻と NTP は、
+    found: dict[Unit, ConditionState] = {}
+    unread_licenses: dict[UUID, set[str]] = {}
+    if not time_conditions and not expiries and not mounts:
+        return Conditions({}, {})
+    # 同期の記録を、値より先に読む。逆だと、間に終わった同期の後で、読んだばかりの値が持ち越しに見える。時刻と NTP と期限は、
     # 観測の時刻をその値の行から取るので、間に次の回が保存されても、持ち越した値が新しい観測にはならない。
     vcenters = (await session.execute(
         select(
@@ -107,6 +151,22 @@ async def read_host_conditions(
         if seen_at is None or sync_success_at is None or as_utc(sync_success_at) < as_utc(seen_at):
             seen_at = None
         live, removed = await _hosts(session, vcenter_id)
+
+        def current(verified_at: datetime | None, started_at: datetime | None = state_started_at) -> bool:
+            """最後に成功した同期で読めた、古くない値か。持ち越した値と古い値は、判定に使わない。"""
+            return (
+                verified_at is not None and started_at is not None and as_utc(verified_at) >= as_utc(started_at)
+                and fresh(verified_at, sync_max_age)
+            )
+
+        if expiries:
+            units, licenses_read = await _expiry_units(
+                session, vcenter_id, vcenter_name, expiries, live=live, removed=removed, current=current, now=now,
+                warn_days=expiry_days,
+            )
+            found.update(units)
+            if not licenses_read:
+                unread_licenses[vcenter_id] = removed
         if time_conditions:
             rows = await _time_rows(session, vcenter_id)
             for moid in (live.keys() | rows.keys()) - removed:
@@ -114,14 +174,11 @@ async def read_host_conditions(
                 for condition in time_conditions:
                     key, judge = _TIME_JUDGES[condition]
                     name, value, verified_at = values.get(key, (None, None, None))
-                    if (
-                        verified_at is None or state_started_at is None
-                        or as_utc(verified_at) < as_utc(state_started_at) or not fresh(verified_at, sync_max_age)
-                    ):
-                        value = None  # 持ち越した値と古い値は、判定に使わない
+                    if verified_at is None or not current(verified_at):
+                        value = None
                     judgement = judge(value)
-                    found[vcenter_id, moid, condition] = HostCondition(
-                        vcenter_name, live.get(moid) or name, judgement,
+                    found[vcenter_id, moid, condition, None] = ConditionState(
+                        vcenter_name, moid, live.get(moid) or name, judgement,
                         observed_at=None if judgement is StateJudgement.UNKNOWN else as_utc(verified_at),
                         skew_seconds=_number(value, "skew_seconds") if condition == "time_skew" else None,
                         threshold_seconds=count_field(value, "threshold_seconds") if condition == "time_skew" else None,
@@ -142,14 +199,74 @@ async def read_host_conditions(
                 known = judgement is not StateJudgement.UNKNOWN
                 # 切断中のホストの読めなかったマウントは警告にも出ないので、行が 0 件なら警告が無くても疑う。
                 doubtful = judgement is StateJudgement.NOT_MET and (record.warned or not count.total)
-                found[vcenter_id, moid, MOUNT_CONDITION] = HostCondition(
-                    vcenter_name, live.get(moid) or count.name, judgement,
+                found[vcenter_id, moid, MOUNT_CONDITION, None] = ConditionState(
+                    vcenter_name, moid, live.get(moid) or count.name, judgement,
                     observed_at=observed_at if known else None,
                     host_seen_at=as_utc(seen_at) if known and not count.total and seen_at else None,
                     recorded_since=record.first_success_at if doubtful else None,
                     inaccessible_mounts=count.inaccessible,
                 )
-    return found
+    return Conditions(found, unread_licenses)
+
+
+async def _expiry_units(
+    session: AsyncSession, vcenter_id: UUID, vcenter_name: str, conditions: Collection[str], *,
+    live: dict[str, str | None], removed: set[str], current: Callable[[datetime | None], bool], now: datetime,
+    warn_days: int,
+) -> tuple[dict[Unit, ConditionState], bool]:
+    """期限の条件の組と、ライセンスの割り当ての一覧を読めているか。
+
+    **割り当ての行と、一覧を読めたかの印は 1 つの問い合わせで読む。** 分けると、間に vCenter の入れ替わりの保存（行を全部
+    消す）が入ったとき、読めていないだけの割り当てを「外れた」とみなしてしまう。
+    """
+    state = InventoryEntityState
+    keys = [_EXPIRY_KEYS[name] for name in conditions]
+    rows = (await session.execute(
+        select(state.moid, state.key, state.element, state.entity_name, state.value, state.verified_at).where(
+            state.vcenter_id == vcenter_id, state.key.in_([*keys, _LICENSES_KEY]),
+        )
+    )).all()
+    values = {(row.key, row.moid, row.element): row for row in rows}
+    units: dict[Unit, ConditionState] = {}
+
+    def add(
+        condition: str, moid: str, element: str | None = None, *, target: tuple[str, str | None] | None = None,
+        license: LicenseText | None = None,
+    ) -> None:
+        row = values.get((_EXPIRY_KEYS[condition], moid, element or ""))
+        expiry = judge_expiry(condition, row.value if row and current(row.verified_at) else None, now, warn_days)
+        known = row is not None and expiry.judgement is not StateJudgement.UNKNOWN
+        units[vcenter_id, moid, condition, element] = ConditionState(
+            vcenter_name, *(target or (None, None)), expiry.judgement,
+            observed_at=as_utc(row.verified_at) if known else None, expiry=expiry, license=license,
+        )
+
+    # 行の無い対象も「不明」で返す（vCenter の入れ替わりの後や、まだ読めていないとき）。
+    if "host_certificate" in conditions:
+        names = {row.moid: row.entity_name for row in rows if row.key == _EXPIRY_KEYS["host_certificate"]}
+        for moid in (live.keys() | names.keys()) - removed:
+            add("host_certificate", moid, target=(moid, live.get(moid) or names.get(moid)))
+    if "vcenter_certificate" in conditions:
+        add("vcenter_certificate", VCENTER_MOID)
+    if LICENSE_CONDITION not in conditions:
+        return units, True
+    for row in rows:
+        if row.key != _EXPIRY_KEYS[LICENSE_CONDITION]:
+            continue
+        moid = _DUPLICATE_SUFFIX.sub("", row.element)
+        if moid in removed:
+            continue  # 一覧を読めずに持ち越している、消えたホストの割り当て
+        kind = text_field(row.value, "target")
+        name = text_field(row.value, "entity_name")
+        # 割り当て先の ID は、vCenter では instance UUID になる。moid と分かるものだけを対象にし、ほかは外に出さない。
+        target = (moid, live.get(moid) or name or None) if kind in ("host", "cluster") else None
+        add(LICENSE_CONDITION, row.moid, row.element, target=target, license=LicenseText(
+            name=text_field(row.value, "license_name"), evaluation=flag_field(row.value, "evaluation") is True,
+            assignee_kind=kind, assignee=target[1] or moid if target else name if name != moid else None,
+        ))
+    summary = values.get((_LICENSES_KEY, VCENTER_MOID, ""))
+    # 上限で記録しなかった割り当てがあれば、行の無いことが、外れた証拠にならない。
+    return units, summary is not None and current(summary.verified_at) and not count_field(summary.value, "dropped")
 
 
 def _number(value: dict[str, Any] | None, field: str) -> float | None:

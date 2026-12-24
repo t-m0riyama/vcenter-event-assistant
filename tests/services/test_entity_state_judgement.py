@@ -1,11 +1,14 @@
 """状態のアラートの判定（該当・非該当・不明）と、要注意のホストの理由（Issue #576 の PR C1a）。"""
 
 import itertools
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from vcenter_event_assistant.services.entity_state_judgement import (
+    ExpiryJudgement,
     StateJudgement,
+    judge_expiry,
     judge_mount_inaccessible,
     judge_mount_row,
     judge_ntp_no_servers,
@@ -217,3 +220,71 @@ def test_a_judgement_cannot_be_used_as_a_truth_value():
     for judgement in StateJudgement:
         with pytest.raises(TypeError):
             bool(judgement)
+
+
+# --- 期限（PR C2） ---
+
+NOW = datetime(2026, 12, 24, tzinfo=timezone.utc)
+TIMES = [
+    MISSING, None, 5, "", "2026-13-01", "0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00", "2020-01-01T00:00:00Z",
+    "2026-12-23T23:59:59Z", "2026-12-24T00:00:00Z", "2026-12-24T09:00:00+09:00", "2027-01-23T00:00:00Z", "2027-01-23T00:00:01Z",
+    "2027-01-01", "9999-12-31T23:59:59Z",
+]
+
+
+def _stage_before_c2(condition, value):
+    """判定を共通にする前（PR C2 の前）の、期限の一覧に出す段。書き換えない（範囲外の時刻で例外になる点だけを除く）。"""
+    def text(name):
+        raw = value.get(name) if isinstance(value, dict) else None
+        return raw if isinstance(raw, str) else None
+
+    if condition == "license" and text("expiration") != "date":
+        return None
+    raw = text("expires_at" if condition == "license" else "not_after")
+    try:
+        at = None if raw is None else datetime.fromisoformat(raw)
+        at = at and (at.replace(tzinfo=timezone.utc) if at.tzinfo is None else at.astimezone(timezone.utc))
+    except (ValueError, OverflowError):
+        at = None
+    if at is None:
+        status = text("status") if condition == "host_certificate" else None
+        return status if status in ("expired", "expiring") else None
+    left = at - NOW
+    return "expired" if left < timedelta(0) else "expiring" if left <= timedelta(days=30) else None
+
+
+@pytest.mark.parametrize("condition", ["host_certificate", "vcenter_certificate", "license"])
+def test_expiry_is_met_exactly_when_the_list_showed_it(condition: str) -> None:
+    values = [None, {}, *(
+        _value(**{"expires_at" if condition == "license" else "not_after": at, name: extra})
+        for at, (name, extra) in itertools.product(TIMES, [
+            *(("status", status) for status in (MISSING, None, "good", "unknown", "expiring", "expiringShortly", "expired", 1)),
+            *(("expiration", kind) for kind in ("date", "none", "unreadable", 1)),
+        ])
+    )]
+    stages = set()
+    for value in values:
+        found = judge_expiry(condition, value, NOW, 30)
+        assert found.stage == _stage_before_c2(condition, value), value
+        assert (found.judgement is MET) == (found.stage is not None), value
+        stages.add(found.stage)
+    assert stages == {None, "expiring", "expired"}
+
+
+@pytest.mark.parametrize(("condition", "value", "judgement"), [
+    ("host_certificate", {"not_after": None, "status": "good"}, UNKNOWN),
+    ("host_certificate", {"not_after": "2030-01-01T00:00:00Z", "status": "expiring"}, NOT_MET),
+    ("host_certificate", {"not_after": None, "status": "expired"}, MET),
+    ("vcenter_certificate", {"not_after": None, "status": "expired"}, UNKNOWN),
+    ("license", {"expiration": "none", "expires_at": None}, NOT_MET),
+    ("license", {"expiration": "unreadable", "expires_at": None}, UNKNOWN),
+    ("license", {"expiration": "date", "expires_at": "x"}, UNKNOWN),
+    ("license", {"truncated": True, "bytes": 5000}, UNKNOWN),
+    ("license", None, UNKNOWN),
+])
+def test_unreadable_expiry_is_not_taken_as_far(condition: str, value, judgement) -> None:
+    assert judge_expiry(condition, value, NOW, 30).judgement is judgement
+
+
+def test_unknown_expiry_has_no_days() -> None:
+    assert judge_expiry("license", None, NOW, 30) == ExpiryJudgement(UNKNOWN)

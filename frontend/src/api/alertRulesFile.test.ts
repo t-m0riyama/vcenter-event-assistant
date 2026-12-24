@@ -204,6 +204,17 @@ describe('状態の条件（conditions。Issue #576 の PR C1b）', () => {
     expect(alertRulesFileSchema.parse(payload).rules[0].config).toEqual(config)
   })
 
+  it.each([{}, { expiry_days: 1 }, { expiry_days: 3650 }])('期限の条件と日数を往復させる: %j', (days) => {
+    const config = { conditions: ['host_certificate', 'vcenter_certificate', 'license'], ...days }
+    const payload = JSON.parse(JSON.stringify(buildAlertRulesExportPayload([row(config)])))
+    expect(alertRulesFileSchema.parse(payload).rules[0].config).toEqual(config)
+  })
+
+  it.each([0, 3651, 1.5, '30', true, null])('使えない日数 %j は読み込まない', (expiry_days) => {
+    const result = alertRulesFileSchema.safeParse(file(entry({ conditions: ['license'], expiry_days })))
+    expect(result.error?.issues).toMatchObject([{ message: 'expiry_days', path: ['rules', 0, 'config', 'expiry_days'] }])
+  })
+
   it.each([{}, { conditions: null }, { conditions: [] }, { conditions: 'time_skew' }, { conditions: ['time_skew', 1] }])(
     '使えない値 %j は読み込まない', (config) => {
       const result = alertRulesFileSchema.safeParse(file(entry({ conditions: ['time_skew'] }), { ...entry(config), name: 'Other' }))

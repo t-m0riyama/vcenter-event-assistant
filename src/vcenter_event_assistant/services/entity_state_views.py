@@ -72,13 +72,17 @@ from vcenter_event_assistant.device_ids import DEVICE_ID_PATTERN, STORAGE_ID_PRE
 from vcenter_event_assistant.services.entity_state import ENTITY_STATE_RULES
 from vcenter_event_assistant.services.entity_state_judgement import (
     StateJudgement,
+    judge_expiry,
     judge_ntp_no_servers,
     judge_ntp_not_running,
     judge_time_skew,
 )
 from vcenter_event_assistant.services.entity_state_judgement import count_field as _count
+# 判定の部品へ移した関数。今までの場所からも使える。
+from vcenter_event_assistant.services.entity_state_judgement import expiry_state as expiry_state
 from vcenter_event_assistant.services.entity_state_judgement import flag_field as _flag
 from vcenter_event_assistant.services.entity_state_judgement import ntp_servers as _servers
+from vcenter_event_assistant.services.entity_state_judgement import parse_time as _parse_time
 from vcenter_event_assistant.services.entity_state_judgement import text_field as _text
 # InvalidCursor は api/routes/inventory.py が捕まえるので、ここからも同じクラスを出す。
 from vcenter_event_assistant.services.page_cursor import InvalidCursor, decode_cursor, encode_cursor
@@ -426,15 +430,6 @@ async def get_entity_state_changes(
         next_cursor=next_cursor,
         **recording.fields(),
     )
-
-
-def _parse_time(text: str | None) -> datetime | None:
-    if text is None:
-        return None
-    try:
-        return as_utc(datetime.fromisoformat(text))
-    except ValueError:
-        return None
 
 
 def attention_reasons(
@@ -1056,26 +1051,6 @@ _EXPIRATION_KEYS: dict[str, ExpirationKind] = {
     "vcenter.certificate": "vcenter_certificate",
 }
 EXPIRATION_KINDS: tuple[ExpirationKind, ...] = get_args(ExpirationKind)
-_DAY = timedelta(days=1)
-
-
-def expiry_state(
-    expires_at: datetime, now: datetime, warn_days: int
-) -> tuple[int, ExpirationState | None]:
-    """期限までの日数と判定（要求のたびに今の時刻で計算する。保存しない）。
-
-    - 日数は ``(expires_at - now)`` を 24 時間で切り捨てる（暦日ではない。時刻帯に依らない）。
-      切れる前の最後の 24 時間は 0、切れた直後から -1。
-    - ``now > expires_at`` なら ``expired``（``notAfter`` の時刻ちょうどまでは有効）。
-    - ``expires_at - now <= warn_days 日`` なら ``expiring``。それより先は None（一覧に出さない）。
-    """
-    left = as_utc(expires_at) - as_utc(now)
-    days_left = left // _DAY
-    if left < timedelta(0):
-        return days_left, "expired"
-    if left <= timedelta(days=warn_days):
-        return days_left, "expiring"
-    return days_left, None
 
 
 def _expiration_after(cursor: str) -> tuple[datetime, str, str, str, str]:
@@ -1104,43 +1079,22 @@ def _expiration_item(
 ) -> ExpirationItem | None:
     kind = _EXPIRATION_KEYS[key]
     value = value if isinstance(value, dict) else None
-    days_left: int | None
-    state: ExpirationState | None
-    if kind == "license":
-        # 期限の無い（none）・読めない（unreadable）割り当ては出さない。
-        if _text(value, "expiration") != "date":
-            return None
-        expires_at = _parse_time(_text(value, "expires_at"))
-    else:
-        expires_at = _parse_time(_text(value, "not_after"))
-    if expires_at is None:
-        # ホストの証明書で notAfter が無く、vCenter が expired・expiring と判定しているものは、
-        # 取りこぼさないよう期限を不明として出す（状態は vCenter の判定を使う）。
-        status = _text(value, "status") if kind == "host_certificate" else None
-        if status not in ("expired", "expiring"):
-            return None
-        days_left, state = None, cast(ExpirationState, status)
-    else:
-        # notAfter があれば、一覧に入れるかは notAfter と警告の日数だけで決める（vCenter の status は
-        # 使わない。vCenter の expiring は既定で 240 日前からで、警告の日数とは別の基準のため）。
-        try:
-            days_left, state = expiry_state(expires_at, now, warn_days)
-        except OverflowError:
-            return None
-        if state is None:
-            return None
+    # 判定は状態のアラートと同じ関数で、「該当」だけを出す。期限の無い（none）・読めない（unreadable）割り当ては出さない。
+    expiry = judge_expiry(kind, value, now, warn_days)
+    if expiry.stage is None:
+        return None
     is_license = kind == "license"
     return ExpirationItem(
         kind=kind,
-        state=state,
+        state=expiry.stage,
         vcenter_id=vcenter_id,
         vcenter_name=vcenter_name,
         entity_moid=moid,
         entity_type=entity_type,
         entity_name=vcenter_name if kind != "host_certificate" else (entity_name or moid),
         element=element,
-        expires_at=expires_at,
-        days_left=days_left,
+        expires_at=expiry.expires_at,
+        days_left=expiry.days_left,
         certificate_status=_text(value, "status") if kind == "host_certificate" else None,
         license_name=_text(value, "license_name") if is_license else None,
         edition_key=_text(value, "edition_key") if is_license else None,

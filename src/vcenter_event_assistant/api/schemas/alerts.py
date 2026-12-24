@@ -13,13 +13,18 @@ from pydantic import BaseModel, ConfigDict, Field, UUID4, model_validator
 from vcenter_event_assistant.services.alerting.alert_eval_common import EVENT_PATTERN_GROUPINGS
 from vcenter_event_assistant.services.alerting.alert_eval_event_score_config import EVENT_SCORE_KEY_BY
 from vcenter_event_assistant.services.alerting.metric_run import MAX_DURATION_MINUTES, METRIC_DURATION_KEYS
-from vcenter_event_assistant.services.entity_state_judgement import STATE_CONDITIONS
+from vcenter_event_assistant.services.entity_state_judgement import (
+    EXPIRY_CONDITIONS,
+    MAX_EXPIRY_DAYS,
+    STATE_CONDITIONS,
+    is_expiry_days,
+)
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 
 
 AlertRuleType = Literal["event_score", "metric_threshold", "event_pattern", "entity_state"]
-# 状態のアラート（Issue #576 の計画書 2.3）の設定。知らない項目は断る（まだ評価しない ``expiry_days`` などを、保存できたのに
-# 効かない設定にしない）。
+# 状態のアラート（Issue #576 の計画書 2.3）の設定。知らない項目は断る（まだ評価しない ``sensor_level`` などを、保存できたのに
+# 効かない設定にしない）。``expiry_days`` は、期限の条件があるときだけ受け付ける。
 _ENTITY_STATE_CONFIG_KEYS = {"conditions", "capture_evidence"}
 
 
@@ -66,6 +71,8 @@ def validate_alert_rule_config(rule_type: str, cfg: dict) -> dict:
     # 状態のアラートの条件（Issue #576 の PR C1b）。
     if rule_type != "entity_state" and "conditions" in cfg:
         raise ValueError("config.conditions is only for entity_state rules")
+    if rule_type != "entity_state" and "expiry_days" in cfg:
+        raise ValueError("config.expiry_days is only for entity_state rules")
     if rule_type == "metric_threshold":
         if "metric_key" not in cfg or not isinstance(cfg.get("metric_key"), str) or not cfg["metric_key"].strip():
             raise ValueError("metric_threshold config requires non-empty string metric_key")
@@ -104,9 +111,12 @@ def validate_alert_rule_config(rule_type: str, cfg: dict) -> dict:
         unknown = sorted(set(conditions) - set(STATE_CONDITIONS))
         if unknown:
             raise ValueError(f"unknown entity_state conditions: {', '.join(unknown)}")
-        extra = sorted(set(cfg) - _ENTITY_STATE_CONFIG_KEYS)
+        expiry_keys = {"expiry_days"} if set(conditions) & set(EXPIRY_CONDITIONS) else set()
+        extra = sorted(set(cfg) - _ENTITY_STATE_CONFIG_KEYS - expiry_keys)
         if extra:
             raise ValueError(f"entity_state config does not accept: {', '.join(extra)}")
+        if "expiry_days" in cfg and not is_expiry_days(cfg["expiry_days"]):
+            raise ValueError(f"entity_state config.expiry_days must be an integer in 1..{MAX_EXPIRY_DAYS}")
         return {**cfg, "conditions": list(dict.fromkeys(conditions))}
     return cfg
 

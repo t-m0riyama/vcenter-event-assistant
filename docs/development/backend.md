@@ -158,17 +158,19 @@
 
 記録したホストの状態で発火するルール（Issue #576 の PR C1b）。設計の正本は [計画書](../plans/2026-12-22-alert-conditions-and-webhook.md) の 2.3。評価は `services/alerting/alert_eval_entity_state.py`、記録の読み取りと判定は `services/entity_state_alert_source.py`。
 
-- **設定:** `config.conditions` に、条件の ID を 1 つ以上並べる（重複は保存のときに除く）。使えるのは `time_skew`（`host.time` の `exceeds`）、`ntp_no_servers`・`ntp_not_running`（`host.ntp`）、`mount_inaccessible`（`storage.mount`）。例: `{"conditions": ["time_skew", "mount_inaccessible"]}`
-- **422 になるもの:** `conditions` が無い・空・文字列の配列でない、評価できない ID（証明書・ライセンス・センサーは、まだ使えない）、`conditions` と `capture_evidence` のほかの項目、ほかの種類のルールに付けた `conditions`。
-- **行:** ホストと条件の組ごとに 1 行。`alert_states.state` に `pending`（1 回目の観測。通知も履歴も無い）が増える。発火中を数える場所は `firing` だけを見るので、出ない。
+- **設定:** `config.conditions` に、条件の ID を 1 つ以上並べる（重複は保存のときに除く）。使えるのは `time_skew`（`host.time` の `exceeds`）、`ntp_no_servers`・`ntp_not_running`（`host.ntp`）、`mount_inaccessible`（`storage.mount`）、`host_certificate`（`host.certificate`）、`vcenter_certificate`（`vcenter.certificate`）、`license`（`vcenter.license`）。期限の 3 つには、何日前から知らせるかを `config.expiry_days`（1〜3,650。省略は `INVENTORY_STATE_EXPIRY_WARN_DAYS`）で決められる。例: `{"conditions": ["time_skew", "license"], "expiry_days": 60}`
+- **422 になるもの:** `conditions` が無い・空・文字列の配列でない、評価できない ID（センサーは、まだ使えない）、`conditions`・`capture_evidence`・`expiry_days` のほかの項目、範囲の外か整数でない `expiry_days`、期限の条件が無いルールの `expiry_days`、ほかの種類のルールに付けた `conditions` と `expiry_days`。
+- **行:** 対象と条件の組ごとに 1 行。期限のほかは、対象はホスト。vCenter の証明書と、vCenter に割り当てたライセンスの行は `entity_moid`・`entity_name` が NULL で、表記は vCenter の名前。ライセンスの鍵は `{vcenter_id}:ServiceInstance:license:{割り当て先の要素}`。`alert_states.state` に `pending`（1 回目の観測。通知も履歴も無い）が増える。発火中を数える場所は `firing` だけを見るので、出ない。
 - **移り方:** 発火も解消も、2 回続けた観測（同期の読み始めの時刻が進んだもの）で同じ判定になってから行う。1 回目の時刻は `candidate_since` に入れ、判定が戻ったら消す。不明では、消しも進めもしない。`stale` から `firing` へは知らせずに戻し、同じ発火の中で再び `stale` になっても知らせない（`notify_rules.stale_already_notified`。メトリクスと共通）。
+- **期限の移り方:** `judge_expiry()` が評価の時刻で決め、1 回の観測で発火・解消する（`pending` を使わない）。`alert_states.stage` に `expiring`（近い）か `expired`（切れた）を入れ、進んだら `fired_at` を今にしてもう一度知らせる（`FiringCandidate` の `kind="stage"`）。戻ったときは知らせずに書き換え、解消したら NULL にする。`stage` は API の応答と調査資料に入るが、スナップショットの `trigger_evidence` には入れない（`details` の本文で分かる）。
+- **ライセンスの割り当てが外れたとき:** `vcenter.licenses` が最後の同期のもので `dropped` が 0 のときだけ、行の無い割り当てを外れたとみなして閉じる。それ以外は不明（`Conditions.unread_licenses`）。
 - **不明:** 値を読めない、持ち越した値（`verified_at` が最後の同期の始まりより前）、古い値、vCenter 全体でマウントの行が 0 件のとき。`last_judged_at`（最後に判定できた**観測**の時刻）とアプリの起動の新しいほうから、観測の間隔の 3 倍（間隔が評価の 600 秒より短ければ 600 秒の 3 倍。既定 30 分）続いたら `stale` にして知らせる。`pending` には期限が無い（付けると、時々しか読めないホストが発火しなくなる）。
 - **回復の証拠にしないマウントの 0 件:** 行の無いホストは、`candidate_since` より後に**成功した**同期で残っていると確かめるまで解消しない（`inventory_sync_states.last_started_at` は失敗でも進むので、`last_success_at` と比べる）。`mount_first_success_at` が `last_judged_at` より新しい（vCenter の入れ替わりで記録をやり直した）ときは、行が 0 件か、最後の読み取りに警告があれば、不明とみなす（`firing` と `stale` の行だけ）。
-- **対象から外れた行:** `read_host_conditions()` が返さない組を、知らせずに解消する。vCenter の削除・無効、記録を止める設定（`INVENTORY_SYNC_ENABLED`・`INVENTORY_STATE_ENABLED`・`INVENTORY_STATE_TIME_ENABLED`・`STORAGE_MOUNT_ENABLED`）、条件から外した、ホストが消えた、のどれか。判定より先に行う。
+- **対象から外れた行:** `read_host_conditions()` が返さない組を、知らせずに解消する。vCenter の削除・無効、記録を止める設定（`INVENTORY_SYNC_ENABLED`・`INVENTORY_STATE_ENABLED`・`INVENTORY_STATE_TIME_ENABLED`・`INVENTORY_STATE_EXPIRY_ENABLED`・`STORAGE_MOUNT_ENABLED`）、条件から外した、ホストが消えた、ライセンスの割り当てが外れた、のどれか。判定より先に行う。
 - **評価の間隔:** ルールごとに 600 秒おき。ルールの版が変わったときと、前の回が失敗したときは、次の評価のジョブで評価する。終わるたびに INFO のログ `entity state alerts evaluated rule_id=… units=… firings=… resolutions=… elapsed_ms=…` を出す。
 - **LLM に送らないもの:** 条件の ID、本文、種類の値 `entity_state`（`incident_llm_values.py` で除く。種類の欄は省かれる）。
 - **手動の解消はできない**（`MANUALLY_RESOLVABLE_RULE_TYPES` に入れない）。条件が続くかぎり、また発火するため。
-- **守り:** アラートのモジュールは状態の表を直接読まない。`tests/test_storage_nfs_not_exported.py` の `VETTED_READERS` が、読み取りのモジュールに届いてよい入口を固定する。NTP のサーバー名とデータストア名は、読み取りのモジュールから返さない。
+- **守り:** アラートのモジュールは状態の表を直接読まない。`tests/test_storage_nfs_not_exported.py` の `VETTED_READERS` が、読み取りのモジュールに届いてよい入口を固定する。NTP のサーバー名・データストア名・ライセンスの要素の ID と `editionKey` は、読み取りのモジュールから返さない。ライセンスの名前は通知の本文だけに書く。
 
 #### まとまりで通知するルール（`grouping`）
 
