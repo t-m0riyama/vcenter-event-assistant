@@ -161,8 +161,13 @@ def _is_before_the_record(state: AlertState, seen: HostCondition) -> bool:
     """行を最後に判定した後に、マウントの記録をやり直したか（vCenter の入れ替わり）。
 
     やり直すと行が全部消え、読めなかったマウントには持ち越す行が無い。直ったのか読めないだけなのかを、分けられない。
+    見るのは回復を知らせうる行だけ。``pending`` に掛けると、最初に成功した読み取りだけで作った行が、
+    入れ替わりが無くても当たる（判定は読み始め、記録の始まりは読み終わりの時刻なので）。
     """
-    return seen.recorded_since is not None and seen.recorded_since >= as_utc(state.last_judged_at or state.fired_at)
+    return (
+        state.state in ("firing", "stale") and seen.recorded_since is not None
+        and seen.recorded_since >= as_utc(state.last_judged_at or state.fired_at)
+    )
 
 
 async def evaluate_entity_state_rule(deps: AlertEvaluationDeps, rule: AlertRule) -> tuple[int, int]:
@@ -217,13 +222,10 @@ async def _evaluate(
         )
         name = seen.host_name or state.entity_name
         label = f"{name or moid}（{seen.vcenter_name}）"
-        limit = mount_max_age if condition == MOUNT_CONDITION else sync_max_age
-        # 1 回目の観測が古くなった ``pending``。知らせていない行なので、アプリの起動の時刻は見ない。
-        expired = state.state == "pending" and now - as_utc(state.last_judged_at or state.fired_at) >= limit
-        if seen.judgement is StateJudgement.UNKNOWN or (existing and _is_before_the_record(existing, seen)):
-            if expired:
-                await write_state(session, state, {"state": "resolved", "resolved_at": now, "candidate_since": None})
-            elif state.state == "firing":
+        if seen.judgement is StateJudgement.UNKNOWN or _is_before_the_record(state, seen):
+            # ``pending`` には期限を付けない。付けると、時々しか読めないホストが、該当し続けても発火しなくなる。
+            if state.state == "firing":
+                limit = mount_max_age if condition == MOUNT_CONDITION else sync_max_age
                 since = max(as_utc(state.last_judged_at or state.fired_at), _PROCESS_STARTED_AT)
                 if now - since >= limit:
                     going_stale.append((state, condition, limit))
@@ -235,9 +237,8 @@ async def _evaluate(
             if state.state in ("firing", "stale"):
                 # ``stale`` から戻るときは知らせない。同期が止まるたびに、ホストの数だけ 2 通ずつ出るのを避ける。
                 await _write_changes(session, state, {**observed, "state": "firing", "candidate_since": None})
-            elif state.state != "pending" or expired:
-                # 1 回目の観測（前の 1 回目から間が空きすぎたときも、数え直す）。発火の時刻はまだ無いので、観測の時刻を
-                # 仮に入れる（列は NULL を許さない）。
+            elif state.state != "pending":
+                # 1 回目の観測。発火の時刻はまだ無いので、観測の時刻を仮に入れる（列は NULL を許さない）。
                 await write_state(session, state, {
                     **observed, "state": "pending", "fired_at": seen.observed_at, "candidate_since": seen.observed_at,
                     "resolved_at": None,

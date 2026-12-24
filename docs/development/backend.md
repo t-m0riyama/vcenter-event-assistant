@@ -161,8 +161,8 @@
 - **422 になるもの:** `conditions` が無い・空・文字列の配列でない、評価できない ID（証明書・ライセンス・センサーは、まだ使えない）、`conditions` と `capture_evidence` のほかの項目、ほかの種類のルールに付けた `conditions`。
 - **行:** ホストと条件の組ごとに 1 行。`alert_states.state` に `pending`（1 回目の観測。通知も履歴も無い）が増える。発火中を数える場所は `firing` だけを見るので、出ない。
 - **移り方:** 発火も解消も、2 回続けた観測（同期の読み始めの時刻が進んだもの）で同じ判定になってから行う。1 回目の時刻は `candidate_since` に入れ、判定が戻ったら消す。不明では、消しも進めもしない。`stale` から `firing` へは知らせずに戻し、同じ発火の中で再び `stale` になっても知らせない（`notify_rules.stale_already_notified`。メトリクスと共通）。
-- **不明:** 値を読めない、持ち越した値（`verified_at` が最後の同期の始まりより前）、古い値、vCenter 全体でマウントの行が 0 件のとき。`last_judged_at`（最後に判定できた**観測**の時刻）とアプリの起動の新しいほうから、観測の間隔の 3 倍（間隔が評価の 600 秒より短ければ 600 秒の 3 倍。既定 30 分）続いたら `stale` にして知らせる。`pending` は、`last_judged_at` から同じ長さで、知らせずに `resolved` へ戻す。
-- **回復の証拠にしないマウントの 0 件:** 行の無いホストは、`candidate_since` より後に**成功した**同期で残っていると確かめるまで解消しない（`inventory_sync_states.last_started_at` は失敗でも進むので、`last_success_at` と比べる）。`mount_first_success_at` が `last_judged_at` より新しい（vCenter の入れ替わりで記録をやり直した）ときは、行が 0 件か、最後の読み取りに警告があれば、不明とみなす。
+- **不明:** 値を読めない、持ち越した値（`verified_at` が最後の同期の始まりより前）、古い値、vCenter 全体でマウントの行が 0 件のとき。`last_judged_at`（最後に判定できた**観測**の時刻）とアプリの起動の新しいほうから、観測の間隔の 3 倍（間隔が評価の 600 秒より短ければ 600 秒の 3 倍。既定 30 分）続いたら `stale` にして知らせる。`pending` には期限が無い（付けると、時々しか読めないホストが発火しなくなる）。
+- **回復の証拠にしないマウントの 0 件:** 行の無いホストは、`candidate_since` より後に**成功した**同期で残っていると確かめるまで解消しない（`inventory_sync_states.last_started_at` は失敗でも進むので、`last_success_at` と比べる）。`mount_first_success_at` が `last_judged_at` より新しい（vCenter の入れ替わりで記録をやり直した）ときは、行が 0 件か、最後の読み取りに警告があれば、不明とみなす（`firing` と `stale` の行だけ）。
 - **対象から外れた行:** `read_host_conditions()` が返さない組を、知らせずに解消する。vCenter の削除・無効、記録を止める設定（`INVENTORY_SYNC_ENABLED`・`INVENTORY_STATE_ENABLED`・`INVENTORY_STATE_TIME_ENABLED`・`STORAGE_MOUNT_ENABLED`）、条件から外した、ホストが消えた、のどれか。判定より先に行う。
 - **評価の間隔:** ルールごとに 600 秒おき。ルールの版が変わったときと、前の回が失敗したときは、次の評価のジョブで評価する。終わるたびに INFO のログ `entity state alerts evaluated rule_id=… units=… firings=… resolutions=… elapsed_ms=…` を出す。
 - **LLM に送らないもの:** 条件の ID、本文、種類の値 `entity_state`（`incident_llm_values.py` で除く。種類の欄は省かれる）。

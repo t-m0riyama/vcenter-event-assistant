@@ -264,10 +264,9 @@ SEQUENCES = [
     ("MN", "resolved", False, []),
     ("MU", "pending", True, []),
     ("MUU", "pending", True, []),
-    ("MUUU", "resolved", False, []),
-    ("MSSS", "resolved", False, []),
-    ("MUUUM", "pending", True, []),
-    ("MUUUMM", "firing", False, [F]),
+    ("MUUUUU", "pending", True, []),
+    ("MSSS", "pending", True, []),
+    ("MUUUM", "firing", False, [F]),  # pending に期限は無い
     ("MUM", "firing", False, [F]),
     ("MS", "pending", True, []),
     # firing から。1 回だけの揺れでは何も出ない
@@ -296,6 +295,7 @@ SEQUENCES = [
     # 同じ発火の中の stale は 1 回だけ知らせる
     ("MMUUUMUUU", "stale", False, [F, ST]),
     ("MMUUUMUUUNN", "resolved", False, [F, ST, R]),
+    ("MMUUUMNUUUN", "stale", True, [F, ST]),  # 知らせない stale でも、前の非該当は数え直す
     ("MMUUUNNMMUUU", "stale", False, [F, ST, R, F, ST]),
 ]
 
@@ -440,20 +440,18 @@ async def test_value_from_before_a_long_stop_is_not_the_first_of_two_observation
     assert (await world.state()).state == "pending"
 
 
-async def test_old_pending_is_not_the_first_of_two_observations(world: World) -> None:
-    """1 回目の観測の後、長く空いてから新しい観測が 1 回だけ来ても、続けた 2 回とはみなさない。"""
-    await world.observe("time_skew", "M")
-    await world.evaluate()
-    world.now += timedelta(hours=200)  # 評価も止まっていて、不明を一度も見ていない
-    await world.observe("time_skew", "M")
-    await world.evaluate()
-    state = await world.state()
-    assert (state.state, as_utc(state.candidate_since)) == ("pending", world.now) and await world.history() == []
-    await world.evaluate(10)  # 同じ観測では発火しない
-    assert (await world.state()).state == "pending"
-    await world.observe("time_skew", "M")
-    await world.evaluate(10)
-    assert await world.history() == ["firing"]
+@pytest.mark.parametrize("every", [2, 3])
+@pytest.mark.parametrize("delay", [0, 12])
+async def test_host_read_only_now_and_then_still_fires(world: World, every: int, delay: int) -> None:
+    """時刻の読み取りは、時間切れなら残りのホストを次の回へ回す。読めた回が続けて該当なら、間が空いても発火する。
+
+    ``delay`` は、読み始めから、保存されて評価に使われるまでの分。
+    """
+    for index in range(every + 1):
+        world.now = world.start + timedelta(minutes=10 * index)
+        await world.observe("time_skew", "U" if index % every else "M")
+        await world.evaluate(delay)
+    assert (await world.state()).state == "firing" and await world.history() == ["firing"]
 
 
 async def test_each_condition_uses_the_interval_of_its_own_job(world: World) -> None:
@@ -613,6 +611,28 @@ async def test_unread_mount_after_the_vcenter_was_replaced_is_not_a_recovery(
 async def test_mount_read_after_the_vcenter_was_replaced_resolves(world: World) -> None:
     await _swap_vcenter(world, {"a": {HOST: True, "host-2": True}}, times=2)
     assert await world.history() == ["firing", "resolved"]
+
+
+async def test_warning_before_the_vcenter_was_replaced_does_not_block_the_recovery(world: World) -> None:
+    """``mount_last_warning_at`` は成功しても残る。最後の読み取りの警告だけを疑う。"""
+    world.now += timedelta(minutes=10)
+    await world.read_mounts({"a": {HOST: True, "host-2": True}, "b": None}, instance="old")
+    async with session_scope() as session:
+        assert (await session.get(InventoryStorageSyncState, VC)).mount_last_warning_at is not None
+    await _swap_vcenter(world, {"a": {HOST: True, "host-2": True}}, times=2)
+    assert await world.history() == ["firing", "resolved"]
+
+
+async def test_warning_does_not_hide_a_not_met_from_a_pending_row(world: World) -> None:
+    """最初に成功した読み取りで ``pending`` になった行は、記録の始まり（読み終わり）より前に判定したように見える。"""
+    lost, reached = {HOST: False, "host-2": True}, {HOST: True, "host-2": True}
+    for datastores, state in (({"a": lost}, "pending"), ({"a": reached, "b": None}, "resolved"), ({"a": lost}, "pending")):
+        world.now += timedelta(minutes=10)
+        await world.sync({HOST: {}, "host-2": {}})
+        await world.read_mounts(datastores)
+        await world.evaluate(1)
+        assert (await world.state()).state == state
+    assert await world.history() == []
 
 
 async def test_mount_counts_select_the_same_rows_as_the_judgement(world: World) -> None:

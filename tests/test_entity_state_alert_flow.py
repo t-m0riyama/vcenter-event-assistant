@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
@@ -28,6 +30,7 @@ from vcenter_event_assistant.db.models import (
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.alerting import notification_outbox
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
+from vcenter_event_assistant.services.entity_state_judgement import STATE_CONDITIONS
 from vcenter_event_assistant.settings import get_settings
 
 CONDITIONS = ["time_skew", "ntp_no_servers", "ntp_not_running", "mount_inaccessible"]
@@ -247,6 +250,14 @@ async def test_repeated_conditions_are_stored_once(client: AsyncClient) -> None:
     assert rule["config"] == {"conditions": ["ntp_no_servers", "time_skew"]}
     patched = await client.patch(f"/api/alerts/rules/{rule['id']}", json={"revision": rule["revision"], "config": config})
     assert patched.json()["config"] == rule["config"]
+
+
+def test_frontend_knows_the_same_conditions() -> None:
+    """画面は、一覧に無い条件のファイルを送る前に断る。サーバーだけに足すと、使えるのに読み込めない。"""
+    source = (Path(__file__).resolve().parents[1] / "frontend/src/api/schemas/alerts.ts").read_text(encoding="utf-8")
+    listed = re.search(r"ENTITY_STATE_CONDITIONS = \[([^\]]*)\] as const", source)
+    assert listed is not None
+    assert re.findall(r"'([^']+)'", listed[1]) == list(STATE_CONDITIONS)
 
 
 async def test_recorded_mock_states_fire_through_the_real_sync(client: AsyncClient, monkeypatch) -> None:
