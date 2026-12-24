@@ -15,6 +15,8 @@ const CONDITIONS_MESSAGE = 'conditions には、状態のアラートの条件�
 const CONDITIONS_RULE_TYPE_MESSAGE =
   'conditions はホストの状態（entity_state）のルールだけに指定できます。ほかの種類のルールからは conditions を消してください。'
 
+const unknownConditionsMessage = (ids: string) => `このサーバーで使えない状態の条件が指定されています（${ids}）。`
+
 /** 理由のあるルール（「3 件目のルール「名前」: 」）。名前は、ファイルの検証が添えたときだけ書く。ルールの理由でなければ空。 */
 function ruleLabel(issue: ZodIssue | undefined): string {
   const [root, index] = issue?.path ?? []
@@ -70,6 +72,9 @@ export function describeAlertRulesZodIssues(issues: readonly ZodIssue[]): string
     return first.message === 'key_by_rule_type' ? KEY_BY_RULE_TYPE_MESSAGE : KEY_BY_MESSAGE
   }
   if (pathArr.includes('conditions')) {
+    if (first.message === 'conditions_unknown' && first.code === 'custom') {
+      return unknownConditionsMessage(String(first.params?.unknown))
+    }
     return first.message === 'conditions_rule_type' ? CONDITIONS_RULE_TYPE_MESSAGE : CONDITIONS_MESSAGE
   }
   if (pathArr.includes('cooldown_minutes')) {
@@ -102,7 +107,7 @@ export function formatAlertRulesImportApiError(err: unknown): string {
       if (detailText?.includes('config.conditions must be')) return CONDITIONS_MESSAGE
       if (detailText?.includes('config.conditions is only for entity_state')) return CONDITIONS_RULE_TYPE_MESSAGE
       const unknownCondition = detailText?.match(/unknown entity_state conditions: ([^/]+)/)?.[1]?.trim()
-      if (unknownCondition) return `このサーバーで使えない状態の条件が指定されています（${unknownCondition}）。`
+      if (unknownCondition) return unknownConditionsMessage(unknownCondition)
       const extraKey = detailText?.match(/entity_state config does not accept: ([^/]+)/)?.[1]?.trim()
       if (extraKey) return `ホストの状態（entity_state）のルールでは使えない設定があります（${extraKey}）。`
       const duration = durationImportError(detailText)

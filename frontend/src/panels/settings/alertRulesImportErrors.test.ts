@@ -94,6 +94,7 @@ describe('ファイルの検証のエラーに、どのルールかを書く（I
     [{ config: { key_by: 'host' } }, '2 件目のルール「Bad」: key_by は "event_type"'],
     [{ config: { conditions: ['time_skew'] } }, '2 件目のルール「Bad」: conditions はホストの状態（entity_state）のルールだけ'],
     [{ rule_type: 'entity_state', config: { conditions: [] } }, '2 件目のルール「Bad」: conditions には、状態のアラートの条件の ID を'],
+    [{ rule_type: 'entity_state', config: { conditions: ['time_skew', 'sensor', 'x'] } }, '2 件目のルール「Bad」: このサーバーで使えない状態の条件が指定されています（sensor, x）。'],
     [{ config: { grouping: 'shared' } }, '2 件目のルール「Bad」: grouping は障害パターン'],
     [{ rule_type: 'event_pattern', config: { cooldown_minutes: 0 } }, '2 件目のルール「Bad」: cooldown_minutes は'],
     [{ name: 'First' }, '2 件目のルール「First」: ファイル内で同じルール名'],

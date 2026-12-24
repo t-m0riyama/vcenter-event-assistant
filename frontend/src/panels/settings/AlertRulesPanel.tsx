@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { ApiError, NetworkError, apiGet, apiPost, apiPatch, apiDelete } from '../../api'
 import {
+  type ENTITY_STATE_CONDITIONS,
   alertRuleRowSchema,
   alertRulesFileSchema,
   alertRulesImportResponseSchema,
@@ -89,7 +90,7 @@ type AddableRuleType = Exclude<AlertRuleType, 'entity_state'>
 const ADDABLE_RULE_TYPES: readonly AddableRuleType[] = ['event_score', 'metric_threshold', 'event_pattern']
 
 /** 状態のアラートの条件。通知の本文（`alert_eval_entity_state.py` の `_LABELS`）と同じ言葉にする。 */
-const STATE_CONDITION_LABELS: Record<string, string> = {
+const STATE_CONDITION_LABELS: Record<(typeof ENTITY_STATE_CONDITIONS)[number], string> = {
   time_skew: 'ホストの時刻のずれ',
   ntp_no_servers: 'NTP サーバーの設定なし',
   ntp_not_running: 'NTP サービスの停止',
@@ -98,7 +99,8 @@ const STATE_CONDITION_LABELS: Record<string, string> = {
 
 function stateConditionsText(conditions: unknown): string {
   if (!Array.isArray(conditions) || conditions.length === 0) return '条件なし'
-  return conditions.map((id) => STATE_CONDITION_LABELS[String(id)] ?? String(id)).join('、')
+  const labels: Partial<Record<string, string>> = STATE_CONDITION_LABELS
+  return conditions.map((id) => labels[String(id)] ?? String(id)).join('、')
 }
 
 function PatternSelection({ catalog, selected, ruleName, disabled, onChange }: {

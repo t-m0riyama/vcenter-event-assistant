@@ -90,9 +90,10 @@ describe('状態のアラートの最小の画面（Issue #576 の PR C1b）', (
   })
 
   it('書き出したファイルを、設定を変えずに読み込める', () => {
-    const file = buildAlertRulesExportPayload([alertRuleRowSchema.parse(STATE)])
+    const config = { conditions: ['time_skew', 'mount_inaccessible'], capture_evidence: true }
+    const file = buildAlertRulesExportPayload([alertRuleRowSchema.parse({ ...STATE, config })])
     expect(alertRulesFileSchema.parse(JSON.parse(JSON.stringify(file))).rules[0]).toEqual({
-      name: 'State', rule_type: 'entity_state', is_enabled: true, alert_level: 'error', config: STATE.config,
+      name: 'State', rule_type: 'entity_state', is_enabled: true, alert_level: 'error', config,
     })
   })
 })
