@@ -91,13 +91,16 @@ class ConditionState:
     threshold_seconds: int | None = None
     inaccessible_mounts: int = 0
     expiry: ExpiryJudgement | None = None
-    # 最後に読めた期限。持ち越した値と古い値からも取る（判定には使わない）。
+    # 最後に読めた期限。持ち越した値と古い値からも取る（判定には使わない）。ライセンスは最も早いもので、読めない値で
+    # 書き直されたものが 1 つでもあれば None（残るほかのライセンスの期限を、それと取り違えないため）。
     last_expiry: datetime | None = None
     # ライセンスだけ: 割り当て先の種類（host・cluster・vcenter・other）と名前、該当するライセンス（期限の早い順。
     # 該当が無ければ、最も早く切れる 1 つ）。
     assignee_kind: str | None = None
     assignee: str | None = None
     licenses: tuple[LicenseText, ...] = ()
+    # ライセンスだけ: 同じ割り当て先に、不明のものが残っている（該当のときも）。
+    partly_unknown: bool = False
 
 
 # 鍵の元: (vCenter, 状態の行の moid, 条件の ID, ライセンスの割り当て先の ID)。割り当て先の種類は回によって分からないことがある
@@ -281,14 +284,18 @@ async def _expiry_units(
         is_moid = kind in ("host", "cluster")
         entity_name = live.get(moid) or name or None if is_moid else None
         dates = [at for row in group if (at := expiry_date(LICENSE_CONDITION, row.value))]
+        lost = any(
+            judge_expiry(LICENSE_CONDITION, row.value, now, warn_days).judgement is StateJudgement.UNKNOWN for row in group
+        )
         units[vcenter_id, VCENTER_MOID, LICENSE_CONDITION, moid] = ConditionState(
             vcenter_name, moid if is_moid else None, entity_name, expiry.judgement,
             observed_at=None if expiry.judgement is StateJudgement.UNKNOWN else as_utc(first.verified_at), expiry=expiry,
-            last_expiry=min(dates, default=None), assignee_kind=kind,
+            last_expiry=None if lost else min(dates, default=None), assignee_kind=kind,
             assignee=entity_name or moid if is_moid else name if name != moid else None,
             licenses=tuple(LicenseText(
                 text_field(row.value, "license_name"), flag_field(row.value, "evaluation") is True, item.expires_at,
             ) for item, row in shown),
+            partly_unknown=bool(by[StateJudgement.UNKNOWN]),
         )
     summary = values.get((_LICENSES_KEY, VCENTER_MOID, ""))
     # 記録しなかった割り当て（上限を超えた、割り当て先の ID が無い）があれば、行の無いことが、外れた証拠にならない。

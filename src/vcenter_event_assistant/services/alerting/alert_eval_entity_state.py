@@ -2,8 +2,8 @@
 
 対象と条件の組ごとに 1 行を持つ。判定は ``entity_state_alert_source`` が、該当・非該当・不明の 3 つで返す。時刻の差・NTP・
 届かないマウントは、発火も解消も **2 回続けた観測**で同じ判定になってから行う。証明書とライセンスの期限は、日付を読めれば 1 回で
-決め、段（近い → 切れた）が進んだらもう一度知らせる。例外は、日付の無いホストの証明書の該当と、ライセンスの解消。不明では何も変えず、続けば ``stale`` にする。行は ``notify_rules`` の
-関数だけで変える（版の比較をすり抜けないため）。
+決め、段（近い → 切れた）が進んだらもう一度知らせる。例外は、日付の無いホストの証明書の該当と、ライセンスの解消・段の戻り。
+不明では何も変えず、続けば ``stale`` にする。行は ``notify_rules`` の関数だけで変える（版の比較をすり抜けないため）。
 """
 
 from __future__ import annotations
@@ -53,6 +53,8 @@ logger = logging.getLogger(__name__)
 EVALUATION_INTERVAL = timedelta(seconds=600)
 # 判定できない時間が、観測の間隔のこの倍だけ続いたら ``stale`` にする（既定 30 分）。
 _STALE_INTERVALS = 3
+# 段の変化の 1 回目の ``candidate_since`` に足す印。解消の 1 回目（観測の時刻そのもの）と見分ける（``_is_stage_candidate``）。
+_STAGE_CANDIDATE_MARK = timedelta(microseconds=1)
 # 不明の時間は、起動より前にさかのぼって数えない。止まっていた間は判定していないだけで、読めなかったのではない。
 _PROCESS_STARTED_AT = datetime.now(timezone.utc)
 # ルールの ID →（版、評価を終えた時刻）。``AlertEvaluator`` は毎回作り直されるので、ここに持つ。
@@ -214,6 +216,18 @@ def _is_next_observation(state: AlertState, seen: ConditionState) -> bool:
     return seen.observed_at > since and (seen.host_seen_at is None or seen.host_seen_at > since)
 
 
+def _is_stage_candidate(state: AlertState) -> bool:
+    """``candidate_since`` が、段の変化の 1 回目か（解消の 1 回目ではなく）。
+
+    同じ列を使うので、段の変化では観測の時刻より ``_STAGE_CANDIDATE_MARK`` だけ後の時刻を入れる。1 回目を記録したときは
+    ``last_judged_at`` も同じ観測の時刻にし、不明ではどちらも変えず、ほかの判定では ``candidate_since`` を消すか入れ直す。
+    """
+    return (
+        state.candidate_since is not None and state.last_judged_at is not None
+        and as_utc(state.candidate_since) > as_utc(state.last_judged_at)
+    )
+
+
 def _is_before_the_record(state: AlertState, seen: ConditionState) -> bool:
     """行を最後に判定した後に、マウントの記録をやり直したか（vCenter の入れ替わり）。
 
@@ -310,7 +324,7 @@ async def _evaluate(
 
         # 期限は時刻が進むだけで揺れないので、1 回の観測で決める。例外は 2 つ。ホストの証明書の日付が無く、vCenter の
         # 判定だけで該当にしたとき（日数の基準が違うので、日付が 1 回欠けただけで発火しないように）と、ライセンスの
-        # 解消（中身や一部の割り当てが欠けて返ると「期限なし」に見えるので）。
+        # 解消と段の戻り（中身や一部の割り当てが欠けて返ると、切れたものが消えたように見えるので）。
         is_expiry = condition in EXPIRY_CONDITIONS
         stage = seen.expiry.stage if seen.expiry else None
         met_at_once = is_expiry and seen.expiry is not None and seen.expiry.expires_at is not None
@@ -321,16 +335,22 @@ async def _evaluate(
         }
         context = {"resource_label": label, "details": _details(condition, seen, expiry_days)}
         if seen.judgement is StateJudgement.MET:
+            advanced = _stage_advanced(state.stage, stage)
+            stage_at_once = met_at_once and (advanced or condition != LICENSE_CONDITION)
+            confirmed = state.candidate_since is not None and _is_next_observation(state, seen)
             if (
-                state.state in ("firing", "stale") and stage != state.stage and not met_at_once
-                and not (state.candidate_since is not None and _is_next_observation(state, seen))
+                state.state in ("firing", "stale") and stage != state.stage and not stage_at_once
+                and (seen.partly_unknown or not confirmed)
             ):
-                # 日付の無い 1 回目では、段を進めも戻しもしない（戻すと、日付を読めたときにもう一度知らせてしまう）。
-                since = as_utc(state.candidate_since) if state.candidate_since else seen.observed_at
+                # 1 回目では、段を進めも戻しもしない（戻すと、読めたときに「切れた」をもう一度知らせてしまう）。読めない
+                # ライセンスが残る回は、切れたものが無くなった証拠にならないので、1 回目にも数えない。
+                assert seen.observed_at is not None
+                since = as_utc(state.candidate_since) if state.candidate_since else seen.observed_at + _STAGE_CANDIDATE_MARK
                 await _write_changes(session, state, {
-                    **observed, "state": "firing", "stage": state.stage, "candidate_since": since,
+                    **observed, "state": "firing", "stage": state.stage,
+                    "candidate_since": None if seen.partly_unknown else since,
                 })
-            elif state.state in ("firing", "stale") and _stage_advanced(state.stage, stage):
+            elif state.state in ("firing", "stale") and advanced:
                 # 発火の時刻も進める。履歴・タイムライン・スナップショットの時刻になるため。``stale`` の間に進んだときも、
                 # まだ知らせていないので知らせる。
                 firing.append(FiringCandidate(
@@ -355,7 +375,7 @@ async def _evaluate(
             })
         elif state.state in ("firing", "stale"):
             # 解消するまでは段を残す（消すと、該当に戻ったときに、段が進んだとみなしてもう一度知らせてしまう）。
-            if state.candidate_since is None and not resolved_at_once:
+            if (state.candidate_since is None or _is_stage_candidate(state)) and not resolved_at_once:
                 await write_state(session, state, {
                     **observed, "stage": state.stage, "candidate_since": seen.observed_at,
                 })

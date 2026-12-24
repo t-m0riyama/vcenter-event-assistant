@@ -138,7 +138,7 @@ SEQUENCES = [
 ]
 
 
-# ライセンスの解消だけは、2 回続けた観測で決める（``CANDIDATE`` は、解消の 1 回目が残っていること）。
+# ライセンスの解消と段の戻りは、2 回続けた観測で決める（``CANDIDATE`` は、その 1 回目が残っていること）。
 CANDIDATE = object()
 LICENSE_SEQUENCES = [
     ("EF", "firing", "expiring", [E], CANDIDATE),
@@ -148,6 +148,15 @@ LICENSE_SEQUENCES = [
     ("XFXFX", "firing", "expired", [X], None),  # 途中の 1 回で段を消さないので、もう一度知らせない
     ("EFX", "firing", "expired", [E, X], None),
     ("EUUUF", "stale", "expiring", [E, "stale/expiring"], CANDIDATE),
+    ("XE", "firing", "expired", [X], CANDIDATE),
+    ("XEXEXEX", "firing", "expired", [X], None),
+    ("XEUE", "firing", "expiring", [X], None),
+    ("XUUUE", "firing", "expired", [X, "stale/expired"], CANDIDATE),
+    ("XEF", "firing", "expired", [X], CANDIDATE),  # 段の戻りの 1 回目は、解消の 1 回目に数えない
+    ("XEUF", "firing", "expired", [X], CANDIDATE),
+    ("XEFF", "resolved", None, [X, R], None),
+    ("XFE", "firing", "expiring", [X], None),  # どちらの回にも切れたものは無いので、段は戻す
+    ("XFEF", "firing", "expiring", [X], CANDIDATE),
 ]
 
 
@@ -156,7 +165,9 @@ async def test_expiry_transitions(world: World, condition: str) -> None:
     await world.rule(config={"conditions": [condition]})
     cases = [(*case, None) for case in SEQUENCES]
     if condition == "license":
-        cases = [(steps.replace("F", "FF"), *rest) for steps, *rest in cases] + LICENSE_SEQUENCES
+        cases = [
+            ((steps.replace("E", "EE") if steps[0] == "X" else steps).replace("F", "FF"), *rest) for steps, *rest in cases
+        ] + LICENSE_SEQUENCES
     for steps, state, stage, history, candidate in cases:
         async with session_scope() as session:
             for table in (AlertNotificationOutbox, AlertHistory, AlertState, InventoryEntityState, InventorySyncState):
@@ -481,6 +492,67 @@ async def test_one_unreadable_license_keeps_the_group_unknown(world: World) -> N
     assert await rows(world) == [X, "stale/expired"]
 
 
+@pytest.mark.parametrize("broken", ["row", "info", "props"])
+async def test_expired_license_that_comes_and_goes_beside_a_near_one_is_notified_once(world: World, broken: str) -> None:
+    """切れた M が 1 回欠けて、期限の近い A だけが見えても、段を戻さない（戻すと、M が戻るたびに「切れた」が届く）。"""
+    await world.rule(config={"conditions": ["license"]})
+    expired, near = assigned("M", world.now - NEAR), assigned("A", world.now + NEAR)
+    missing = {"row": [], "info": [assigned("M", info=False)], "props": [assigned("M", props=False)]}[broken]
+    await assign(world, expired, near)
+    fired_at = (await world.state()).fired_at
+    for _ in range(3):
+        await assign(world, near, *missing)
+        await assign(world, expired, near)
+    assert await rows(world) == [X]
+    assert (await world.state()).fired_at == fired_at
+
+
+async def test_stage_does_not_go_back_while_a_license_is_unreadable(world: World) -> None:
+    await world.rule(config={"conditions": ["license"]})
+    expired, near, unreadable = assigned("M", world.now - NEAR), assigned("A", world.now + NEAR), assigned("M", info=False)
+    await assign(world, expired, near)
+    for _ in range(3):
+        await assign(world, near, unreadable)
+    # 読めない回をはさむと、1 回目から数え直す
+    for step, stage in (([near], "expired"), ([near, unreadable], "expired"), ([near], "expired"), ([near], "expiring")):
+        await assign(world, *step)
+        assert (await world.state()).stage == stage
+    assert await rows(world) == [X]
+    await assign(world, expired, near)
+    assert await rows(world) == [X, X]  # 戻した後に切れたものは、また知らせる
+
+
+async def test_near_license_fires_although_another_is_unreadable(world: World) -> None:
+    await world.rule(config={"conditions": ["license"]})
+    await assign(world, assigned("A", world.now + NEAR), assigned("M", info=False))
+    assert await rows(world) == [E]
+
+
+async def test_stale_text_does_not_show_the_expiry_of_another_license(world: World) -> None:
+    """読めなくなったのは切れた M なのに、残る A の期限を「最後に読めた期限」と書かない。"""
+    await world.rule(config={"conditions": ["license"]})
+    world.now += timedelta(minutes=10)
+    far = assigned("A", world.now + FAR)
+    await assign(world, assigned("M", world.now - NEAR), far)
+    for _ in range(3):
+        await assign(world, far, assigned("M", info=False))
+    assert await rows(world) == [X, "stale/expired"]
+    assert "最後に読めた期限: 記録に残っていません" in (await world.mails())[-1][1].splitlines()
+
+
+async def test_stale_text_has_the_earliest_expiry_of_the_carried_licenses(world: World) -> None:
+    """全部を持ち越しているときは、最も早い期限を書く。期限の無いライセンスがあっても変わらない。"""
+    await world.rule(config={"conditions": ["license"]})
+    world.now += timedelta(minutes=10)
+    first = world.now + NEAR
+    await assign(world, assigned("A", world.now + FAR), assigned("B"), assigned("M", first))
+    for _ in range(3):
+        await save(world)
+        await world.evaluate(10)
+    assert await rows(world) == [E, "stale/expiring"]
+    assert f"最後に読めた期限: {first:%Y-%m-%d %H:%M:%S} UTC" in (await world.mails())[-1][1].splitlines()
+
+
 async def test_many_licenses_are_cut_in_the_text(world: World) -> None:
     await world.rule(config={"conditions": ["license"]})
     await assign(world, *(assigned(f"L{n:02}", world.now + timedelta(days=1, minutes=n)) for n in range(15)))
@@ -608,6 +680,10 @@ async def test_carried_value_neither_fires_nor_moves_the_stage(world: World, con
     await observe(world, condition, expires)
     await world.evaluate(10)
     assert await rows(world) == [X]
+    if condition == "license":  # 段の戻りは、2 回続けた観測で決める
+        await observe(world, condition, world.now + timedelta(minutes=15))
+        await world.evaluate(10)
+        assert (await world.state()).stage == "expired"
     await observe(world, condition, world.now + timedelta(minutes=5))
     await world.evaluate()
     await world.rule()
