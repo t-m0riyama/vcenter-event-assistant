@@ -333,7 +333,7 @@
 | `time_skew` | `exceeds` が真 | 偽 | null、行が無い |
 | `ntp_no_servers` | サーバーが 0 件と分かっている | 1 件以上、または PTP | 一覧も件数も null、行が無い |
 | `ntp_not_running` | サーバーがあり、`running` が偽 | `running` が真、サーバーが無い、または PTP | サーバーか `running` が null |
-| `mount_inaccessible` | マウントしていて届かない行がある | 該当の行も不明の行も無い（`mounted` が偽か `accessible` が真なら、もう片方が null でも非該当の行）。**ジョブが成功していて、そのホストの行が 0 件（vCenter にほかの行がある）** | 該当が無く、不明の行がある（null のため、当たらないと決まらない）。ジョブがまだ成功していない、または止まっている。vCenter 全体で行が 0 件 |
+| `mount_inaccessible` | マウントしていて届かない行がある | 該当の行も不明の行も無い（`mounted` が偽か `accessible` が真なら、もう片方が null でも非該当の行）。**ジョブが成功していて、そのホストの行が 0 件（vCenter にほかの行がある）** | 該当が無く、不明の行がある（null のため、当たらないと決まらない）。ジョブがまだ成功していない、または止まっている。vCenter 全体で行が 0 件。そのホストの行が 0 件で、最後の同期が失敗している。vCenter の入れ替わりの直後で、読めていないマウントがありうる（下の「C1b で決めたこと」） |
 | 証明書 | 期限が日数の内か、過ぎた。`notAfter` が無く、vCenter の `status` が `expiring`・`expired` | 期限が日数より先 | `notAfter` が無く、`status` がそのほか（`good` を含む） |
 | `license` | 期限が日数の内か、過ぎた | 期限が先、または期限なし（`none`） | 期限を読めない（`unreadable`） |
 | `sensor` | 指定の重さ以上の要素がある | 該当が無い | `available` が偽。`unknown` の要素の扱いは 6.3 |
@@ -392,8 +392,9 @@
 - **限界。** ルールを無効にしていた間も `last_judged_at` は進まないので、30 分以上たって有効に戻したとき、ちょうど値を読めなければ、すぐ `stale` を知らせる。時計を戻したときは、前の観測の時刻に追いつくまで、発火・解消・`stale` が遅れる。
   - `stale` を 1 度知らせて `firing` に戻った後、本当に収集が止まっても、2 回目は知らせない。概要の「発火中」からは消える。
   - vCenter の入れ替わりの後、そのホストにマウントが 1 つも無いのが正しいときも、読めないのと分けられないので `stale` のまま残る（ホストが消えるか、条件を外すと、知らせずに解消する）。警告の種類は分けていないので、関係の無い警告が毎回出る環境でも、同じ発火の行は `stale` のままになる。どちらも、マウントの行を読めて該当になれば `firing` に戻る。
+  - 記録の始まりは読み終わりの時刻、`last_judged_at` は読み始めの時刻なので、入れ替わりの後の 1 回目の読み取りだけで判定した行も「やり直しの前」とみなす。その直後に行が 0 件になると、`stale` のまま残る。誤って回復を知らせない側に倒している。
   - 入れ替わりに限らず、一度も読めていないマウントには行が無いので、判定に入らない。
-- **C2・C3・C4 への申し送り。** 条件は `entity_state_judgement.STATE_CONDITIONS` に足すと、API と評価が受け付ける。表示名は、通知（`alert_eval_entity_state.py` の `_LABELS`）と画面（`AlertRulesPanel.tsx` の `STATE_CONDITION_LABELS`）の両方に足す。`expiry_days`・`sensor_level` は `api/schemas/alerts.py` の `_ENTITY_STATE_CONFIG_KEYS` に足す。タイムラインと通知履歴の画面は、条件の ID をそのまま出している（C3 で名前にするかを決める）。
+- **C2・C3・C4 への申し送り。** 条件は `entity_state_judgement.STATE_CONDITIONS` に足すと、API と評価が受け付ける。表示名は、通知（`alert_eval_entity_state.py` の `_LABELS`）と画面（`AlertRulesPanel.tsx` の `STATE_CONDITION_LABELS`）の両方に足す。画面の ID の一覧（`frontend/src/api/schemas/alerts.ts` の `ENTITY_STATE_CONDITIONS`）にも足す。足さないと、ファイルの読み込みで、送る前に断られる。`expiry_days`・`sensor_level` は `api/schemas/alerts.py` の `_ENTITY_STATE_CONFIG_KEYS` に足す。タイムラインと通知履歴の画面は、条件の ID をそのまま出している（C3 で名前にするかを決める）。
 
 `notAfter` が無く `status` だけの証明書は、期限を「不明（vCenter の判定）」と書いて通知する。`expiry_days` は効かない。
 
