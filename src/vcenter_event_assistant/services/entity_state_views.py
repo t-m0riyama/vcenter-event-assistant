@@ -70,6 +70,16 @@ from vcenter_event_assistant.collectors.storage_path_values import (
 )
 from vcenter_event_assistant.device_ids import DEVICE_ID_PATTERN, STORAGE_ID_PREFIXES
 from vcenter_event_assistant.services.entity_state import ENTITY_STATE_RULES
+from vcenter_event_assistant.services.entity_state_judgement import (
+    StateJudgement,
+    judge_ntp_no_servers,
+    judge_ntp_not_running,
+    judge_time_skew,
+)
+from vcenter_event_assistant.services.entity_state_judgement import count_field as _count
+from vcenter_event_assistant.services.entity_state_judgement import flag_field as _flag
+from vcenter_event_assistant.services.entity_state_judgement import ntp_servers as _servers
+from vcenter_event_assistant.services.entity_state_judgement import text_field as _text
 # InvalidCursor は api/routes/inventory.py が捕まえるので、ここからも同じクラスを出す。
 from vcenter_event_assistant.services.page_cursor import InvalidCursor, decode_cursor, encode_cursor
 from vcenter_event_assistant.services.storage_mapping import (
@@ -428,11 +438,6 @@ async def get_entity_state_changes(
     )
 
 
-def _text(value: dict[str, Any] | None, field: str) -> str | None:
-    raw = value.get(field) if isinstance(value, dict) else None
-    return raw if isinstance(raw, str) else None
-
-
 def _parse_time(text: str | None) -> datetime | None:
     if text is None:
         return None
@@ -554,50 +559,25 @@ async def get_attention_vms(
     )
 
 
-def _flag(value: dict[str, Any] | None, field: str) -> bool | None:
-    raw = value.get(field) if isinstance(value, dict) else None
-    return raw if isinstance(raw, bool) else None
-
-
 def _number(value: dict[str, Any] | None, field: str) -> float | None:
     raw = value.get(field) if isinstance(value, dict) else None
     return float(raw) if isinstance(raw, int | float) and not isinstance(raw, bool) else None
 
 
-def _count(value: dict[str, Any] | None, field: str) -> int | None:
-    raw = value.get(field) if isinstance(value, dict) else None
-    return raw if isinstance(raw, int) and not isinstance(raw, bool) else None
-
-
-def _servers(value: dict[str, Any] | None) -> list[str] | None:
-    raw = value.get("servers") if isinstance(value, dict) else None
-    return [item for item in raw if isinstance(item, str)] if isinstance(raw, list) else None
-
-
 def host_attention_reasons(values: dict[str, dict[str, Any]]) -> list[HostAttentionReason]:
     """1 台のホストの状態（キーごとの値）から、要注意の理由を ``HostAttentionReason`` の順で返す。
 
-    - ``time_skew``: 記録した ``host.time`` の ``exceeds`` が真（読んだときのしきい値で決めた値）。
-    - ``ntp_no_servers``: NTP のサーバーが無い（一覧が ``[]``、または件数が 0）。
-    - ``ntp_not_running``: サーバーがあるのに ``ntpd`` が動いていない（``running`` が False）。
-    サーバーの有無は一覧と件数（``server_count``）のどちらかで決める。値が 1,024 バイトを超えて要約に
-    なると一覧は None になるが、件数は残るので理由は消えない。一覧も件数も None（不明。dateTimeInfo を
-    返さない）のときだけ除く。どちらの NTP の理由も、PTP で合わせているホスト（``protocol`` が ``ptp``
-    か ``ptpd`` が動いている）には付けない。
+    判定は ``services/entity_state_judgement.py``（状態のアラートと共通）で、「該当」だけを理由にする。
+    「不明」（値を読めていない）は、「非該当」と同じく理由にしない。マウントの理由は、マウントの行を読む
+    ``get_attention_hosts`` が足す。
     """
-    reasons: list[HostAttentionReason] = []
-    if _flag(values.get("host.time"), "exceeds") is True:
-        reasons.append("time_skew")
-    ntp = values.get("host.ntp")
-    ptp = _text(ntp, "protocol") == "ptp" or _flag(ntp, "ptp_running") is True
-    servers = _servers(ntp)
-    count = _count(ntp, "server_count")
-    if ntp is not None and not ptp and (servers is not None or count is not None):
-        if not servers and not count:
-            reasons.append("ntp_no_servers")
-        elif _flag(ntp, "running") is False:
-            reasons.append("ntp_not_running")
-    return reasons
+    host_time, ntp = values.get("host.time"), values.get("host.ntp")
+    judgements: list[tuple[HostAttentionReason, StateJudgement]] = [
+        ("time_skew", judge_time_skew(host_time)),
+        ("ntp_no_servers", judge_ntp_no_servers(ntp)),
+        ("ntp_not_running", judge_ntp_not_running(ntp)),
+    ]
+    return [reason for reason, judgement in judgements if judgement is StateJudgement.MET]
 
 
 async def get_attention_hosts(
@@ -710,6 +690,7 @@ async def _inaccessible_mounts(
     止まった古い値で要注意にしないため空にする。問い合わせは 2 つ
     （マウントの記録と、届かない行）。JSON の中の真偽値の判定は DB の中で行い、届かない行だけを
     受け取る（判定はマウントの行のすべてに対して行う。行をすべて Python に読んで判定するより速い）。
+    条件は ``judge_mount_row`` の「該当」と同じ。変えるときは両方を変える。
     ``mounted``・``accessible`` を値に書くのは ``storage.mount`` の正規化だけで、値は真偽値か None なので、
     PostgreSQL の真偽値への変換は失敗しない。
     """
