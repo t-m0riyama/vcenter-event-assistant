@@ -483,6 +483,15 @@ async def test_first_seen_type_fires_once_two_empty_weeks_are_on_record(world: W
     assert "過去 2 週の同じ曜日・同じ時間帯には、1 件もありませんでした" in (await world.mails())[0][1]
 
 
+async def test_type_without_a_known_collector_is_not_compared_with_empty_weeks(world: World) -> None:
+    """元のイベントが無く、どのコレクタの種別か分からないときは、知らせない側に倒す。"""
+    await world.quiet_day()
+    await world.count(world.hour, {KIND: 50})
+    async with session_scope() as session:
+        await session.execute(delete(EventRecord))
+    assert await world.evaluate() == (0, 0)
+
+
 async def test_types_of_a_new_collector_do_not_fire_against_weeks_it_did_not_collect(world: World) -> None:
     new = "example.new"
     kinds = {f"example.new.T{n:02}": 8 for n in range(12)}
