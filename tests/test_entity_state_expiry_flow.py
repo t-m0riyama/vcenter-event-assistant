@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 import io
 import json
 import uuid
@@ -167,9 +168,12 @@ async def test_expiry_rows_reach_every_reader_without_the_ids(client: AsyncClien
     sent = json.dumps(payload, ensure_ascii=False)
     assert not [text for text in (
         str(fired), INSTANCE, OTHER, "ServiceInstance", "vc01", "esx01", "host-1", "secret-", "domain-c77", "88888888", "CANARY", "stage", "expir", "期限", "ライセンス",
-        "条件", "entity_state", *CONDITIONS, *(row["context_key"] for row in history),
+        "条件", *CONDITIONS, *(row["context_key"] for row in history),
     ) if text in sent]
     assert len(payload["alerts"]) == 7
+    # 種類の値は、種類の欄でだけ送る（2026-12-25 の決定）。ほかの欄には出ない。
+    assert {alert["rule_type"] for alert in payload["alerts"]} == {"entity_state"}
+    assert sent.count("entity_state") == len(re.findall(r'"(?:alert_)?rule_type": "entity_state"', sent)) > 0
 
 
 async def test_mock_sync_fires_the_expiry_rule(client: AsyncClient) -> None:

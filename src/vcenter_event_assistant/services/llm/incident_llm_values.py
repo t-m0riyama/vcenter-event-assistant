@@ -61,8 +61,8 @@ ALLOWED_VALUES: dict[str, frozenset[str]] = {
     "log_kind": LOG_KINDS,
     "entity_type": ENTITY_TYPES,
     "metric_key": METRIC_KEYS,
-    # 状態のアラート（Issue #576 の PR C1b）の種類は、まだ送らない（送る内容を増やすかは決めていない）。種類の欄は省かれる。
-    "alert_rule_type": frozenset(get_args(AlertRuleType)) - {"entity_state"},
+    # 状態と期限のルールの種類（``entity_state``）も送る（2026-12-25 の利用者の決定）。条件の ID と段は送らない。
+    "alert_rule_type": frozenset(get_args(AlertRuleType)),
     "alert_state": ALERT_STATES,
     "config_change_kind": frozenset(CONFIG_CHANGE_LABELS),
     "pattern_id": frozenset(PATTERN_TITLES),
