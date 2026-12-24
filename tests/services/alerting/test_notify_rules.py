@@ -21,11 +21,14 @@ from vcenter_event_assistant.db.models import (
     AlertRule,
     AlertState,
     Base,
+    EventRecord,
     IncidentTimelineManualSnapshot,
+    VCenter,
 )
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.alerting import notification_outbox, notify_rules
 from vcenter_event_assistant.services.alerting.alert_eval_common import AlertEvaluationDeps, as_utc
+from vcenter_event_assistant.services.alerting.alert_eval_event_score import evaluate_event_score_rule
 from vcenter_event_assistant.services.alerting.notify_rules import (
     AlertStateChanged,
     FiringCandidate,
@@ -280,6 +283,98 @@ async def test_silent_close_writes_a_row_only_for_webhooks(rule, clock) -> None:
     assert [(await _state(rule, key)).open_targets for key in "ab"] == [["email"], ["email"]]
 
 
+async def test_unknown_targets_stay_unknown_so_that_later_recovery_is_sent(rule, clock) -> None:
+    """種別ごとの行（NULL）を、対象ごとへの切り替えで閉じ、種別ごとに戻した後も、手の解消で回復が届く。"""
+    rule.config = {"threshold": 60, "cooldown_minutes": 5}
+    key = "HostConnectionLostEvent"
+    now = datetime.now(timezone.utc)
+
+    async def event(number: int, at: datetime) -> None:
+        async with session_scope() as session:
+            if number == 1:
+                session.add(VCenter(id=VC, name="vc", host="vc", username="u", password="p"))
+                await session.flush()
+            session.add(EventRecord(
+                vcenter_id=VC, occurred_at=at, event_type=key, message="m", vmware_key=number, notable_score=80,
+            ))
+        assert await evaluate_event_score_rule(_deps(), rule) == (1, 0)
+
+    await event(1, now - timedelta(minutes=2))
+    async with session_scope() as session:
+        await close_silently(_deps(), session, rule, (await _states(session, rule))[key], extra_context={})
+    assert (await _state(rule, key)).open_targets is None
+    await event(2, now - timedelta(minutes=1))
+    assert await _close(rule, key) == list(BOTH)
+    assert (await _state(rule, key)).open_targets is None
+    assert await _history(rule) == [(key, "firing", None), (key, "firing", None), (key, "resolved", None)]
+    # この部品で発火しても、分からないまま残す
+    clock.now += timedelta(hours=1)
+    assert await _fire(rule, [key]) == 1
+    async with session_scope() as session:  # JSON の null ではなく SQL の NULL（E3 の移行が埋める行）
+        assert await session.scalar(select(func.count()).select_from(AlertState).where(AlertState.open_targets.is_(None))) == 1
+
+
+async def test_closings_do_not_use_the_limit(rule, clock) -> None:
+    await _fire(rule, [f"a{i:02}" for i in range(20)])
+    clock.now += timedelta(minutes=9)
+    for i in range(20):
+        await _close(rule, f"a{i:02}")
+    clock.now += timedelta(minutes=1)
+    assert await _fire(rule, [f"b{i:02}" for i in range(20)]) == 20
+
+
+async def test_cooldown_is_not_counted_as_omitted(rule, clock) -> None:
+    cooldown = timedelta(days=1)
+    await _fire(rule, ["c"])
+    await _close(rule, "c")
+    clock.now += timedelta(minutes=10)
+    assert await _fire(rule, ["c", *(f"k{i:02}" for i in range(21))], cooldown=cooldown) == 20
+    assert "ほかに 1 件" in (await _bodies())[-1]
+    async with session_scope() as session:
+        sent = await session.scalars(select(AlertNotificationOutbox.notification).order_by(AlertNotificationOutbox.history_id))
+        assert [row["extra_context"].get("omitted_count") for row in sent] == [None] * 21 + [1]
+    # 次の評価への持ち越しにも、間隔の中の発火は入らない
+    await _close(rule, "c")
+    clock.now += timedelta(minutes=10)
+    assert await _fire(rule, ["c"], cooldown=cooldown) == 0
+    assert await _fire(rule, ["z"], cooldown=cooldown) == 1
+    assert "ほかに" not in (await _bodies())[-1]
+
+
+async def test_omitted_counts_are_kept_per_rule(rule, clock) -> None:
+    async with session_scope() as session:
+        other = AlertRule(name="別", rule_type="event_score", config={})
+        session.add(other)
+    await _fire(rule, [f"a{i:02}" for i in range(20)])
+    await _fire(rule, ["a-omitted"])
+    await _fire(other, [f"b{i:02}" for i in range(20)])
+    await _fire(other, ["b-omitted-1", "b-omitted-2"])
+    await _close(rule, "a00")  # 回復の行は「最後に送った行」にならない
+    clock.now += timedelta(minutes=10)
+    await _fire(rule, ["a-next"])
+    assert "ほかに 1 件" in (await _bodies())[-1]
+    await _fire(other, ["b-next"])
+    assert "ほかに 2 件" in (await _bodies())[-1]
+
+
+async def test_resolved_at_follows_silent_close_and_refiring(rule, clock) -> None:
+    await _fire(rule, ["a"])
+    clock.now += timedelta(minutes=1)
+    async with session_scope() as session:
+        await close_silently(_deps(), session, rule, (await _states(session, rule))["a"], extra_context={})
+    assert as_utc((await _state(rule, "a")).resolved_at) == clock.now
+    await _fire(rule, ["a"])
+    assert (await _state(rule, "a")).resolved_at is None
+
+
+async def test_cooldown_ignores_a_notification_in_the_future(rule, clock) -> None:
+    """時計を戻しても、追いつくまで間隔が続かない。"""
+    clock.now = START + timedelta(days=1)
+    await _fire(rule, ["a"])
+    clock.now = START
+    assert await _fire(rule, ["a"], cooldown=timedelta(minutes=30)) == 1
+
+
 # --- 筋書き。Webhook の名前が要るものは、通知先の計算だけを追う（送るのは E3） ---
 
 
@@ -313,6 +408,10 @@ def test_scenario_g_targets_changed_after_firing() -> None:
     assert opened_targets([], ["ops"], configured=["ops"]) == ["ops"]
     assert closing_targets(None, ["ops"]) == ["ops"]  # 分からない行は、ルールの通知先へ送る
     assert closing_targets([], ["ops"]) == []
+    # 分からない行は、足しも外しもしない
+    assert opened_targets(None, ["ops"], configured=["ops"]) is None
+    assert silent_close_targets(None, configured=["ops"], moved=True) == ([], None)
+    assert move_targets(["email", "ops"], None, configured=["ops"]) == (["ops"], None)
 
 
 async def test_scenario_j_stage_advances_over_the_limit(rule, clock) -> None:

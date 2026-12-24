@@ -28,13 +28,17 @@ FIRING_WINDOW = timedelta(minutes=10)
 
 
 # --- 通知先の計算（``open_targets``。NULL は「分からない」、[] は「どこにも開いていない」） ---
+# NULL の行は、足しも外しもせず NULL のまま残す（[] にすると、``open_targets`` を書かない今の種類の評価が同じ行を
+# 発火させた後の回復を、送らなくなる）。NULL を無くすのは E3 の移行。
 
 
 def opened_targets(
     open_targets: Sequence[str] | None, targets: Sequence[str], *, configured: Collection[str],
-) -> list[str]:
+) -> list[str] | None:
     """発火を知らせた後に開いている先。設定に無い Webhook の名前は足さない。"""
-    opened = list(open_targets or [])
+    if open_targets is None:
+        return None
+    opened = list(open_targets)
     return opened + [name for name in targets if name not in opened and (name == EMAIL_TARGET or name in configured)]
 
 
@@ -45,28 +49,31 @@ def closing_targets(open_targets: Sequence[str] | None, rule_targets: Sequence[s
 
 def silent_close_targets(
     open_targets: Sequence[str] | None, *, configured: Collection[str], moved: bool = False,
-) -> tuple[list[str], list[str]]:
+) -> tuple[list[str], list[str] | None]:
     """通知なしの解消で（``resolved`` を送る Webhook、開いたまま残す先）。
 
     メールには送らないので残す（後の手動の解消で回復が届く）。``moved`` は、メールを新しい鍵の行へ引き継いだとき。
     設定から消えた名前は、送らずに外す。
     """
-    opened = open_targets or []
-    webhooks = [name for name in opened if name != EMAIL_TARGET and name in configured]
-    return webhooks, [EMAIL_TARGET] if EMAIL_TARGET in opened and not moved else []
+    if open_targets is None:
+        return [], None
+    webhooks = [name for name in open_targets if name != EMAIL_TARGET and name in configured]
+    return webhooks, [EMAIL_TARGET] if EMAIL_TARGET in open_targets and not moved else []
 
 
 def move_targets(
     source: Sequence[str] | None, destination: Sequence[str] | None, *,
     configured: Collection[str], notified: Collection[str] = (),
-) -> tuple[list[str], list[str]]:
+) -> tuple[list[str], list[str] | None]:
     """発火中の対象が別の鍵へ移ったとき、新しい行の（``firing`` を送る Webhook、開いている先）。
 
     ``notified`` は、同じ評価で新しい鍵の普通の通知を送る先。
     """
-    opened = opened_targets(destination, source or [], configured=configured)
-    added = opened[len(destination or []):]
-    return [name for name in added if name != EMAIL_TARGET and name not in notified], opened
+    webhooks = [
+        name for name in source or []
+        if name != EMAIL_TARGET and name in configured and name not in (destination or []) and name not in notified
+    ]
+    return webhooks, opened_targets(destination, source or [], configured=configured)
 
 
 # --- 版の比較 ---
@@ -139,7 +146,7 @@ async def register_firings(
 ) -> int:
     """1 回の評価の発火をまとめて受け、行を変えて通知と履歴を登録する。送った件数を返す。
 
-    ``cooldown`` は再通知の間隔（②）。段の進みには掛けない。``targets`` は、ルールの通知先のうち設定にあるもの。
+    ``cooldown`` は再通知の間隔（②）。段の進みと、先の時刻の通知（時計を戻したとき）には掛けない。``targets`` は、ルールの通知先のうち設定にあるもの。
     """
     now = notification_outbox.utc_now()
     room = FIRING_LIMIT - await _recent_firings(session, rule.id, now)
@@ -148,7 +155,7 @@ async def register_firings(
     # 省いた行を先に登録する。最後に送った行より後の行が、まだ件数を伝えていない分になる。
     for candidate in sorted(candidates, key=FiringCandidate.order):
         state, last = candidate.state, candidate.state.last_notified_at
-        if cooldown and candidate.kind != "stage" and last and now - as_utc(last) < cooldown:
+        if cooldown and candidate.kind != "stage" and last and timedelta(0) <= now - as_utc(last) < cooldown:
             reason = "cooldown"
         elif len(sent) < room:
             sent.append(candidate)
@@ -162,9 +169,9 @@ async def register_firings(
 
     for candidate in sent:
         state = candidate.state
+        opened = [] if state.id is None else state.open_targets
         await write_state(session, state, _firing_values(candidate) | {
-            "last_notified_at": now,
-            "open_targets": opened_targets(state.open_targets, targets, configured=targets),
+            "last_notified_at": now, "open_targets": opened_targets(opened, targets, configured=targets),
         })
     if sent:
         limited |= await _unreported_keys(session, rule.id)
@@ -221,7 +228,11 @@ async def register_closing(
 ) -> list[str]:
     """回復か ``stale`` を登録し、送る先を返す。上限には数えない。発火を知らせていなければ、履歴だけを残す。"""
     recipients = closing_targets(state.open_targets, rule_targets)
-    closed = {"resolved_at": notification_outbox.utc_now(), "open_targets": []} if to == "resolved" else {}
+    closed: dict[str, Any] = {}
+    if to == "resolved":
+        closed = {
+            "resolved_at": notification_outbox.utc_now(), "open_targets": None if state.open_targets is None else [],
+        }
     await write_state(session, state, {**closed, **(values or {}), "state": to})
     deps.queue_notify(rule, state, dict(extra_context), notify_reason=None if recipients else "not_opened")
     await deps.persist_pending(session)
