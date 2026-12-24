@@ -171,6 +171,7 @@ async def save_snapshot(
                 to_time=to_time,
                 lookback_hours=settings.alert_snapshot_lookback_hours,
                 evidence_target=target,
+                resource_label=pending.extra_context.get("resource_label"),
             )
             # 表示の条件（view_request_payload）を作れた行だけに材料の行を付ける。作れなかったときは、
             # persist の側で今までと同じスナップショットにしている。

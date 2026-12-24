@@ -270,7 +270,11 @@ def _dict(value: object) -> dict[str, Any]:
 
 
 def trigger_lines(trigger: Mapping[str, Any] | None, zone: ZoneInfo) -> list[str]:
-    """「アラートの根拠」（``trigger_evidence``）。外から来た文字列は 200 文字でコードスパンに入れる。"""
+    """「アラートの根拠」（``trigger_evidence``）。外から来た文字列は 200 文字でコードスパンに入れる。
+
+    対象を列に持つ通知（Issue #576）の根拠は表記と条件を持つので、UUID を含む鍵の代わりに出す（上限で条件が
+    切れないよう、分けて切る）。
+    """
     if not isinstance(trigger, Mapping):
         return ["記録がありません。"]
 
@@ -278,10 +282,11 @@ def trigger_lines(trigger: Mapping[str, Any] | None, zone: ZoneInfo) -> list[str
         value = trigger.get(key)
         return code_span(None if value is None else str(value), limit=CELL_LIMIT, cell=True)
 
+    target = " / ".join(span(key) for key in ("target_label", "condition") if trigger.get(key))
     rule_id = trigger.get("rule_id")
     return [
         f"- ルール: {span('rule_name')}（ID {rule_id if isinstance(rule_id, int) else '-'}）",
-        f"- 対象の鍵: {span('context_key')}",
+        f"- 対象の鍵: {target or span('context_key')}",
         f"- 状態: {span('state')}",
         f"- 発火の時刻: {format_time(_parse_time(trigger.get('fired_at_utc')), zone)}",
         f"- 詳細: {span('details')}",

@@ -215,6 +215,9 @@ class AlertLinkRead(BaseModel):
     vcenter_name: str | None
     entity_moid: str | None
     entity_name: str | None
+    # 対象を列に持つ通知の写し（Issue #576）だけに入る。値の無い行では、応答にキーごと入れない（今の種類の応答を変えないため）。
+    condition: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    stage: str | None = Field(default=None, exclude_if=lambda value: value is None)
     added_by: str
     added_at: UtcDateTime
     source_exists: bool

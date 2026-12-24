@@ -200,6 +200,8 @@ TABLE_FIELDS: dict[str, dict[str, str]] = {
     "incident_alerts": {
         # ルール名は利用者が付けた名前。
         **_rules("N", "id", "incident_id", "alert_history_id", "rule_id", "vcenter_id", "rule_name"),
+        # 対象を列に持つ通知（Issue #576）の、イベントの種別か条件の ID と、段。
+        **_rules("N", "condition", "stage"),
         **_rules("P", "occurred_at", "added_at"),
         "alert_level": "V:alert_level", "state": "V:alert_state", "rule_type": "V:alert_rule_type",
         "entity_moid": "I:moid", "vcenter_name": "I:vcenter", "added_by": "I:user",

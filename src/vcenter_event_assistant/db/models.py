@@ -1405,6 +1405,9 @@ class IncidentAlert(Base):
     vcenter_name: Mapped[str | None] = mapped_column(String(255))
     entity_moid: Mapped[str | None] = mapped_column(String(256))
     entity_name: Mapped[str | None] = mapped_column(String(1024))
+    # 対象を列に持つ通知（Issue #576）の、イベントの種別か条件の ID と、段。ほかの種類と、列を足す前の写しは NULL。
+    condition: Mapped[str | None] = mapped_column(String(512))
+    stage: Mapped[str | None] = mapped_column(String(32))
     added_by: Mapped[str] = mapped_column(String(256))
     added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 

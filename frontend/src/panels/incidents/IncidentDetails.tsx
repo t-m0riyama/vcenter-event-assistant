@@ -477,7 +477,7 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
         {incident.alerts.map((alert) => (
           <li key={alert.id} id={incidentRowId(incident.id, 'alert', alert.id)} tabIndex={-1}>
             <strong>{alert.rule_name || `ルール #${alert.rule_id}`}</strong>
-            <div className="hint">{[format(alert.occurred_at), alert.vcenter_name, alert.entity_name || alert.context_key].filter(Boolean).join(' ・ ')}</div>
+            <div className="hint">{[format(alert.occurred_at), alert.vcenter_name, alertTarget(alert)].filter(Boolean).join(' ・ ')}</div>
             <div className="incident-actions">
               <SeverityBadge severity={alert.alert_level} />
               <span>{alertStateLabel(alert.state)}</span>
@@ -578,6 +578,12 @@ function IncidentFields({ incident, format }: { incident: IncidentDetail; format
       <div><dt>開始時刻</dt><dd>{incident.started_at ? format(incident.started_at) : '—'}</dd></div>
     </dl>
   )
+}
+
+/** 通知の対象。条件のある写し（Issue #576）は「対象 / 条件」で書き、UUID を含む鍵を出さない。 */
+function alertTarget(alert: IncidentDetail['alerts'][number]): string {
+  if (!alert.condition) return alert.entity_name || alert.context_key
+  return [alert.entity_name || alert.entity_moid, alert.condition].filter(Boolean).join(' / ')
 }
 
 function Records({ empty, children }: { empty: string; children: ReactNode[] }) {

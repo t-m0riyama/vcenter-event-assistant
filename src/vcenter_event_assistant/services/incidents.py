@@ -405,6 +405,7 @@ async def _copy_alerts(
             # 対象を列に持つ通知（Issue #576）で moid も名前も無いもの（vCenter の単位など）は、通知の表記を写す。
             entity_name=target.scope_name or target.entity_name
             or (target.target_label[:1024] if target.target_label and target.entity_moid is None else None),
+            condition=alert.condition, stage=alert.stage,
         )
     return copies
 
