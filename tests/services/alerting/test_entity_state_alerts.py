@@ -744,6 +744,15 @@ async def test_pending_and_stale_rows_are_closed_too_and_fire_again_when_enabled
     assert await world.history() == ["firing", "stale", "firing", "firing"]
 
 
+async def test_rows_left_by_another_rule_type_are_closed(world: World) -> None:
+    """読み込みで種類を変えたルールに残った行。種別ごとの ``event_score`` の行は対象の列を持たない。"""
+    async with session_scope() as session:
+        session.add(AlertState(rule_id=world.rule_id, state="firing", context_key="vim.event.X", fired_at=world.now))
+    await world.observe("time_skew", "N")
+    assert await world.evaluate() == (0, 1)
+    assert (await world.state()).state == "resolved" and await world.history() == []
+
+
 # --- 読み込みで種類を変えたルールに残る行（PR C1c） ---
 
 ENTITY_SCORE = ("event_score", {"threshold": 60, "key_by": "entity"})
