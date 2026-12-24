@@ -283,6 +283,8 @@ def _unexpected_strings(node: Any, key: str = "", path: str = "") -> list[tuple[
             TOKEN.fullmatch(node) or TIME.fullmatch(node) or SHORT_ID.fullmatch(node) or node in LISTED_VALUES
             or (key in EVENT_TYPE_KEYS and node == EVENT_TYPE)
             or (path.endswith(".ref.event_type") and node == COLUMN_EVENT_TYPE)
+            # 状態と期限のルールの種類は、種類の欄でだけ送ってよい（2026-12-25 の決定）。条件の ID と段は送らない。
+            or (node == "entity_state" and path.endswith((".rule_type", ".ref.alert_rule_type")))
         )
         if not allowed:
             found.append((path, node))

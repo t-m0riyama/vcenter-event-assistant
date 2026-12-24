@@ -179,12 +179,23 @@ async def test_evaluated_rows_reach_every_reader_without_the_key(client: AsyncCl
     payload = preview.json()["payload"]
     sent = json.dumps(payload, ensure_ascii=False)
     assert not [text for text in (
-        str(vid), "vc01", "esx01", "host-1", "（", "CANARY", "stage", "ホストの状態", "45.5", "NTP", "条件", "entity_state", *CONDITIONS,
+        str(vid), "vc01", "esx01", "host-1", "（", "CANARY", "stage", "ホストの状態", "45.5", "NTP", "条件", *CONDITIONS,
         *(row["context_key"] for row in history),
     ) if text in sent]
     assert len(payload["alerts"]) == 3
     alerts = [item for timeline in payload["timelines"] for item in timeline["items"] if item["kind"] == "alert"]
     assert len(alerts) == 3 and all(item["ref"].get("event_type") is None for item in alerts)
+    # 種類の値は、種類の欄でだけ送る（2026-12-25 の決定）。ほかの欄には出ない。
+    assert [alert["rule_type"] for alert in payload["alerts"]] == ["entity_state"] * 3
+    assert [item["ref"]["alert_rule_type"] for item in alerts] == ["entity_state"] * 3
+    def _where(node, path=""):
+        if isinstance(node, dict):
+            return [hit for key, value in node.items() for hit in _where(value, f"{path}.{key}")]
+        if isinstance(node, list):
+            return [hit for index, value in enumerate(node) for hit in _where(value, f"{path}[{index}]")]
+        return [path] if isinstance(node, str) and "entity_state" in node else []
+    places = _where(payload)
+    assert len(places) >= 6 and all(place.endswith((".rule_type", ".ref.alert_rule_type")) for place in places), places
 
 
 async def test_manual_resolve_is_refused(client: AsyncClient, fired) -> None:
