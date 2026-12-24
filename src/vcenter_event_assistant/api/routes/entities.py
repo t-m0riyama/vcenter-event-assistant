@@ -54,8 +54,8 @@ async def entity_summary(
     response_model=EntityAlertsResponse,
     description=(
         "対象の発火中のアラート（有効なルールで state が firing のもの。stale は含めない）。"
-        "鍵はタイムラインと同じ完全一致（metric の鍵と組み込みのパターンの鍵）で引き、event_score と "
-        "vCenter の無い旧形式の鍵は含めない。発火の新しい順。有効なルールの数も返す。vCenter が無ければ 404。"
+        "鍵はタイムラインと同じ完全一致（metric の鍵と組み込みのパターンの鍵）で引き、イベントの種別だけを鍵にする "
+        "event_score と vCenter の無い旧形式の鍵は含めない。対象を列に持つ行は、種類によらず列の一致で引く。発火の新しい順。有効なルールの数も返す。vCenter が無ければ 404。"
     ),
 )
 async def entity_alerts(
@@ -76,6 +76,8 @@ async def entity_alerts(
                 alert_level=rule.alert_level,
                 context_key=state.context_key,
                 fired_at=state.fired_at,
+                condition=state.condition,
+                stage=state.stage,
             )
             for state, rule in result.rows
         ],

@@ -402,7 +402,9 @@ async def _copy_alerts(
             context_key=alert.context_key, occurred_at=as_utc(alert.occurred_at), vcenter_id=target.vcenter_id,
             vcenter_name=names.get(target.vcenter_id), entity_moid=target.entity_moid,
             # 共通の対象の鍵（Issue #573 の PR F）は moid を写さず、「クラスタ cl01」のような表記を名前に写す。
-            entity_name=target.scope_name or target.entity_name,
+            # 対象を列に持つ通知（Issue #576）で moid も名前も無いもの（vCenter の単位など）は、通知の表記を写す。
+            entity_name=target.scope_name or target.entity_name
+            or (target.target_label[:1024] if target.target_label and target.entity_moid is None else None),
         )
     return copies
 

@@ -132,6 +132,8 @@ async def _new_fired(
                 entity_moid=target.entity_moid,
                 entity_name=target.entity_name,
                 scope_name=target.scope_name,
+                target_label=target.target_label,
+                condition=item.condition,
             )
             for item, target in fired.rows
         ],
@@ -191,6 +193,9 @@ async def dashboard_firing_alerts(
                 scope_kind=row.target.scope_kind,
                 scope_value=row.target.scope_value,
                 scope_name=row.target.scope_name,
+                target_label=row.target.target_label,
+                condition=row.state.condition,
+                stage=row.state.stage,
             )
             for row in firing.rows
         ],

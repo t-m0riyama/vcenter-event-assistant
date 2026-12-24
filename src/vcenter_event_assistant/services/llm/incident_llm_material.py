@@ -496,6 +496,9 @@ def _builtin_ref(run: IncidentDiagnosticRun) -> str | None:
 
 
 def _alert_scope(alert: IncidentAlert) -> EventPatternScope | None:
+    # 鍵を分解してよいのは障害パターンだけ。ほかの種類の鍵や値が、まとまりの鍵の形に見えることがある（Issue #576）。
+    if alert.rule_type != "event_pattern":
+        return None
     parsed = parse_event_pattern_context_key(alert.context_key or "")
     return parse_event_pattern_scope(parsed[1]) if parsed is not None else None
 

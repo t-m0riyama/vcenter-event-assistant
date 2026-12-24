@@ -75,6 +75,9 @@ class NewFiredAlertRow(BaseModel):
     entity_moid: str | None = None
     entity_name: str | None = None
     scope_name: str | None = None
+    # 対象を列に持つ行（Issue #576）だけに入る、通知に出した表記と、イベントの種別か条件の ID。値の無い行ではキーごと無い。
+    target_label: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    condition: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("occurred_at", mode="before")
     @classmethod
@@ -184,7 +187,7 @@ class DashboardFiringAlertRow(BaseModel):
     alert_level: str = Field(description="critical / error / warning")
     context_key: str
     fired_at: datetime
-    vcenter_id: uuid.UUID | None = Field(description="event_score のアラートは vCenter にまたがるので null")
+    vcenter_id: uuid.UUID | None = Field(description="イベントの種別だけを鍵にする event_score のアラートは vCenter にまたがるので null")
     vcenter_name: str | None
     entity_moid: str | None
     entity_name: str | None
@@ -193,6 +196,11 @@ class DashboardFiringAlertRow(BaseModel):
     scope_kind: Literal["cluster", "device"] | None = None
     scope_value: str | None = None
     scope_name: str | None = None
+    # 対象を列に持つ行（Issue #576）だけに入る。target_label は通知に出した表記、condition はイベントの種別か条件の ID、
+    # stage は段。値の無い行では、応答にキーごと入れない（今の種類の応答を変えないため）。
+    target_label: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    condition: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    stage: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("fired_at", mode="before")
     @classmethod

@@ -1380,3 +1380,46 @@ async def test_alert_history_without_scope_keys_reads_no_inventory_objects(sessi
     assert statements == []
     assert {row.entity_moid for row in history.items} == {"host-1", "host-2"}
     assert all(row.scope_kind is None for row in history.items)
+
+
+@pytest.mark.asyncio
+async def test_alert_target_columns_filter_on_each_dialect(session: AsyncSession) -> None:
+    """対象を列に持つ行（Issue #576 の PR B1b）の絞り込み。NULL の行は今の読み方のまま。"""
+    from vcenter_event_assistant.db.models import AlertState
+    from vcenter_event_assistant.services.entity_alerts import read_entity_alerts
+
+    v1, v2 = uuid.uuid4(), uuid.uuid4()
+    for vid, name in ((v1, "one"), (v2, "two")):
+        session.add(VCenter(id=vid, name=name, host="h", username="u", password="p"))
+    rules = {
+        kind: AlertRule(name=kind, rule_type=kind, alert_level="error", config={})
+        for kind in ("event_score", "metric_threshold", "entity_state")
+    }
+    session.add_all(rules.values())
+    await session.flush()
+    for kind, key, vid, moid in (
+        ("event_score", f"{v1}:a:E", v1, "a"), ("event_score", f"{v2}:a:E", v2, "a"), ("event_score", "E", None, None),
+        ("entity_state", f"{v1}::c", v1, None), ("metric_threshold", f"{v1}:a", None, None),
+        ("metric_threshold", f"{v2}:a", None, None),
+    ):
+        target = dict(rule_id=rules[kind].id, context_key=key, state="firing", vcenter_id=vid, entity_moid=moid)
+        session.add(AlertState(**target, fired_at=FROM))
+        session.add(AlertHistory(**target, channel="none", alert_level="error", occurred_at=FROM, notified_at=FROM))
+    await session.flush()
+
+    async def kinds(**filters):
+        view = await build_incident_timeline_view(
+            session, IncidentTimelineViewRequest(from_time=FROM, to_time=TO, sources=["alert"], **filters),
+            owner_key="dialect-test",
+        )
+        return sorted((i.ref.alert_rule_type, i.vcenter_id == v1, i.ref.entity_moid or "") for i in view.items)
+
+    assert len(await kinds()) == 6
+    assert await kinds(vcenter_id=v1) == [
+        ("entity_state", True, ""), ("event_score", False, ""), ("event_score", True, "a"),
+        ("metric_threshold", True, "a"),
+    ]
+    assert await kinds(vcenter_id=v1, entity_moid="a") == [("event_score", True, "a"), ("metric_threshold", True, "a")]
+    result = await read_entity_alerts(session, v1, "a")
+    assert result is not None
+    assert sorted(rule.rule_type for _, rule in result.rows) == ["event_score", "metric_threshold"]

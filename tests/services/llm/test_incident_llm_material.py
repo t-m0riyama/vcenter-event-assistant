@@ -988,3 +988,20 @@ def test_empty_saved_result_is_no_result() -> None:
 
 def test_change_sentences_are_written_with_free_text_last() -> None:
     assert list(values.INCIDENT_CHANGE_LABELS) == ["status", "level", "summary", "started_at", "title", "assignee"]
+
+
+@pytest.mark.parametrize("rule_type", ["event_score", "metric_threshold"])
+def test_alert_key_is_split_only_for_event_patterns(rule_type: str) -> None:
+    """まとまりの鍵の形に見える鍵でも、障害パターンでなければ分解しない（Issue #576 の PR B1b）。"""
+    vcenter_id = uuid.uuid4()
+    key = f"{vcenter_id}:@cluster/domain-c1:apd"
+    alert = dict(context_key=key, vcenter_id=vcenter_id, entity_moid="host-1", entity_name="esx01（ホスト 3 台）")
+    payload, reverse = _copies(alerts=[_alert(rule_type=rule_type, **alert)])
+    [sent] = payload["alerts"]
+    assert not {"scope_kind", "scope_value", "scope_host_count"} & set(sent)
+    assert reverse[sent["entity_name"]] == "esx01（ホスト 3 台）" and sent["entity_name"].startswith("__LM_HOST_")
+    text = json.dumps(payload, ensure_ascii=False)
+    assert str(vcenter_id) not in text and "host-1" not in text and "domain-c1" not in text
+    # 障害パターンは今までどおり
+    payload, _ = _copies(alerts=[_alert(**alert)])
+    assert (payload["alerts"][0]["scope_kind"], payload["alerts"][0]["scope_host_count"]) == ("cluster", 3)

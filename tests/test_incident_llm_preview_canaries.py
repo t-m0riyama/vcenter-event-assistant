@@ -59,6 +59,8 @@ LISTED_VALUES = {
 }
 
 EVENT_TYPE = "VmFailedToPowerOnEvent"
+# 対象を列に持つ event_score の通知（Issue #576）の condition。``ref.event_type`` でだけ送ってよい。
+COLUMN_EVENT_TYPE = "HostColumnConditionEvent"
 CANARIES = [
     "CANARY-VCNAME", "canary-vchost.example.jp", "CANARY-VCUSER",
     "CANARY-ENT-HOST.example.jp", "CANARY-ENT-VM", "CANARY-EVMSG", "10.99.88.77", "00:50:56:aa:bb:cc",
@@ -68,6 +70,11 @@ CANARIES = [
     "CANARY-PARAM", "CANARY-STDOUT", "CANARY-STDERR", "CANARY-SSHUSER", "CANARY-DIAGHOST", "CANARY-OPNOTE",
     "CANARY-SAVED-ENT", "CANARY-SAVED-VC", "CANARY-SAVED-USER", "CANARY-LABEL", "CANARY-COPY-VC", "CANARY-ALERTNAME",
     "CANARY-COMMENT", "CANARY-FAULT", "vm-canary-777", "host-canary-1", "esx1-canary", "ＣＡＮＡＲＹ全角",
+    # 対象を列に持つ通知（Issue #576 の PR B1b）。履歴の行と、インシデントの写し。
+    "CANARY-COL-SCORE-NAME", "CANARY-COL-SCORE-LABEL", "CANARY-COL-SCORE-STAGE", "CANARY-COL-SCORE-KEY",
+    "CANARY-COL-STATE-NAME", "CANARY-COL-STATE-LABEL", "CANARY-COL-STATE-STAGE", "CANARY-COL-STATE-KEY",
+    "CANARY-COL-STATE-COND", "CANARY-COL-NONAME-LABEL", "CANARY-COL-NONAME-STAGE", "CANARY-COL-NONAME-KEY",
+    "CANARY-COL-NONAME-COND", "CANARY-COL-COPY-SCORE", "CANARY-COL-COPY-STATE",
 ]
 # イベントの対象（名前・種類・moid）。トークンの形を含む名前は送らない。
 ENTITIES = [
@@ -166,6 +173,22 @@ async def _seed() -> UUID:
         await s.flush()
         s.add(AlertHistory(rule_id=rule.id, alert_level="critical", state="firing", context_key=EVENT_TYPE,
                            notified_at=now - timedelta(minutes=5), channel="none"))
+        # 対象を列に持つ通知（Issue #576 の PR B1b）: 種別ごとの event_score、まだ受け付けていない種類、名前も moid も無い行。
+        state_rule = AlertRule(name="CANARY-RULE-STATE", rule_type="entity_state", alert_level="critical", config={})
+        s.add(state_rule)
+        await s.flush()
+        for n, (rule_id, mark, moid, name, condition) in enumerate((
+            (rule.id, "SCORE", "host-canary-1", "CANARY-COL-SCORE-NAME", COLUMN_EVENT_TYPE),
+            (state_rule.id, "STATE", "host-canary-1", "CANARY-COL-STATE-NAME", "CANARY-COL-STATE-COND"),
+            (state_rule.id, "NONAME", None, None, "CANARY-COL-NONAME-COND"),
+        )):
+            s.add(AlertHistory(
+                rule_id=rule_id, alert_level="critical", state="firing", channel="none",
+                context_key=f"{vc}:{moid or ''}:CANARY-COL-{mark}-KEY", resource_label=f"CANARY-COL-{mark}-LABEL",
+                vcenter_id=vc, entity_moid=moid, entity_name=name, condition=condition,
+                stage=f"CANARY-COL-{mark}-STAGE", occurred_at=now - timedelta(minutes=9 - n),
+                notified_at=now - timedelta(minutes=9 - n),
+            ))
         s.add(Incident(id=incident_id, title="CANARY-TITLE", status="open", summary="CANARY-SUMMARY",
                        assignee="CANARY-ASSIGNEE", created_by="CANARY-CREATOR", updated_by="CANARY-CREATOR",
                        started_at=now - timedelta(hours=1), created_at=now, updated_at=now))
@@ -192,6 +215,19 @@ async def _seed() -> UUID:
                             occurred_at=now - timedelta(minutes=5), vcenter_id=vc, vcenter_name="CANARY-COPY-VC",
                             entity_moid="host-canary-1", entity_name="CANARY-ALERTNAME", added_by="CANARY-CREATOR",
                             added_at=now))
+        for n, (rule_type, mark, moid, name) in enumerate((
+            ("event_score", "SCORE", "host-canary-1", "CANARY-COL-COPY-SCORE"),
+            ("entity_state", "STATE", "host-canary-1", "CANARY-COL-COPY-STATE"),
+            # 名前も moid も無い通知の写しは、entity_name に表記が入る
+            ("entity_state", "NONAME", None, "CANARY-COL-NONAME-LABEL"),
+        )):
+            s.add(IncidentAlert(
+                incident_id=incident_id, alert_history_id=n + 2, rule_id=rule.id, rule_name="CANARY-RULE",
+                rule_type=rule_type, alert_level="critical", state="firing",
+                context_key=f"{vc}:{moid or ''}:CANARY-COL-{mark}-KEY", occurred_at=now - timedelta(minutes=9 - n),
+                vcenter_id=vc, vcenter_name="CANARY-COPY-VC", entity_moid=moid, entity_name=name,
+                added_by="CANARY-CREATOR", added_at=now,
+            ))
         s.add(IncidentLog(incident_id=incident_id, log_id=1, vcenter_id=vc, vcenter_name="CANARY-COPY-VC",
                           collector_id="c", source_id="s", log_kind="vmkernel", file_generation="g",
                           byte_offset=next(_KEYS), host="CANARY-LOGHOST", severity="error",
@@ -242,6 +278,7 @@ def _unexpected_strings(node: Any, key: str = "", path: str = "") -> list[tuple[
         allowed = (
             TOKEN.fullmatch(node) or TIME.fullmatch(node) or SHORT_ID.fullmatch(node) or node in LISTED_VALUES
             or (key in EVENT_TYPE_KEYS and node == EVENT_TYPE)
+            or (path.endswith(".ref.event_type") and node == COLUMN_EVENT_TYPE)
         )
         if not allowed:
             found.append((path, node))
@@ -268,6 +305,20 @@ async def test_canaries_do_not_reach_what_is_sent(enabled, client, scope):
     assert all(row.payload[key] for key in ("events", "alerts", "logs", "diagnostic_runs", "entries", "saved_results"))
     assert len(row.payload["saved_results"]) == 1 and data["unreadable_saved_results"] == 0
     assert row.payload["timelines"][0]["items"]
+    # 対象を列に持つ通知（Issue #576）も入っている。名前はトークンにし、ホストの区分をほかの行とそろえる。
+    originals = {item["token"]: item["original"] for item in data["token_map"]}
+    rows = {
+        originals.get(item.get("entity_name", "")): item
+        for timeline in row.payload["timelines"] for item in timeline["items"] if item["kind"] == "alert"
+    }
+    assert rows["CANARY-COL-SCORE-NAME"]["ref"]["event_type"] == COLUMN_EVENT_TYPE
+    assert "event_type" not in rows["CANARY-COL-STATE-NAME"]["ref"]
+    for name in ("CANARY-COL-SCORE-NAME", "CANARY-COL-STATE-NAME"):
+        assert rows[name]["entity_name"].startswith("__LM_HOST_")
+        assert originals[rows[name]["ref"]["entity_moid"]] == "host-canary-1"
+        assert originals[rows[name]["vcenter_name"]] == "CANARY-VCNAME"
+    copied_names = {originals[alert["entity_name"]] for alert in row.payload["alerts"]}
+    assert {"CANARY-COL-COPY-SCORE", "CANARY-COL-COPY-STATE", "CANARY-COL-NONAME-LABEL"} <= copied_names
     # 経過へ写した文は、種類と時刻と書いた人のトークンだけを送り、本文は対応表にも入らない（計画書 2.2）。
     [copied] = [entry for entry in row.payload["entries"] if entry["kind"] == "llm"]
     assert set(copied) == {"kind", "author", "created_at"} and TOKEN.fullmatch(copied["author"])

@@ -170,6 +170,27 @@ describe('対処が必要なもの（Issue #542）', () => {
     expect(p.has('entity_moid')).toBe(false)
   })
 
+  it('対象を列に持つ行は対象名と条件を出し、名前の無い行は通知の表記を出す（Issue #576 の PR B1b）', async () => {
+    const row = { alert_level: 'error', fired_at: '2026-12-08T02:00:00Z', vcenter_id: VC, vcenter_name: 'vc-a' }
+    respond({ firing: { total: 2, enabled_rule_count: 1, items: [
+      { ...row, rule_id: 9, rule_name: '切断', rule_type: 'event_score', context_key: `${VC}:host-1:HostEvent`,
+        entity_moid: 'host-1', entity_name: 'esx01', target_label: 'esx01（vc-a）', condition: 'HostEvent' },
+      { ...row, rule_id: 10, rule_name: '期限', rule_type: 'entity_state', context_key: `${VC}::vcenter_certificate`,
+        entity_moid: null, entity_name: null, target_label: 'vc-a の証明書', condition: 'vcenter_certificate', stage: 'near' },
+    ] } })
+    render(tree())
+    const alerts = card('発火中のアラート')
+    const named = await within(alerts).findByRole('link', { name: /^切断（esx01・/ })
+    expect(named).toHaveTextContent('切断・esx01')
+    expect(linkParams(named).get('entity_moid')).toBe('host-1')
+    expect(within(alerts).getByText(/・HostEvent$/)).toBeInTheDocument()
+    const nameless = within(alerts).getByRole('link', { name: /^期限（vc-a の証明書・/ })
+    // 表記は対象の名前ではないので、絞り込みには使わない
+    expect(linkParams(nameless).get('vcenter_id')).toBe(VC)
+    expect(linkParams(nameless).has('entity')).toBe(false)
+    expect(alerts.textContent).not.toContain(VC)
+  })
+
   it('vCenter が 2 台以上なら、行の下の段に vCenter 名を添える（1 台なら添えない）', async () => {
     const view = render(tree(true, false, (id) => (id === VC ? 'vc-a' : undefined)))
     const alerts = card('発火中のアラート')

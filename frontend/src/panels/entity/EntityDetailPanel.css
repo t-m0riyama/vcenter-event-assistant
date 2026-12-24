@@ -230,6 +230,11 @@
   border-inline-start: 1px solid var(--color-border);
 }
 
+.entity-alarms__condition {
+  margin: var(--spacing-1) 0 0;
+  overflow-wrap: anywhere;
+}
+
 .entity-alarms__subtitle {
   margin: 0 0 var(--spacing-2);
   font-size: var(--font-size-footnote);

@@ -210,7 +210,9 @@ def evidence_subject(
     - ``metric_threshold``: タイムラインと同じ対象（スナップショットの ``view_request_payload``）。
     - ``event_pattern``: ホストの鍵はそのホスト、``@cluster/`` はそのクラスタ、``@device/`` は対象を決めない。
       検知の記録の鍵も鍵から作る。
-    - そのほか（``event_score`` など）と、ルールが消えて種類が分からない行: vCenter だけ（分かれば）。
+    - そのほか（``event_score`` など）: タイムラインと同じ対象。対象を列に持つ通知（Issue #576）だけが値を持ち、
+      対象を持たない ``event_score`` はどちらも None。
+    - ルールが消えて種類が分からない行: vCenter だけ（分かれば）。
     """
     if rule_type == "metric_threshold":
         return EvidenceSubject(view_vcenter_id, view_entity_moid, None)
@@ -230,7 +232,7 @@ def evidence_subject(
         if entity is not None and len(entity) > _ENTITY_MOID_MAX:
             entity = None
         return EvidenceSubject(vcenter_id, entity, record)
-    return EvidenceSubject(view_vcenter_id, None, None)
+    return EvidenceSubject(view_vcenter_id, None if rule_type is None else view_entity_moid, None)
 
 
 # ---- 節 -----------------------------------------------------------------------------------------

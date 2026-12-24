@@ -137,7 +137,7 @@ class AlertHistoryRead(BaseModel):
     notified_at: datetime
     # その状態へ遷移した時刻。再送で進む notified_at と違い、後から変わらない。
     occurred_at: datetime
-    # metric_threshold と event_pattern の context_key から取り出す。
+    # metric_threshold と event_pattern の context_key から取り出す。対象を列に持つ行（Issue #576）は列の値。
     vcenter_id: uuid.UUID | None = None
     entity_moid: str | None = None
     # 解決できないときは None。
@@ -147,6 +147,11 @@ class AlertHistoryRead(BaseModel):
     scope_kind: Literal["cluster", "device"] | None = None
     scope_value: str | None = None
     scope_name: str | None = None
+    # 対象を列に持つ行（Issue #576）だけに入る。target_label は通知に出した表記、condition はイベントの種別か条件の ID、
+    # stage は段。値の無い行では、応答にキーごと入れない（今の種類の応答を変えないため）。
+    target_label: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    condition: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    stage: str | None = Field(default=None, exclude_if=lambda value: value is None)
     channel: str
     success: bool | None
     error_message: str | None

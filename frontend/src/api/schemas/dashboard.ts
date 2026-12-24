@@ -47,6 +47,9 @@ export const dashboardAttentionSchema = z.object({
       entity_moid: z.string().nullable().optional(),
       entity_name: z.string().nullable().optional(),
       scope_name: z.string().nullable().optional(),
+      /** 対象を列に持つ行（Issue #576）だけ。通知に出した表記と、イベントの種別か条件の ID。ほかの行ではキーが無い。 */
+      target_label: z.string().nullish(),
+      condition: z.string().nullish(),
     })),
   }).nullable().optional(),
   new_red_alarms: z.object({
@@ -89,6 +92,10 @@ export const dashboardFiringAlertsSchema = z.object({
     scope_kind: z.string().nullish(),
     scope_value: z.string().nullish(),
     scope_name: z.string().nullish(),
+    /** 対象を列に持つ行（Issue #576）だけ。通知に出した表記と、イベントの種別か条件の ID、段。ほかの行ではキーが無い。 */
+    target_label: z.string().nullish(),
+    condition: z.string().nullish(),
+    stage: z.string().nullish(),
   })),
 })
 

@@ -88,6 +88,19 @@ it('shows each firing alert with its level, rule type and a timeline link around
   expect(within(within(alertsRegion()).getByText('PDL').closest('tr')!).getByText('障害パターン')).toBeInTheDocument()
 })
 
+it('shows the condition of alerts that keep their target in columns, and nothing extra for the others', async () => {
+  route({ alerts: { enabled_rule_count: 3, items: [
+    alert(),
+    alert({ rule_id: 2, rule_name: 'スコア', rule_type: 'event_score', context_key: `${VC}:host-10:HostEvent`, condition: 'HostEvent' }),
+    alert({ rule_id: 2, rule_name: 'スコア', rule_type: 'event_score', context_key: `${VC}:host-10:OtherEvent`, condition: 'OtherEvent' }),
+  ] } })
+  const { container } = renderSection()
+  const row = (await within(alertsRegion()).findByText('HostEvent')).closest('tr')!
+  expect(within(row).getByText('イベントスコア')).toBeInTheDocument()
+  expect(within(alertsRegion()).getByText('OtherEvent')).toBeInTheDocument()
+  expect(container.querySelectorAll('.entity-alarms__condition')).toHaveLength(2)
+})
+
 it('links current alarm rows to the timeline by moid only', async () => {
   route()
   renderSection()

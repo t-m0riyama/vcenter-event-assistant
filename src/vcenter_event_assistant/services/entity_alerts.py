@@ -1,8 +1,9 @@
 """1 つの対象の発火中のアラート（Issue #553 の詳細画面、``GET /api/entities/alerts``）。
 
-- 鍵はタイムラインと同じ ``entity_alert_condition``（完全一致の ``IN`` とルールの種類の組）で引く。
+- 行はタイムラインと同じ ``entity_alert_row_condition``（対象の列か、鍵の完全一致の ``IN`` とルールの種類の組）で引く。
 - 行の数え方は概要の発火中のアラートとタブの印と同じ（``state = 'firing'`` かつ有効なルール）。``stale`` は出さない。
 - ``enabled_rule_count`` は、対象の鍵を持ちうる種類（``metric_threshold``・``event_pattern``）の有効なルールだけを数える。
+  対象を列に持つルール（Issue #576 の ②③④）は、その設定か種類を受け付ける PR（B2b・C1b・D1）で数に足す。
 - 並びは発火の新しい順、同じなら ``AlertState.id`` の順。
 """
 
@@ -18,7 +19,7 @@ from vcenter_event_assistant.db.models import AlertRule, AlertState, VCenter
 from vcenter_event_assistant.services.alerting.entity_alert_keys import (
     EVENT_PATTERN_RULE_TYPE,
     METRIC_RULE_TYPE,
-    entity_alert_condition,
+    entity_alert_row_condition,
 )
 from vcenter_event_assistant.services.dashboard_attention import FIRING_ALERT_CONDITIONS
 
@@ -35,7 +36,8 @@ async def read_entity_alerts(session: AsyncSession, vcenter_id: uuid.UUID, entit
     """対象の発火中のアラート。vCenter が登録されていなければ None。
 
     状態はルールと鍵の組で 1 行（``uq_alert_states_rule_id_context_key``）で、1 つの対象の鍵は metric の鍵 1 つと
-    組み込みのパターンの数だけなので、行はルールの数 × 鍵の数で抑えられる。ページに分けずに全部返す。
+    組み込みのパターンの数だけなので、行はルールの数 × 鍵の数で抑えられる。対象を列に持つ行は、ルールごとに
+    その対象の条件（イベントの種別など）の数だけある。ページに分けずに全部返す。
     """
     if await session.get(VCenter, vcenter_id) is None:
         return None
@@ -49,7 +51,7 @@ async def read_entity_alerts(session: AsyncSession, vcenter_id: uuid.UUID, entit
         await session.execute(
             select(AlertState, AlertRule)
             .join(AlertRule, AlertRule.id == AlertState.rule_id)
-            .where(*FIRING_ALERT_CONDITIONS, entity_alert_condition(AlertState.context_key, vcenter_id, entity_moid))
+            .where(*FIRING_ALERT_CONDITIONS, entity_alert_row_condition(AlertState, vcenter_id, entity_moid))
             .order_by(AlertState.fired_at.desc(), AlertState.id)
         )
     ).tuples().all()

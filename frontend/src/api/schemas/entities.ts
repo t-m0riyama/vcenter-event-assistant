@@ -31,6 +31,9 @@ export const entityAlertsResponseSchema = z.object({
     alert_level: z.enum(['critical', 'error', 'warning']).catch('warning'),
     context_key: z.string(),
     fired_at: z.string(),
+    /** 対象を列に持つ行（Issue #576）だけ。イベントの種別か条件の ID と、段。ほかの行ではキーが無い。 */
+    condition: z.string().nullish(),
+    stage: z.string().nullish(),
   })),
 })
 
