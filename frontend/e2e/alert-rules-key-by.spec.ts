@@ -36,7 +36,7 @@ test('イベントスコアのルールの分け方を保存し、種別ごと�
 
   // 種別ごとに戻す。保存する前に、切り替えで起きることを出す。
   await keyBy.selectOption('event_type')
-  await expect(row.getByText('保存すると、発火中のアラートを通知を出さずに解消します。')).toBeVisible()
+  await expect(row.getByText('保存すると、次の評価で、発火中のアラートを通知を出さずに解消します。')).toBeVisible()
   await row.getByRole('button', { name: '保存' }).click()
   await expect(summary).not.toContainText('対象ごと')
   expect(await stored()).toEqual({ threshold: 60, cooldown_minutes: 10 })

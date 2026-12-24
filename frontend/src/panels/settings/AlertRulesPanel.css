@@ -74,7 +74,7 @@
   padding: var(--spacing-2) var(--spacing-3);
 }
 
-/* 通知のまとめ方（Issue #573）とアラートの分け方（Issue #576）。選択肢と説明の文が長いので、パターンの欄と同じく行の幅を使い、隣の欄を押し広げない。 */
+/* 通知のまとめ方（Issue #573）。選択肢の文が長いので、パターンの欄と同じく行の幅を使い、隣の欄を押し広げない。 */
 .alert-rule-grouping {
   grid-column: 1 / -1;
   min-inline-size: 0;
@@ -82,16 +82,6 @@
 
 .alert-rule-grouping select {
   max-inline-size: 100%;
-}
-
-/* App.css の .hint は後から読まれるので、包みのクラスを添えて上書きする。 */
-.alert-rule-grouping .alert-rule-grouping__hint {
-  margin: var(--spacing-1) 0 0;
-}
-
-/* 保存すると起きることの注意。 */
-.alert-rule-grouping .alert-rule-grouping__switch {
-  color: var(--color-warning-text);
 }
 
 .alert-rule-grouping__more {
@@ -139,4 +129,48 @@
 
 .alert-rule-durations details p {
   margin: var(--spacing-1) 0 0;
+}
+
+/*
+ * アラートの分け方（Issue #576）。追加のフォームでは、しきい値の隣の残りの列を使い、2 段にまたがる（しきい値の下に
+ * 材料の欄が入る）。1 列の幅では、ほかの欄と同じに積む。
+ */
+.alert-rule-key-by {
+  min-inline-size: 0;
+  margin-block-end: var(--spacing-2);
+}
+
+@media (min-width: 600px) {
+  .alert-rules-form .alert-rule-key-by {
+    grid-column: span 2;
+    grid-row: span 2;
+  }
+}
+
+.alert-rule-key-by select {
+  max-inline-size: 100%;
+}
+
+/* App.css の .hint は後から読まれるので、包みのクラスを添えて上書きする。 */
+.alert-rule-key-by .hint {
+  margin: var(--spacing-1) 0 0;
+}
+
+/* 保存すると起きることの注意。 */
+.alert-rule-key-by .alert-rule-key-by__switch {
+  color: var(--color-warning-text);
+}
+
+.alert-rule-key-by summary {
+  cursor: pointer;
+  inline-size: fit-content;
+}
+
+.alert-rule-key-by details p,
+.alert-rule-key-by details ul {
+  margin: var(--spacing-1) 0 0;
+}
+
+.alert-rule-key-by details ul {
+  padding-inline-start: var(--spacing-4);
 }

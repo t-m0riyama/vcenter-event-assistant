@@ -11,7 +11,7 @@ const revision = '81d535f3-9d2b-4050-a276-284566833a48'
 const nextRevision = '24cc5d8e-b239-4250-80fb-e6478ff2c8bc'
 const SCORE = { threshold: 60, cooldown_minutes: 10 }
 const LABEL = 'アラートの分け方'
-const SWITCH = /保存すると、発火中のアラートを通知を出さずに解消します。/
+const SWITCH = /^保存すると、次の評価で、発火中のアラートを通知を出さずに解消します。/
 
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } })
@@ -70,6 +70,8 @@ describe('アラートの分け方: 追加（Issue #576 の B3）', () => {
     await screen.findByLabelText('ルール名')
     const field = screen.getByLabelText(LABEL)
     expect(field).toHaveValue('event_type')
+    expect(field).toHaveAccessibleDescription(/自動では解消しません。通知履歴の「解消」で、手で解消します。/)
+    expect(screen.getByRole('checkbox', { name: '発火の時点の材料を保存する' })).toHaveAccessibleDescription(/対象で絞らず/)
     expect(within(field).getAllByRole('option').map((o) => o.textContent)).toEqual(['イベント種別ごと', '対象ごと'])
     change(newName(), 'Score')
     add()
@@ -85,8 +87,10 @@ describe('アラートの分け方: 追加（Issue #576 の B3）', () => {
     const field = screen.getByLabelText(LABEL)
     change(newName(), 'Score')
     change(field, 'entity')
+    expect(screen.getByRole('checkbox', { name: '発火の時点の材料を保存する' }))
+      .toHaveAccessibleDescription(/実行中のタスク・対象の状態・影響範囲など.*その対象に絞って保存します。/)
     // 要点は畳まずに出し、畳んだ説明とともに欄に結び付ける。追加では切り替えの注意を出さない。
-    expect(field).toHaveAccessibleDescription(/^vCenter・対象.*通知を出さずに自動で解消します。 対象ごとにすると.*10 分に 20 件まで.*もう一度通知が出ることがあります。$/)
+    expect(field).toHaveAccessibleDescription(/^vCenter・対象.*通知を出さずに自動で解消します。 対象ごとでは、次のようになります。.*10 分に 20 件まで.*分け方を変えて保存すると、.*ルールが無効の間は解消しません（有効に戻した後の評価で解消します）。$/)
     expect(screen.getByText(/評価ウィンドウ（既定 1 時間）から無くなると/).closest('details')).toBeNull()
     expect(screen.getByText('分け方の説明').closest('details')).not.toHaveAttribute('open')
     expect(screen.queryByText(SWITCH)).not.toBeInTheDocument()
@@ -140,8 +144,10 @@ describe('アラートの分け方: 行の編集（Issue #576 の B3）', () => 
     expect(edit.queryByText(SWITCH)).not.toBeInTheDocument()
     change(field, 'entity')
     // 行そのものも details なので、畳んだ説明の中に無いことだけを確かめる。
-    expect(edit.getByText(SWITCH).closest('.alert-rule-grouping__more')).toBeNull()
-    expect(field).toHaveAccessibleDescription(SWITCH)
+    expect(edit.getByText(SWITCH).closest('.alert-rule-key-by details')).toBeNull()
+    // 注意と、畳んだ説明の同じ文を、2 回読み上げない。
+    expect(field).toHaveAccessibleDescription(/ 保存すると、次の評価で、.*ルールが無効の間は解消しません/)
+    expect(field).not.toHaveAccessibleDescription(/分け方を変えて保存すると/)
     fireEvent.click(saveButton(edit))
     await waitFor(() => expect(bodies('PATCH')).toHaveLength(1))
     expect(bodies('PATCH')[0]).toEqual({ revision, config: { ...SCORE, future_key: 1, key_by: 'entity' } })
@@ -225,7 +231,7 @@ describe('アラートの分け方: ファイルの読み込み（Issue #576 の
   it('使えない値は、送らずに理由を出す', async () => {
     const { bodies, onError } = await importFile({ ...SCORE, key_by: 'host' })
     await waitFor(() => expect(onError).toHaveBeenCalledWith(
-      expect.stringContaining('key_by は "event_type"（イベント種別ごと）か "entity"（対象ごと）で指定してください。'),
+      expect.stringContaining('1 件目のルール「Score」: key_by は "event_type"（イベント種別ごと）か "entity"（対象ごと）で指定してください。'),
     ))
     expect(bodies('POST')).toHaveLength(0)
   })

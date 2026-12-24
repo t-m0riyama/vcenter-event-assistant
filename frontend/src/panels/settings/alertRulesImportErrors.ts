@@ -11,9 +11,17 @@ const KEY_BY_MESSAGE = 'key_by は "event_type"（イベント種別ごと）か
 const KEY_BY_RULE_TYPE_MESSAGE =
   'key_by はイベントスコア（event_score）のルールだけに指定できます。ほかの種類のルールからは key_by を消してください。'
 
-/** アラートルール import 時の JSON パースエラーメッセージ。 */
+/** 理由のあるルール（「3 件目のルール「名前」: 」）。名前は、ファイルの検証が添えたときだけ書く。ルールの理由でなければ空。 */
+function ruleLabel(issue: ZodIssue | undefined): string {
+  const [root, index] = issue?.path ?? []
+  if (root !== 'rules' || typeof index !== 'number') return ''
+  const name = issue?.code === 'custom' ? issue.params?.ruleName : undefined
+  return `${index + 1} 件目のルール${typeof name === 'string' ? `「${name}」` : ''}: `
+}
+
+/** アラートルール import 時の JSON パースエラーメッセージ。どのルールの理由かを先頭に書く。 */
 export function formatAlertRulesFileParseError(err: unknown): string {
-  return formatJsonFileParseError(err, describeAlertRulesZodIssues)
+  return formatJsonFileParseError(err, (issues) => ruleLabel(issues[0]) + describeAlertRulesZodIssues(issues))
 }
 
 /** Zod  issue をアラートルール import 向け日本語に整形する。 */

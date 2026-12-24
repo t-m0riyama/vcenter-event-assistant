@@ -46,31 +46,34 @@ const alertRulesFileShape = z
     const seen = new Set<string>()
     for (let i = 0; i < data.rules.length; i += 1) {
       const { name: ruleName, rule_type, config } = data.rules[i]
+      // 理由の文に、どのルールかを書くため。
+      const params = { ruleName }
       if (rule_type === 'event_pattern') {
         const { pattern_ids, cooldown_minutes, grouping } = config
         if (pattern_ids !== undefined && (
           !Array.isArray(pattern_ids) || pattern_ids.some((id) => typeof id !== 'string')
         )) {
-          ctx.addIssue({ code: 'custom', message: 'pattern_ids', path: ['rules', i, 'config', 'pattern_ids'] })
+          ctx.addIssue({ code: 'custom', message: 'pattern_ids', path: ['rules', i, 'config', 'pattern_ids'], params })
         }
         if (cooldown_minutes !== undefined && (
           typeof cooldown_minutes !== 'number' || !Number.isInteger(cooldown_minutes) || cooldown_minutes < 1
         )) {
-          ctx.addIssue({ code: 'custom', message: 'cooldown_minutes', path: ['rules', i, 'config', 'cooldown_minutes'] })
+          ctx.addIssue({ code: 'custom', message: 'cooldown_minutes', path: ['rules', i, 'config', 'cooldown_minutes'], params })
         }
         // 通知のまとめ方（Issue #573）。省略はホストごと。サーバーと同じく host・shared だけを受け付ける。
         if (grouping !== undefined && grouping !== 'host' && grouping !== 'shared') {
-          ctx.addIssue({ code: 'custom', message: 'grouping', path: ['rules', i, 'config', 'grouping'] })
+          ctx.addIssue({ code: 'custom', message: 'grouping', path: ['rules', i, 'config', 'grouping'], params })
         }
       } else if (config.grouping !== undefined) {
         // まとめ方は障害パターンのルールだけの設定（サーバーも 422 にする）。
-        ctx.addIssue({ code: 'custom', message: 'grouping_rule_type', path: ['rules', i, 'config', 'grouping'] })
+        ctx.addIssue({ code: 'custom', message: 'grouping_rule_type', path: ['rules', i, 'config', 'grouping'], params })
       }
       if (seen.has(ruleName)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message: 'rules 内に同一の name が重複しています',
           path: ['rules', i, 'name'],
+          params,
         })
         return
       }
@@ -87,12 +90,12 @@ const alertRulesFileShape = z
 
 /** 読み込むファイル。送る前に、アラートの分け方（`key_by`。Issue #576）もサーバーと同じ規則で確かめる。 */
 export const alertRulesFileSchema = alertRulesFileShape.superRefine((file, ctx) => {
-  file.rules.forEach(({ rule_type, config }, i) => {
+  file.rules.forEach(({ name: ruleName, rule_type, config }, i) => {
     if (!('key_by' in config)) return
-    const path = ['rules', i, 'config', 'key_by']
-    if (rule_type !== 'event_score') ctx.addIssue({ code: 'custom', message: 'key_by_rule_type', path })
+    const issue = { code: 'custom' as const, path: ['rules', i, 'config', 'key_by'], params: { ruleName } }
+    if (rule_type !== 'event_score') ctx.addIssue({ ...issue, message: 'key_by_rule_type' })
     else if (config.key_by !== 'event_type' && config.key_by !== 'entity') {
-      ctx.addIssue({ code: 'custom', message: 'key_by', path })
+      ctx.addIssue({ ...issue, message: 'key_by' })
     }
   })
 })

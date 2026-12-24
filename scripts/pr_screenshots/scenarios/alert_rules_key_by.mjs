@@ -53,11 +53,21 @@ export async function shots(page, { base, theme, out, save }) {
     const add = await measure(form)
     const newKeyBy = form.getByLabel('アラートの分け方')
     let addEntity
+    let addEntityHelp
     if (await newKeyBy.count()) {
       await newKeyBy.selectOption('entity')
       await save(`${width}-add-form-entity`, form)
       addEntity = await measure(form)
+      await form.getByText('分け方の説明').click()
+      await save(`${width}-add-form-entity-help`, form)
+      addEntityHelp = await measure(form)
     }
+
+    // 障害パターンの「通知のまとめ方」の欄（見た目が変わらないことを比べる）。
+    await form.getByLabel('タイプ').selectOption('event_pattern')
+    await form.getByText('まとめ方の説明').click()
+    await save(`${width}-add-form-pattern`, form)
+    const addPattern = await measure(form)
 
     await open(page, base)
     await save(`${width}-list`, page.locator('ul.alert-rules-list'))
@@ -80,8 +90,11 @@ export async function shots(page, { base, theme, out, save }) {
     const entity = await measure(row)
     row = await openRow(page, base, '前の版の値')
     await save(`${width}-unusable-row`, row)
+    row = await openRow(page, base, 'mock-demo-event-pattern')
+    await save(`${width}-pattern-row`, row)
+    const pattern = await measure(row)
     row = await openRow(page, base, 'CPU 使用率')
-    results[width] = { add, addEntity, list, eventType, switched, entity, metric: await measure(row) }
+    results[width] = { add, addEntity, addEntityHelp, addPattern, pattern, list, eventType, switched, entity, metric: await measure(row) }
   }
   writeFileSync(path.join(out, `${theme}-layout.json`), JSON.stringify(results, null, 2))
 }
