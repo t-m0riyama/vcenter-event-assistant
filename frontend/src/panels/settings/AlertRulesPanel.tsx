@@ -508,7 +508,11 @@ export function AlertRulesPanel({
   /** 行の欄に理由を出して移る。ほかの場所を操作しているか、行が閉じて移れないときは、上の帯でも知らせる。 */
   const showRowConfigErrors = (rule: AlertRule, sent: ConfigValues, errors: FieldErrors<ConfigField>) => {
     const key = draftKey(rule)
-    flushSync(() => setRowServerErrors((prev) => ({ ...prev, [key]: { sent, errors } })))
+    flushSync(() => {
+      setRowServerErrors((prev) => ({ ...prev, [key]: { sent, errors } }))
+      // 保存の間は条件の欄が無効で、フォーカスを移せない。
+      setRuleBusy(key, false)
+    })
     const first = CONFIG_FIELDS.find((field) => errors[field])
     const target = first && document.getElementById(rowFieldId(key, first))
     if (target && mayMoveFocus(target.closest('li'))) target.focus()

@@ -47,6 +47,15 @@ test('状態と期限のルールを追加し、条件と日数を変えて保�
   await expect(row.getByText(/^保存すると、外した条件で発火中のアラートを、/)).toBeVisible()
   await expect(row.getByLabel(`${name} の${daysLabel}`)).toHaveCount(0)
   await row.getByLabel('届かないマウント').press('Space')
+  // サーバーが断ったら、理由を条件の欄に出して移る（保存の間は欄が無効なので、戻してから移る）。
+  await page.route('**/api/alerts/rules/*', (route) => route.fulfill({
+    status: 422, json: { detail: 'unknown entity_state conditions: mount_inaccessible' },
+  }), { times: 1 })
+  await row.getByRole('button', { name: '保存' }).press('Enter')
+  await expect(row.getByText('サーバーが受け付けない条件があります（届かないマウント）。外してから保存してください。')).toBeVisible()
+  await expect(row.getByLabel('ホストの時刻のずれ')).toBeFocused()
+  // 欄の理由も role="alert" なので、上の帯だけを確かめる。
+  await expect(page.locator('.app-error-banner')).toHaveCount(0)
   await row.getByRole('button', { name: '保存' }).press('Enter')
   await expect(summary).toContainText('ホストの時刻のずれ、届かないマウント')
   expect(await stored()).toEqual({ conditions: ['time_skew', 'mount_inaccessible'] })
