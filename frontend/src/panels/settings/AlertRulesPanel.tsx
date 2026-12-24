@@ -41,9 +41,11 @@ import {
   reconcileAlertRuleDrafts,
   groupingOf,
   hasUsableKeyBy,
+  keyByOf,
   samePatternIds,
   type AlertLevel,
   type AlertRuleGrouping,
+  type AlertRuleKeyBy,
   type AlertRuleDrafts,
   type AlertRuleDraftSource,
   type EditDraft,
@@ -62,6 +64,7 @@ import {
   type DurationTexts,
 } from './alertRuleDurations'
 import { AlertRuleEvidenceField } from './AlertRuleEvidenceField'
+import { AlertRuleKeyByField } from './AlertRuleKeyByField'
 import {
   EVIDENCE_STOPPED_TEXT,
   evidenceStopped,
@@ -175,6 +178,12 @@ function validateAlertRuleAdd(input: {
 
 const sameDurations = (left: DurationTexts, right: DurationTexts) => DURATION_FIELDS.every((field) => left[field] === right[field])
 
+/** 再通知間隔の補足（`title` と読み上げ）。間隔を数える単位は、種類と分け方で違う。 */
+const COOLDOWN_NOTES: Record<AlertRuleKeyBy, string> = {
+  event_type: '同じイベント種別が続く場合でも、メールはおおよそこの間隔で1通まで',
+  entity: '同じ対象・イベント種別が続く場合でも、メールはおおよそこの間隔で1通まで（解消の後も同じ）',
+}
+
 /** 追加の要求の時間切れ（応答を待ち続けて、ボタンが無効のままにならないように）。 */
 const ADD_TIMEOUT_MS = 30_000
 
@@ -232,6 +241,7 @@ export function AlertRulesPanel({
   const [newPatternIds, setNewPatternIds] = useState<string[]>([])
   const [newCooldown, setNewCooldown] = useState(10)
   const [newGrouping, setNewGrouping] = useState<AlertRuleGrouping>('host')
+  const [newKeyBy, setNewKeyBy] = useState<AlertRuleKeyBy>('event_type')
   const [newCaptureEvidence, setNewCaptureEvidence] = useState(false)
   const [newDurations, setNewDurations] = useState<DurationTexts>({ for_minutes: '', resolve_minutes: '' })
   /** 今の追加の欄の値（応答を待つ間に変わったかを確かめる）。 */
@@ -338,6 +348,8 @@ export function AlertRulesPanel({
       switch (newType) {
         case 'event_score':
           config = { threshold: newThreshold, cooldown_minutes: 10 }
+          // 種別ごと（既定）のときは送らない（今までのルールと同じ設定にする）。
+          if (newKeyBy === 'entity') config.key_by = 'entity'
           break
         case 'metric_threshold':
           config = { metric_key: newMetricKey.trim(), threshold: newThreshold }
@@ -360,6 +372,7 @@ export function AlertRulesPanel({
       }, undefined, timeoutSignal(ADD_TIMEOUT_MS))
       // 応答を待つ間に打った値（次のルール）は消さない。
       setNewName((current) => (current === newName ? '' : current))
+      setNewKeyBy((current) => (current === newKeyBy ? 'event_type' : current))
       setNewCaptureEvidence((current) => (current === newCaptureEvidence ? false : current))
       setNewDurations((current) => (current === newDurations ? { for_minutes: '', resolve_minutes: '' } : current))
       fetchRules()
@@ -440,6 +453,7 @@ export function AlertRulesPanel({
     if (draft.is_enabled !== rule.is_enabled) return true
     if (rule.rule_type === 'event_pattern' && !samePatternIds(rule.config.pattern_ids ?? [], draft.pattern_ids)) return true
     if (rule.rule_type === 'event_pattern' && groupingOf(rule.config) !== draft.grouping) return true
+    if (rule.rule_type === 'event_score' && keyByOf(rule) !== draft.key_by) return true
     if (capturesEvidence(rule.config) !== draft.capture_evidence) return true
     if (rule.rule_type !== 'event_pattern' && Number(rule.config.threshold ?? 0) !== draft.threshold) return true
     if (rule.rule_type === 'metric_threshold') {
@@ -509,6 +523,12 @@ export function AlertRulesPanel({
     }
     // key_by（Issue #576 の PR B2b）も同じ。前の版で入った使えない値と、イベントスコア以外の種類の key_by を外す。
     if (!hasUsableKeyBy(rule)) delete nextConfig.key_by
+    // 変えたときだけ送る（上で使えない値を外した後に入れる）。種別ごとに戻したときは、新規作成と同じくキーを消す。
+    if (rule.rule_type === 'event_score' && edits.key_by !== undefined) {
+      if (edits.key_by === 'entity') nextConfig.key_by = 'entity'
+      else delete nextConfig.key_by
+      configEdited = true
+    }
     if (rule.rule_type !== 'metric_threshold' && edits.cooldown_minutes !== undefined) {
       nextConfig.cooldown_minutes = edits.cooldown_minutes
       configEdited = true
@@ -767,9 +787,11 @@ export function AlertRulesPanel({
                   }}
                 />
               )}
+              {newType === 'event_score' && <AlertRuleKeyByField value={newKeyBy} onChange={setNewKeyBy} />}
               <AlertRuleEvidenceField
                 checked={newCaptureEvidence}
                 ruleType={newType}
+                byEntity={newType === 'event_score' && newKeyBy === 'entity'}
                 settings={evidenceSettings}
                 onChange={setNewCaptureEvidence}
               />
@@ -823,6 +845,7 @@ export function AlertRulesPanel({
             switch (r.rule_type) {
               case 'event_score':
                 condition = `スコア ${r.config.threshold} 以上`
+                if (keyByOf(r) === 'entity') condition += '・対象ごと'
                 break
               case 'metric_threshold':
                 condition = `${r.config.metric_key} ≥ ${r.config.threshold}${durationSummary(r.config)}`
@@ -910,7 +933,7 @@ export function AlertRulesPanel({
                       />
                     </label>
                   ) : (
-                    <label title={r.rule_type === 'event_pattern' ? '同じパターン・対象で再通知するまでの間隔' : '同じイベント種別が続く場合でも、メールはおおよそこの間隔で1通まで'}>
+                    <label title={r.rule_type === 'event_pattern' ? '同じパターン・対象で再通知するまでの間隔' : COOLDOWN_NOTES[draft.key_by]}>
                       再通知間隔（分）
                       <input
                         type="number"
@@ -919,7 +942,7 @@ export function AlertRulesPanel({
                         readOnly={!editable}
                         onChange={(e) => updateDraft(r, { cooldown_minutes: Number(e.target.value) })}
                         aria-label={r.rule_type === 'event_score'
-                          ? `${r.name} の再通知間隔（分）。同じイベント種別が続く場合でも、メールはおおよそこの間隔で1通まで`
+                          ? `${r.name} の再通知間隔（分）。${COOLDOWN_NOTES[draft.key_by]}`
                           : `${r.name} の再通知間隔（分）`}
                       />
                     </label>
@@ -930,6 +953,15 @@ export function AlertRulesPanel({
                       ruleName={r.name}
                       disabled={!editable}
                       onChange={(grouping) => updateDraft(r, { grouping })}
+                    />
+                  )}
+                  {r.rule_type === 'event_score' && (
+                    <AlertRuleKeyByField
+                      value={draft.key_by}
+                      stored={keyByOf(r)}
+                      ruleName={r.name}
+                      disabled={!editable}
+                      onChange={(key_by) => updateDraft(r, { key_by })}
                     />
                   )}
                   {r.rule_type === 'metric_threshold' && (
@@ -948,6 +980,7 @@ export function AlertRulesPanel({
                   <AlertRuleEvidenceField
                     checked={draft.capture_evidence}
                     ruleType={r.rule_type}
+                    byEntity={draft.key_by === 'entity'}
                     ruleName={r.name}
                     settings={evidenceSettings}
                     disabled={!editable}

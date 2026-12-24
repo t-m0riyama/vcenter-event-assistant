@@ -139,6 +139,18 @@ describe('alertRuleDrafts', () => {
     expect(drafts).toEqual({})
   })
 
+  it('アラートの分け方は、省略と使えない値とほかの種類を種別ごととして扱い、サーバの同じ変更は競合にしない', () => {
+    const config = (key_by?: unknown) => ({ config: { threshold: 80, ...(key_by === undefined ? {} : { key_by }) } })
+    expect(draftValues(rule(config()), undefined).key_by).toBe('event_type')
+    expect(draftValues(rule(config('host')), undefined).key_by).toBe('event_type')
+    expect(draftValues(rule({ ...config('entity'), rule_type: 'event_pattern' }), undefined).key_by).toBe('event_type')
+    expect(draftValues(rule(config('entity')), undefined).key_by).toBe('entity')
+    const drafts = applyAlertRuleEdit({}, rule(config()), { key_by: 'entity' })
+    expect(reconcileAlertRuleDrafts(drafts, [rule({ ...config('event_type'), revision: recentRevision })])[key])
+      .toMatchObject({ edits: { key_by: 'entity' }, conflict: false })
+    expect(reconcileAlertRuleDrafts(drafts, [rule({ ...config('entity'), revision: recentRevision })])).toEqual({})
+  })
+
   it('まとめ方を編集中に、サーバが同じ値を明示したら競合にせず、同じ値に変わったら下書きを外す', () => {
     const pattern = rule({ rule_type: 'event_pattern', config: { pattern_ids: [] } })
     const drafts = applyAlertRuleEdit({}, pattern, { grouping: 'shared' })

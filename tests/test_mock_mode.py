@@ -307,6 +307,26 @@ async def test_mock_mode_alert_notify_skips_smtp(
 
 
 @pytest.mark.asyncio
+async def test_mock_mode_seed_shows_alerts_by_entity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """対象ごとのルール（Issue #576）の種から、評価が対象ごとの行を作る。通知の上限には掛からない。"""
+    from vcenter_event_assistant.db.models import AlertHistory, AlertRule
+
+    _enable_mock_mode(monkeypatch)
+    await run_mock_mode_seed_if_enabled()
+    await AlertEvaluator(get_settings()).evaluate_all()
+    async with session_scope() as session:
+        rule = (await session.scalars(
+            select(AlertRule).where(AlertRule.name == "mock-demo-event-score-by-entity")
+        )).one()
+        rows = (await session.scalars(select(AlertHistory).where(AlertHistory.rule_id == rule.id))).all()
+    disconnects = [row for row in rows if row.condition == "vim.event.HostConnectionLostEvent"]
+    assert sorted((row.entity_moid, row.resource_label) for row in disconnects) == [
+        (moid, f"{name}（mock-demo-vc）") for moid, name in sorted(MOCK_HOSTS)
+    ]
+    assert all(row.vcenter_id is not None and row.notify_reason is None for row in rows)
+
+
+@pytest.mark.asyncio
 async def test_mock_mode_seed_skipped_when_disabled() -> None:
     await run_mock_mode_seed_if_enabled()
     async with session_scope() as session:

@@ -22,6 +22,9 @@ export type AlertLevel = 'critical' | 'error' | 'warning'
 /** 障害パターンのルールの通知のまとめ方（Issue #573）。設定に無ければホストごと。 */
 export type AlertRuleGrouping = 'host' | 'shared'
 
+/** イベントスコアのルールのアラートの分け方（Issue #576）。設定に無ければイベント種別ごと。 */
+export type AlertRuleKeyBy = 'event_type' | 'entity'
+
 export interface EditDraft {
   name: string
   alert_level: AlertLevel
@@ -31,6 +34,7 @@ export interface EditDraft {
   cooldown_minutes: number
   pattern_ids: string[]
   grouping: AlertRuleGrouping
+  key_by: AlertRuleKeyBy
   /** 発火の時点の材料を保存するか（Issue #577）。設定の値が JSON の true のときだけ真。 */
   capture_evidence: boolean
   /** 続いた時間の条件（Issue #576）。欄の文字のまま持つ（`alertRuleDurations.ts`）。 */
@@ -92,6 +96,11 @@ export function hasUsableKeyBy({ rule_type, config }: Pick<AlertRuleDraftSource,
   return rule_type === 'event_score' && (config.key_by === 'event_type' || config.key_by === 'entity')
 }
 
+/** ルールのアラートの分け方。省略、使えない値、ほかの種類に残った値は、サーバーの評価と同じく種別ごととして出す。 */
+export function keyByOf(rule: Pick<AlertRuleDraftSource, 'rule_type' | 'config'>): AlertRuleKeyBy {
+  return hasUsableKeyBy(rule) && rule.config.key_by === 'entity' ? 'entity' : 'event_type'
+}
+
 /** サーバのルールを、編集欄に出す値の形にする。 */
 export function editValuesFromRule(rule: AlertRuleDraftSource): EditDraft {
   return {
@@ -103,6 +112,7 @@ export function editValuesFromRule(rule: AlertRuleDraftSource): EditDraft {
     cooldown_minutes: Number(rule.config.cooldown_minutes ?? 10),
     pattern_ids: rule.config.pattern_ids ?? [],
     grouping: groupingOf(rule.config),
+    key_by: keyByOf(rule),
     capture_evidence: capturesEvidence(rule.config),
     for_minutes: durationText(rule.config.for_minutes),
     resolve_minutes: durationText(rule.config.resolve_minutes),

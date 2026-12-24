@@ -76,6 +76,14 @@ describe('tabHelpContent', () => {
     expect(summary).toContain('通知するかどうかと時期は変わりません')
   })
 
+  it('アラート設定のヘルプでアラートの分け方を説明する（Issue #576）', () => {
+    const { summary } = resolveTabHelp('settings', 'alerts')
+    expect(summary).toContain('アラートの分け方')
+    expect(summary).toContain('通知を出さずに自動で解消します')
+    expect(summary).toContain('10 分に 20 件まで')
+    expect(summary).toContain('もう一度通知が出ることがあります')
+  })
+
   it('アラート設定のヘルプで発火の時点の材料の保存を説明する（Issue #577）', () => {
     const { summary } = resolveTabHelp('settings', 'alerts')
     expect(summary).toContain('「発火の時点の材料を保存する」')

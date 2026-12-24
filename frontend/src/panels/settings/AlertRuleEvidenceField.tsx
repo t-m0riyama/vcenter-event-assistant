@@ -6,9 +6,11 @@ import { EVIDENCE_EXPORT_NOTE, evidenceHint, evidenceStopped, type AlertEvidence
  * ルールの「発火の時点の材料を保存する」のチェック（Issue #577）。既定はオフで、admin だけが変えられる（呼び出し側が
  * `disabled` を渡す）。説明は畳み、閉じていても読み上げる（通知のまとめ方の欄と同じ形）。
  */
-export function AlertRuleEvidenceField({ checked, ruleType, ruleName, settings, disabled, onChange }: {
+export function AlertRuleEvidenceField({ checked, ruleType, byEntity, ruleName, settings, disabled, onChange }: {
   checked: boolean
   ruleType: AlertRuleRow['rule_type']
+  /** イベントスコアのルールが、対象ごとの分け方か（保存するものが変わる） */
+  byEntity: boolean
   ruleName?: string
   settings: AlertEvidenceSettings | null | undefined
   disabled?: boolean
@@ -35,7 +37,7 @@ export function AlertRuleEvidenceField({ checked, ruleType, ruleName, settings, 
       )}
       <details className="hint alert-rule-evidence__more">
         <summary>保存するものの説明</summary>
-        <p id={hintId}>{evidenceHint(settings, ruleType)}</p>
+        <p id={hintId}>{evidenceHint(settings, ruleType, byEntity)}</p>
       </details>
     </div>
   )

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
 import { ApiError } from '../../api'
-import { describeAlertRulesZodIssues, formatAlertRulesImportApiError } from './alertRulesImportErrors'
+import { alertRulesFileSchema } from '../../api/schemas'
+import { describeAlertRulesZodIssues, formatAlertRulesFileParseError, formatAlertRulesImportApiError } from './alertRulesImportErrors'
 
 describe('アラートルールのインポートエラー', () => {
   it.each([
@@ -55,6 +56,42 @@ describe('アラートの分け方（key_by）のエラー（Issue #576 の PR B
     ['event_score config.key_by must be "event_type" or "entity"', 'key_by は "event_type"（イベント種別ごと）か "entity"（対象ごと）で指定してください。'],
   ])('HTTP 422 の詳細を日本語にする: %s', (detail, message) => {
     expect(formatAlertRulesImportApiError(new ApiError('m', 422, null, null, detail))).toBe(message)
+  })
+})
+
+describe('アラートの分け方（key_by）のファイルの検証のエラー（Issue #576 の B3）', () => {
+  it.each([
+    ['key_by_rule_type', 'key_by はイベントスコア（event_score）のルールだけに指定できます。ほかの種類のルールからは key_by を消してください。'],
+    ['key_by', 'key_by は "event_type"（イベント種別ごと）か "entity"（対象ごと）で指定してください。'],
+  ])('%s を、HTTP 422 と同じ文にする', (code, message) => {
+    expect(describeAlertRulesZodIssues([
+      { code: 'custom', message: code, path: ['rules', 0, 'config', 'key_by'], input: 'host' },
+    ] as never)).toBe(message)
+  })
+})
+
+describe('ファイルの検証のエラーに、どのルールかを書く（Issue #576 の B3）', () => {
+  const rule = (patch: Record<string, unknown> = {}) => ({
+    name: 'First', rule_type: 'event_score', is_enabled: true, alert_level: 'warning', config: { threshold: 60 }, ...patch,
+  })
+  const message = (...rules: unknown[]) => formatAlertRulesFileParseError(
+    alertRulesFileSchema.safeParse({ format: 'vea-alert-rules', version: 1, rules }).error,
+  )
+
+  it.each([
+    [{ config: { key_by: 'host' } }, '2 件目のルール「Bad」: key_by は "event_type"'],
+    [{ config: { grouping: 'shared' } }, '2 件目のルール「Bad」: grouping は障害パターン'],
+    [{ rule_type: 'event_pattern', config: { cooldown_minutes: 0 } }, '2 件目のルール「Bad」: cooldown_minutes は'],
+    [{ name: 'First' }, '2 件目のルール「First」: ファイル内で同じルール名'],
+    // 形の誤りでは、名前が分からない。
+    [{ alert_level: 'info' }, '2 件目のルール: alert_level は'],
+  ])('%j', (patch, expected) => {
+    expect(message(rule(), rule({ name: 'Bad', ...patch }))).toMatch(new RegExp(`^${expected}`))
+  })
+
+  it('ルールの理由でなければ書かない', () => {
+    expect(formatAlertRulesFileParseError(alertRulesFileSchema.safeParse({ format: 'x', version: 1, rules: [] }).error))
+      .toMatch(/^想定したアラートルールファイルではありません。/)
   })
 })
 

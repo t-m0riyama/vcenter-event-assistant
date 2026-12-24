@@ -130,3 +130,52 @@
 .alert-rule-durations details p {
   margin: var(--spacing-1) 0 0;
 }
+
+/*
+ * アラートの分け方（Issue #576）。追加のフォームでは、しきい値の隣の残りの列を使い、2 段にまたがる（しきい値の下に
+ * 材料の欄が入る）。1 列の幅では、ほかの欄と同じに積む。
+ */
+.alert-rule-key-by {
+  min-inline-size: 0;
+  margin-block-end: var(--spacing-2);
+}
+
+@media (min-width: 600px) {
+  /* 説明を開いて伸びた分は材料の段に回し、しきい値と材料の間を空けない。 */
+  .alert-rules-form:has(> .alert-rule-key-by) {
+    grid-template-rows: auto auto 1fr;
+  }
+
+  .alert-rules-form .alert-rule-key-by {
+    grid-column: span 2;
+    grid-row: span 2;
+  }
+}
+
+.alert-rule-key-by select {
+  max-inline-size: 100%;
+}
+
+/* App.css の .hint は後から読まれるので、包みのクラスを添えて上書きする。 */
+.alert-rule-key-by .hint {
+  margin: var(--spacing-1) 0 0;
+}
+
+/* 保存すると起きることの注意。 */
+.alert-rule-key-by .alert-rule-key-by__switch {
+  color: var(--color-warning-text);
+}
+
+.alert-rule-key-by summary {
+  cursor: pointer;
+  inline-size: fit-content;
+}
+
+.alert-rule-key-by details p,
+.alert-rule-key-by details ul {
+  margin: var(--spacing-1) 0 0;
+}
+
+.alert-rule-key-by details ul {
+  padding-inline-start: var(--spacing-4);
+}
