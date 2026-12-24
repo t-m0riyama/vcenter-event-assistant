@@ -14,17 +14,20 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import delete, select, text, update
+from sqlalchemy import event as sql_event
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from vcenter_event_assistant.collectors.storage_mounts import MountDatastore, MountHost, StorageMountRead
 from vcenter_event_assistant.collectors.storage_paths import MountReading
 from vcenter_event_assistant.db import session as db
 from vcenter_event_assistant.db.models import (
+    AlertEventPatternUnit,
     AlertHistory,
     AlertNotificationOutbox,
     AlertRule,
     AlertState,
     Base,
+    EventRecord,
     InventoryEntityState,
     InventoryObject,
     InventoryStorageSyncState,
@@ -741,13 +744,129 @@ async def test_pending_and_stale_rows_are_closed_too_and_fire_again_when_enabled
     assert await world.history() == ["firing", "stale", "firing", "firing"]
 
 
-async def test_rows_left_by_another_rule_type_are_closed(world: World) -> None:
-    """読み込みで種類を変えたルールに残った行。種別ごとの ``event_score`` の行は対象の列を持たない。"""
+# --- 読み込みで種類を変えたルールに残る行（PR C1c） ---
+
+ENTITY_SCORE = ("event_score", {"threshold": 60, "key_by": "entity"})
+OTHER_TYPES = {
+    "metric": ("metric_threshold", {"metric_key": "host.cpu.usage_pct", "threshold": 90}),
+    "pattern": ("event_pattern", {}),
+    "pattern-ids": ("event_pattern", {"pattern_ids": ["apd-timeout"]}),
+    "pattern-shared": ("event_pattern", {"grouping": "shared"}),
+    "score": ("event_score", {"threshold": 60}),
+}
+
+
+async def _import_rule(open_client, rule_type: str, config: dict) -> None:
+    """設定の読み込み（上書き）でルールを変える。"""
+    rule = {"name": "状態", "rule_type": rule_type, "is_enabled": True, "alert_level": "warning", "config": config}
+    async with open_client("admin", username=uuid4().hex) as client:
+        response = await client.post(
+            "/api/alerts/rules/import",
+            json={"rules": [rule], "overwrite_existing": True},
+        )
+    assert response.status_code == 200, response.text
+
+
+async def _leave_rows(world: World, left: str) -> None:
+    """評価を流して、対象を列に持つ行を残す。"""
+    if left == "score-firing":
+        await world.rule(rule_type=ENTITY_SCORE[0], config=ENTITY_SCORE[1])
+        async with session_scope() as session:
+            session.add_all([
+                EventRecord(vcenter_id=VC, occurred_at=world.now, event_type="vim.event.X", message="m", vmware_key=key,
+                            notable_score=80, entity_moid=moid, entity_name=None)
+                for key, moid in enumerate((HOST, None), 1)
+            ])
+        assert await world.evaluate() == (2, 0)
+    elif left == "state-pending":
+        await world.observe("time_skew", "M")
+        await world.evaluate()
+    else:
+        await world.fire()
+        if left == "state-stale":
+            await world.evaluate(30)
+    assert {row.state for row in (await world.states()).values()} == {left.partition("-")[2]}
+
+
+@pytest.mark.parametrize(("left", "target"), [
+    *((left, target) for left in ("state-firing", "state-stale", "state-pending", "score-firing") for target in OTHER_TYPES),
+    *((f"state-{state}", "score-entity") for state in ("firing", "stale", "pending")),
+    ("score-firing", "state"),
+])
+async def test_rows_with_a_target_are_closed_when_the_rule_type_changes(
+    world: World, open_client, left: str, target: str,
+) -> None:
+    await _leave_rows(world, left)
+    before, mails = await world.states(), await world.mails()
+    types = OTHER_TYPES | {"score-entity": ENTITY_SCORE, "state": ("entity_state", {"conditions": ["time_skew"]})}
+    await _import_rule(open_client, *types[target])
+
+    _, resolutions = await world.evaluate()
+    rows = {key: row for key, row in (await world.states()).items() if key in before}
+    # 種別ごとの event_score では、窓の中のイベントが新しい鍵で発火する。元の鍵の知らせだけを見る
+    new_mails = [mail for mail in (await world.mails())[len(mails):] if any(key in mail[1] for key in before)]
+    assert ({row.state for row in rows.values()}, new_mails) == ({"resolved"}, [])
+    assert resolutions == (0 if left == "state-pending" else len(before))
+    # 発火を知らせたメールには開いたまま。履歴の行は作らない
+    assert {key: row.open_targets for key, row in rows.items()} == {key: row.open_targets for key, row in before.items()}
+    assert {key: row.notify_seq for key, row in rows.items()} == {key: row.notify_seq + 1 for key, row in before.items()}
     async with session_scope() as session:
-        session.add(AlertState(rule_id=world.rule_id, state="firing", context_key="vim.event.X", fired_at=world.now))
-    await world.observe("time_skew", "N")
-    assert await world.evaluate() == (0, 1)
-    assert (await world.state()).state == "resolved" and await world.history() == []
+        history = await session.scalars(select(AlertHistory).where(AlertHistory.context_key.in_(before)))
+        assert len(history.all()) == (0 if left == "state-pending" else len(mails))
+        # まとめるルールが、閉じた行を障害パターンの単位として読まない
+        assert (await session.scalars(select(AlertEventPatternUnit))).all() == []
+
+    assert (await world.evaluate())[1] == 0
+    again = await world.states()
+    assert {key: again[key].notify_seq for key in rows} == {key: row.notify_seq for key, row in rows.items()}
+
+
+async def test_pending_left_behind_does_not_fire_on_the_first_observation(world: World, open_client) -> None:
+    """別の種類にして戻したルールは、前の 1 回目の観測を数えない。"""
+    await _leave_rows(world, "state-pending")
+    await _import_rule(open_client, *OTHER_TYPES["pattern-ids"])
+    await world.evaluate(10)
+    await _import_rule(open_client, "entity_state", {"conditions": ["time_skew"]})
+    await world.observe("time_skew", "M")
+    assert await world.evaluate(10) == (0, 0)
+    assert (await world.state()).state == "pending"
+
+
+@pytest.mark.parametrize("target", ["state", "score-entity"])
+async def test_rows_without_a_target_are_closed_when_the_rule_type_changes(world: World, open_client, target: str) -> None:
+    """逆向き。メトリクス・障害パターン・種別ごとの ``event_score`` の行は、対象の列を持たない。"""
+    keys = {"vim.event.X": "firing", f"{VC}:{HOST}": "stale", f"{VC}:host-2": "firing", f"{VC}:{HOST}:apd": "firing"}
+    async with session_scope() as session:
+        session.add_all([
+            AlertState(rule_id=world.rule_id, state=state, context_key=key, fired_at=world.now) for key, state in keys.items()
+        ])
+    types = {"score-entity": ENTITY_SCORE, "state": ("entity_state", {"conditions": ["time_skew"]})}
+    await _import_rule(open_client, *types[target])
+    assert await world.evaluate() == (0, 4)
+    assert {row.state for row in (await world.states()).values()} == {"resolved"} and await world.history() == []
+
+
+@pytest.mark.parametrize("target", OTHER_TYPES)
+async def test_rules_without_target_rows_read_the_rows_once_and_write_nothing(world: World, target: str) -> None:
+    """今の種類だけの環境では、始末のための問い合わせも書き込みも増えない。"""
+    rule_type, config = OTHER_TYPES[target]
+    await world.rule(rule_type=rule_type, config=config)
+    # どの種類も自分から変えない、解消済みの行
+    async with session_scope() as session:
+        session.add(AlertState(rule_id=world.rule_id, state="resolved", context_key=f"{VC}:{HOST}", fired_at=world.now))
+    statements: list[str] = []
+    engine = db._session_factory.kw["bind"].sync_engine
+
+    def record(conn, cursor, statement, *_) -> None:
+        statements.append(statement)
+
+    sql_event.listen(engine, "before_cursor_execute", record)
+    try:
+        assert await world.evaluate() == (0, 0)
+    finally:
+        sql_event.remove(engine, "before_cursor_execute", record)
+    assert sum("FROM alert_states" in statement for statement in statements) == 1
+    assert not any(statement.lstrip().startswith(("UPDATE", "INSERT", "DELETE")) for statement in statements)
 
 
 async def test_removed_host_with_leftover_rows_does_not_become_pending(world: World) -> None:

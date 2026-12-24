@@ -19,10 +19,8 @@ from vcenter_event_assistant.services.alerting.alert_eval_event_score_config imp
     merge_latest_qualifying_by_event_type,
     parse_event_score_rule_config,
 )
-from vcenter_event_assistant.services.alerting.alert_eval_event_score_entity import (
-    close_rows_silently,
-    evaluate_by_entity,
-)
+from vcenter_event_assistant.services.alerting.alert_eval_event_score_entity import evaluate_by_entity
+from vcenter_event_assistant.services.alerting.notify_rules import close_target_rows
 
 logger = logging.getLogger("vcenter_event_assistant.services.alerting.alert_eval")
 
@@ -102,10 +100,7 @@ async def evaluate_event_score_rule(
 
         res = await session.execute(select(AlertState).where(AlertState.rule_id == rule.id))
         states = {state.context_key: state for state in res.scalars().all()}
-        # 対象ごとから種別ごとに戻したルールの、対象ごとの行（``vcenter_id`` がある）を閉じる。
-        resolutions = await close_rows_silently(deps, session, rule, [
-            state for state in states.values() if state.vcenter_id is not None and state.state == "firing"
-        ])
+        resolutions = await close_target_rows(deps, session, rule, states)
 
         for event_type, last_at in merged.items():
             last_at = as_utc(last_at)

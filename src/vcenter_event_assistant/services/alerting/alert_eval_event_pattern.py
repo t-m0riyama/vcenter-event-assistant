@@ -35,6 +35,7 @@ from vcenter_event_assistant.services.alerting.alert_eval_common import (
     event_pattern_scope_key,
     parse_event_pattern_context_key,
 )
+from vcenter_event_assistant.services.alerting.notify_rules import close_target_rows
 from vcenter_event_assistant.services.event_patterns import grouping as event_grouping
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
@@ -286,7 +287,8 @@ async def _read_units(
     """単位を読む。無い単位は、``host`` のルールだったときのホストの鍵の行から起こす（送り直さない）。
 
     起こした単位は、元のホストの鍵の行に写したことにする。打ち切りで検知が無いパターンは鍵を割り当て直さないので、
-    この行が発火中のまま残り、その手動の解消が単位に届くようにする。
+    この行が発火中のまま残り、その手動の解消が単位に届くようにする。対象を列に持つ行は、鍵の形が同じでも
+    障害パターンの行ではない（種類を変えたルールに残った行）ので、起こさない。
     """
     units = {
         unit.context_key: unit
@@ -295,7 +297,7 @@ async def _read_units(
         )
     }
     for key, row in states.items():
-        if key not in units and _is_host_key(key) and row.state in ("firing", "resolved"):
+        if row.vcenter_id is None and key not in units and _is_host_key(key) and row.state in ("firing", "resolved"):
             unit = units[key] = AlertEventPatternUnit(rule_id=rule.id, context_key=key, group_key=key)
             _copy_state(row, unit)
             session.add(unit)
@@ -418,12 +420,13 @@ async def evaluate_event_pattern_rule(
             state.context_key: state
             for state in await session.scalars(select(AlertState).where(AlertState.rule_id == rule.id))
         }
+        closed = await close_target_rows(deps, session, rule, states)
         if grouping == "shared":
             firings, resolutions = await _evaluate_shared(
                 deps, session, rule, states, by_key, detections, now, cooldown, resolvable,
             )
             await deps.persist_pending(session)
-            return firings, resolutions
+            return firings, resolutions + closed
 
         restored = await _restore_host_rows(session, rule, states, now)
 
@@ -448,7 +451,7 @@ async def evaluate_event_pattern_rule(
                 deps.queue_notify(rule, state, {"details": details})
         await deps.persist_pending(session)
 
-    return len(notified), resolutions + restored
+    return len(notified), resolutions + restored + closed
 
 
 async def _evaluate_shared(

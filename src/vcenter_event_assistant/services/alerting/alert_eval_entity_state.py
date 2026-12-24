@@ -28,7 +28,7 @@ from vcenter_event_assistant.services.alerting.alert_eval_common import (
 )
 from vcenter_event_assistant.services.alerting.notify_rules import (
     FiringCandidate,
-    close_silently,
+    close_rows_silently,
     register_closing,
     register_firings,
     stale_already_notified,
@@ -202,13 +202,11 @@ async def _evaluate(
     states = await _read_states(
         session, rule, [key for key, (_, seen) in units.items() if seen.judgement is StateJudgement.MET],
     )
-    resolutions = 0
     # 判定の対象から外れた行を、先に知らせずに解消する。後にすると、不明として ``stale`` を知らせてしまう。
     # 種類を変えたルールに残った、対象を列に持たない行もここで閉じる。
-    for key, state in states.items():
-        if state.state != "resolved" and key not in units:
-            resolutions += state.state != "pending"
-            await close_silently(deps, session, rule, state, extra_context={})
+    resolutions = await close_rows_silently(
+        deps, session, rule, [state for key, state in states.items() if key not in units],
+    )
 
     firing: list[FiringCandidate] = []
     going_stale: list[tuple[AlertState, str, timedelta]] = []

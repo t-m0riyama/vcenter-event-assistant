@@ -1097,3 +1097,15 @@ async def test_metric_duration_error_details(client: AsyncClient, monkeypatch, r
         "/api/alerts/rules/import", json={"rules": [{**base, "name": "imported", "config": config}]},
     )
     assert [(r.status_code, r.json()["detail"]) for r in (created, patched, imported)] == [(422, detail)] * 3
+
+
+@pytest.mark.asyncio
+async def test_update_cannot_change_the_rule_type(client: AsyncClient) -> None:
+    """種類を変える道は、読み込みの上書きだけ（残った行の始末は評価が行う。Issue #576 の PR C1c）。"""
+    rule = (await client.post("/api/alerts/rules", json={
+        "name": "種類", "rule_type": "entity_state", "is_enabled": True, "alert_level": "warning",
+        "config": {"conditions": ["time_skew"]},
+    })).json()
+    path, body = f"/api/alerts/rules/{rule['id']}", {"revision": rule["revision"], "rule_type": "metric_threshold"}
+    assert (await client.patch(path, json=body)).json()["rule_type"] == "entity_state"
+    assert (await client.put(path, json=body)).status_code == 405

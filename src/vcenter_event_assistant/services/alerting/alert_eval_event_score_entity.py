@@ -7,7 +7,7 @@ vCenter・主な対象・イベントの種別の組ごとに 1 行を持つ。�
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import UUID
@@ -28,7 +28,11 @@ from vcenter_event_assistant.services.alerting.alert_eval_event_score_config imp
     EventScoreEvalConfig,
     event_eval_window_start,
 )
-from vcenter_event_assistant.services.alerting.notify_rules import FiringCandidate, close_silently, register_firings
+from vcenter_event_assistant.services.alerting.notify_rules import (
+    FiringCandidate,
+    close_rows_silently,
+    register_firings,
+)
 
 # ``timedelta`` で表せる最大の分。API は再通知の間隔の上限を決めていないので、超えたらここまでに丸める。
 _MAX_COOLDOWN_MINUTES = timedelta.max // timedelta(minutes=1)
@@ -88,9 +92,12 @@ async def _latest_events(
 
 
 async def _read_states(session: AsyncSession, rule: AlertRule, keys: Iterable[str]) -> dict[str, AlertState]:
-    """発火中の行と、``keys`` の行。解消した行は通知履歴の保持期間まで残るので、全部は読まない。"""
+    """解消していない行（種類を変えたルールに残った ``stale``・``pending`` を含む）と、``keys`` の行。
+
+    解消した行は通知履歴の保持期間まで残るので、全部は読まない。
+    """
     rows = await session.scalars(
-        select(AlertState).where(AlertState.rule_id == rule.id, AlertState.state == "firing").order_by(AlertState.id)
+        select(AlertState).where(AlertState.rule_id == rule.id, AlertState.state != "resolved").order_by(AlertState.id)
     )
     states = {row.context_key: row for row in rows}
     for batch in chunks([key for key in keys if key not in states], IN_CHUNK_SIZE):
@@ -99,15 +106,6 @@ async def _read_states(session: AsyncSession, rule: AlertRule, keys: Iterable[st
         )
         states.update((row.context_key, row) for row in rows)
     return states
-
-
-async def close_rows_silently(
-    deps: AlertEvaluationDeps, session: AsyncSession, rule: AlertRule, rows: Collection[AlertState],
-) -> int:
-    """発火中の行を、知らせずに解消する。鍵の切り替えで形が合わなくなった行と、窓からイベントが消えた行。"""
-    for row in rows:
-        await close_silently(deps, session, rule, row, extra_context={})
-    return len(rows)
 
 
 def _candidate(
@@ -147,7 +145,7 @@ async def evaluate_by_entity(
         # 種別ごとの行（``vcenter_id`` が NULL）は、鍵の形が合わなくなった行として同じく閉じる。
         resolutions = await close_rows_silently(
             deps, session, rule,
-            [row for key, row in states.items() if row.state == "firing" and (row.vcenter_id is None or key not in units)],
+            [row for key, row in states.items() if row.vcenter_id is None or key not in units],
         )
 
         # 最後に数えたイベントより新しいイベントがあるものだけ（Issue #698 と同じ基準）。
