@@ -93,12 +93,15 @@ it('shows the condition of alerts that keep their target in columns, and nothing
     alert(),
     alert({ rule_id: 2, rule_name: 'スコア', rule_type: 'event_score', context_key: `${VC}:host-10:HostEvent`, condition: 'HostEvent' }),
     alert({ rule_id: 2, rule_name: 'スコア', rule_type: 'event_score', context_key: `${VC}:host-10:OtherEvent`, condition: 'OtherEvent' }),
+    alert({ rule_id: 3, rule_name: '期限', rule_type: 'entity_state', context_key: `${VC}:host-10:host_certificate`, condition: 'host_certificate', stage: 'expired' }),
   ] } })
   const { container } = renderSection()
   const row = (await within(alertsRegion()).findByText('HostEvent')).closest('tr')!
   expect(within(row).getByText('イベントスコア')).toBeInTheDocument()
   expect(within(alertsRegion()).getByText('OtherEvent')).toBeInTheDocument()
-  expect(container.querySelectorAll('.entity-alarms__condition')).toHaveLength(2)
+  expect(container.querySelectorAll('.entity-alarms__condition')).toHaveLength(3)
+  const state = within(alertsRegion()).getByText('ホストの証明書の期限（期限切れ）').closest('td')!
+  expect(state).toHaveTextContent(/^状態と期限/)
 })
 
 it('links current alarm rows to the timeline by moid only', async () => {

@@ -7,6 +7,7 @@ import { TimelineLink } from '../../components/TimelineLink'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
 import { AlarmHistory } from '../alarms/AlarmHistory'
+import { alertConditionText, STATE_RULE_TYPE_LABEL } from '../../alerts/stateConditions'
 import { CurrentAlarms } from '../alarms/AlarmPanels'
 import { LEVEL_BADGE_CLASS, LEVEL_LABELS } from '../timeline/timelineLabels'
 import type { EntitySectionProps } from './entitySections'
@@ -17,7 +18,7 @@ const RULE_TYPE_LABELS: Record<string, string> = {
   event_pattern: '障害パターン',
   // 対象ごとに発火する設定（Issue #576）の行だけが、対象の画面に出る
   event_score: 'イベントスコア',
-  entity_state: 'ホストの状態',
+  entity_state: STATE_RULE_TYPE_LABEL,
 }
 
 /** クラスタとネットワークには指標が無い（計画書 4.0）。区画が空でも収集の不具合と読み違えないよう添える */
@@ -81,7 +82,7 @@ function FiringAlerts({ vcenterId, moid, active, refreshRevision, onCount }: {
                     <td>{alert.rule_name}</td>
                     <td>
                       {RULE_TYPE_LABELS[alert.rule_type] ?? alert.rule_type}
-                      {alert.condition && <div className="hint entity-alarms__condition">{alert.condition}</div>}
+                      {alert.condition && <div className="hint entity-alarms__condition">{alertConditionText(alert)}</div>}
                     </td>
                     <td>{formatIsoInTimeZone(alert.fired_at, timeZone)}</td>
                     <td>

@@ -257,7 +257,7 @@ describe('まとめた知らせと行き先', () => {
     const conditionOnly = poll(attention(8, null, [
       fired(8, { rule_type: 'entity_state', entity_moid: null, entity_name: null, condition: 'vcenter_certificate' }),
     ], []))!
-    expect(conditionOnly.body).toBe('vcenter_certificate')
+    expect(conditionOnly.body).toBe('vCenter の証明書の期限')
   })
 
   it('重大アラーム 1 件はアラームの名前と対象で、起点付きのタイムラインへ', () => {

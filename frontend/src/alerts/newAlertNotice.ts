@@ -25,6 +25,7 @@ import {
   type AlarmMark,
   type CountResult,
 } from './newAlertCount'
+import { alertConditionText } from './stateConditions'
 
 export { NEW_ALERT_NOTIFIED_KEY }
 export const DESKTOP_NOTIFICATION_ENABLED_KEY = 'vea.desktop_notifications_enabled'
@@ -40,7 +41,7 @@ export type NewAlertNotification = { title: string; body: string; tag: string; h
 
 function firedTarget(row: FiredRow): string {
   // 対象を列に持つ行（Issue #576）の鍵は UUID を含むので、名前が無ければ条件を出す
-  return row.scope_name || row.target_label || row.entity_name || row.condition || row.context_key
+  return row.scope_name || row.target_label || row.entity_name || alertConditionText(row) || row.context_key
 }
 
 function firedName(row: FiredRow): string {

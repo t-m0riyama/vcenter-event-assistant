@@ -176,7 +176,7 @@ describe('対処が必要なもの（Issue #542）', () => {
       { ...row, rule_id: 9, rule_name: '切断', rule_type: 'event_score', context_key: `${VC}:host-1:HostEvent`,
         entity_moid: 'host-1', entity_name: 'esx01', target_label: 'esx01（vc-a）', condition: 'HostEvent' },
       { ...row, rule_id: 10, rule_name: '期限', rule_type: 'entity_state', context_key: `${VC}::vcenter_certificate`,
-        entity_moid: null, entity_name: null, target_label: 'vc-a の証明書', condition: 'vcenter_certificate', stage: 'near' },
+        entity_moid: null, entity_name: null, target_label: 'vc-a の証明書', condition: 'vcenter_certificate', stage: 'expiring' },
     ] } })
     render(tree())
     const alerts = card('発火中のアラート')
@@ -184,6 +184,7 @@ describe('対処が必要なもの（Issue #542）', () => {
     expect(named).toHaveTextContent('切断・esx01')
     expect(linkParams(named).get('entity_moid')).toBe('host-1')
     expect(within(alerts).getByText(/・HostEvent$/)).toBeInTheDocument()
+    expect(within(alerts).getByText(/・vCenter の証明書の期限（期限が近い）$/)).toBeInTheDocument()
     const nameless = within(alerts).getByRole('link', { name: /^期限（vc-a の証明書・/ })
     // 表記は対象の名前ではないので、絞り込みには使わない
     expect(linkParams(nameless).get('vcenter_id')).toBe(VC)
