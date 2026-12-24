@@ -3,7 +3,8 @@
 対象と条件の組ごとに 1 行を持つ。判定は ``entity_state_alert_source`` が、該当・非該当・不明の 3 つで返す。時刻の差・NTP・
 届かないマウント・センサー（段の黄 → 赤を含む）は、発火も解消も **2 回続けた観測**で同じ判定になってから行う。証明書とライセンスの期限は、日付を読めれば 1 回で
 決め、段（近い → 切れた）が進んだらもう一度知らせる。例外は、日付の無いホストの証明書の該当と、ライセンスの解消・段の戻り。
-不明では何も変えず、続けば ``stale`` にする。行は ``notify_rules`` の関数だけで変える（版の比較をすり抜けないため）。
+不明では何も変えず、続けば ``stale`` にする。例外はセンサーで、``stale`` の間に、読めた範囲に該当が無ければ段を消し、次の該当を
+もう一度知らせる（状態の分からないセンサーが残るホストは、解消できないため）。行は ``notify_rules`` の関数だけで変える（版の比較をすり抜けないため）。
 """
 
 from __future__ import annotations
@@ -177,7 +178,7 @@ def _expiry_text(condition: str, seen: ConditionState, days: int) -> str:
 def _sensor_text(seen: ConditionState, level: SensorStage) -> str:
     """センサーの本文。名前にはシリアル番号が入りうるので、種類と件数だけを書く。
 
-    非該当は、直ったときのほか、そのセンサーが記録から消えたときや、重さの設定を変えたときにも起きるので、直ったとは書かない。
+    非該当は、直ったときのほか、そのセンサーが記録から消えたときにも起きるので、直ったとは書かない。
     """
     counts = seen.sensors
     if seen.judgement is not StateJudgement.MET:
@@ -188,7 +189,7 @@ def _sensor_text(seen: ConditionState, level: SensorStage) -> str:
         f"{_SENSOR_KIND_LABELS[kind]}{'（ハードウェアの状態）' if hardware else ' '}{total} 件" for hardware, kind, total in counts.kinds
     )
     if counts.unknown:
-        text += f"\nほかに、状態の分からないものが {counts.unknown} 件あります"
+        text += f"\n状態の分からないセンサーが {counts.unknown} 件あります。この状態が残る間は、回復を知らせられません"
     return text
 
 
@@ -289,6 +290,14 @@ def _stage_advanced(before: str | None, after: str | None) -> bool:
     return _STAGE_RANKS.get(after or "", 0) > _STAGE_RANKS.get(before or "", 0)
 
 
+def _is_below_level(state: AlertState, level: SensorStage) -> bool:
+    """センサーの行の段が、ルールの重さより軽いか。重さを黄から赤に変えた後の、黄の行。"""
+    return (
+        state.condition == SENSOR_CONDITION and state.stage in SENSOR_STAGES
+        and _STAGE_RANKS[state.stage] < _STAGE_RANKS[level]
+    )
+
+
 def _label(seen: ConditionState, entity_name: str | None) -> str:
     """件名などに出す表記。moid の無い対象は、割り当て先の名前か vCenter の名前だけにする。"""
     assignee = seen.assignee if seen.assignee_kind != "vcenter" else None
@@ -350,6 +359,13 @@ async def _evaluate(
             keep_unknown(state, LICENSE_CONDITION)  # 一覧がそろっていないので、割り当てが外れたのかは分からない
         else:
             gone.append(state)
+    # 重さを黄から赤に変えたときの黄の行も、条件から外したときと同じく閉じる。``pending`` は、今回が赤でも閉じ、下で 1 回目から
+    # 数え直す（黄の 1 回目を、赤の 1 回目にしないため）。発火中で今回が赤なら、段の進みとして扱う。
+    gone += [
+        state for key, state in states.items()
+        if key in units and _is_below_level(state, sensor_level)
+        and (state.state == "pending" or units[key][1].judgement is not StateJudgement.MET)
+    ]
     resolutions = await close_rows_silently(deps, session, rule, gone)
 
     for key, (unit, seen) in units.items():
@@ -362,6 +378,10 @@ async def _evaluate(
         label = _label(seen, name)
         if seen.judgement is StateJudgement.UNKNOWN or _is_before_the_record(state, seen):
             keep_unknown(state, condition, seen.last_expiry)
+            if state.state == "stale" and seen.absent and not _is_before_the_record(state, seen):
+                # 次の該当が、段の進みとして知らせる対象になる。1 回の観測で決めてよいのは、もう ``stale`` を知らせていて、
+                # 発火には 2 回続けた該当が別に要るため。誤っても、増えるのは発火の 1 通だけで、回復にはならない。
+                await _write_changes(session, state, {"stage": None})
             continue
 
         # 期限は時刻が進むだけで揺れないので、1 回の観測で決める。例外は 2 つ。ホストの証明書の日付が無く、vCenter の
@@ -385,14 +405,15 @@ async def _evaluate(
             if condition == SENSOR_CONDITION and advanced and not _is_stage_candidate(state):
                 first = None
             confirmed = first is not None and _is_next_observation(state, seen)
-            # 分からないものが残る回は、重いものが無くなった証拠にはならない。進むほうは、読めたものだけで決まる。
+            # 読めないものが残る回は、重いものが無くなった証拠にはならない。進むほうは、読めたものだけで決まる。センサーでは、
+            # 状態の分からない要素だけなら戻す（戻さないと、それが残るホストで、2 回目からの赤を知らせられないため）。
             doubtful = seen.partly_unknown and not advanced
             if (
                 state.state in ("firing", "stale") and stage != state.stage and not stage_at_once
                 and (doubtful or not confirmed)
             ):
                 # 1 回目では、段を進めも戻しもしない（戻すと、読めたときに「切れた」をもう一度知らせてしまう）。読めない
-                # ライセンスやセンサーが残る回は、段の戻りの 1 回目にも数えない。
+                # ライセンスや、返らなかったセンサーが残る回は、段の戻りの 1 回目にも数えない。
                 assert seen.observed_at is not None
                 since = as_utc(first) if first else seen.observed_at + _STAGE_CANDIDATE_MARK
                 await _write_changes(session, state, {
@@ -423,7 +444,7 @@ async def _evaluate(
                 **observed, "state": "resolved", "resolved_at": now, "candidate_since": None,
             })
         elif state.state in ("firing", "stale"):
-            # 解消するまでは段を残す（消すと、該当に戻ったときに、段が進んだとみなしてもう一度知らせてしまう）。
+            # 解消するまでは段を変えない（消すと、該当に戻ったときに、段が進んだとみなしてもう一度知らせてしまう）。
             if (state.candidate_since is None or _is_stage_candidate(state)) and not resolved_at_once:
                 await write_state(session, state, {
                     **observed, "stage": state.stage, "candidate_since": seen.observed_at,

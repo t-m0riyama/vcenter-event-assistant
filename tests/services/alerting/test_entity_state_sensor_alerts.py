@@ -52,6 +52,7 @@ from vcenter_event_assistant.services.entity_state_judgement import StateJudgeme
 G, Y, R, U = "green", "yellow", "red", "unknown"
 EMPTY = "empty"  # 応答はあるが、センサーが 0 件
 YELLOW = {"conditions": ["sensor"], "sensor_level": "yellow"}
+RED = {"conditions": ["sensor"], "sensor_level": "red"}
 
 
 def reading(
@@ -176,7 +177,8 @@ SEQUENCES = [
 READINGS = {
     "R": reading({"id:1": R, "id:2": G}, {"1": G}), "G": reading({"id:1": G, "id:2": G}, {"1": G}),
     "Y": reading({"id:1": Y, "id:2": G}, {"1": G}), "U": CARRIED, "0": EMPTY,
-    "X": reading({"id:1": U, "id:2": G}, {"1": G}),
+    "X": reading({"id:1": U, "id:2": G}, {"1": G}), "A": reading({"id:1": U, "id:2": U}, {"1": U}),
+    "H": reading(None, {"1": G}), "D": reading({"id:1": G}, {"1": G}, dropped=3), "B": reading({"id:1": Y, "id:2": U}, {"1": G}),
 }
 
 
@@ -236,8 +238,8 @@ async def test_stage_transitions(world: World) -> None:
         assert ((await world.state()).stage, await rows(world)) == (stage, history), steps
 
 
-async def test_unknown_sensor_does_not_hide_a_worse_one_but_keeps_the_stage(world: World) -> None:
-    """いつも ``unknown`` のセンサーがあっても、赤への進みは知らせる。段の戻りは決めない（赤が読めなくなっただけかもしれない）。"""
+async def test_unknown_sensor_does_not_hide_a_worse_one(world: World) -> None:
+    """いつも ``unknown`` のセンサーがあっても、赤への進みは 2 回目からも知らせる。読めた範囲に赤が無ければ、段は黄に戻す。"""
     await world.rule(config=YELLOW)
 
     def beside_unknown(health: str) -> dict:
@@ -247,21 +249,108 @@ async def test_unknown_sensor_does_not_hide_a_worse_one_but_keeps_the_stage(worl
     assert await rows(world) == [FY]
     await play(world, beside_unknown(R))
     assert await rows(world) == [FY, F]
-    assert "ほかに、状態の分からないものが 1 件あります" in (await world.mails())[-1][1]
-    await play(world, *map(beside_unknown, (Y, Y, Y, R, R)))
+    assert "状態の分からないセンサーが 1 件あります。この状態が残る間は、回復を知らせられません" in (await world.mails())[-1][1]
+    await play(world, *map(beside_unknown, (Y, R, Y, R)))  # 黄が 1 回だけでは戻さない
     assert (await rows(world), (await world.state()).stage) == ([FY, F], R)
+    await play(world, *map(beside_unknown, (Y, Y, Y, R, R)))
+    assert (await rows(world), (await world.state()).stage) == ([FY, F, F], R)
 
 
-async def test_host_with_a_permanent_unknown_sensor_does_not_recover(world: World) -> None:
-    """計画書 6.3 で確かめるとした点。赤が緑に戻っても、``unknown`` が残る間は回復を知らせず ``stale`` になる。
+@pytest.mark.parametrize("left", [
+    reading({"id:1": Y}, {"1": G}, dropped=3),  # 上限を超えて、記録しなかった要素がある
+    reading(None, {"1": Y}),  # 赤だったセンサーは持ち越し
+])
+async def test_stage_does_not_go_back_while_something_was_not_read(world: World, left: dict) -> None:
+    """赤が、記録しなかったか読めなかった要素の中に残っているかもしれないので、段を戻さない（戻すと、赤をもう一度知らせる）。"""
+    await world.rule(config=YELLOW)
+    red = reading({"id:1": R}, {"1": G})
+    await play(world, red, red, left, left, red, red)
+    assert (await rows(world), (await world.state()).stage) == ([F], R)
 
-    **限界:** その後に再び赤になっても、``stale`` から戻るだけなので知らせない。
-    """
+
+# --- 回復を決められないホストの、2 回目からの赤 ---
+
+
+async def test_host_with_a_permanent_unknown_sensor_is_told_again(world: World) -> None:
+    """計画書 6.3 で確かめるとした点。赤が緑に戻っても、``unknown`` が残る間は回復を知らせず ``stale`` になる。再び赤になれば知らせる。"""
     await world.rule(config={"conditions": ["sensor"]})
-    await play(world, *(reading({"id:1": health, "id:9": U}) for health in (R, R, G, G, G, G, R, R)))
-    assert (await rows(world), (await world.state()).state) == ([F, S], "firing")
-    await play(world, reading({"id:1": G, "id:9": G}), reading({"id:1": G, "id:9": G}))
-    assert await rows(world) == [F, S, OK]
+    for missing in (U, None):  # None は、``healthState``（型では任意）の無いセンサー
+        await reset(world)
+        await world.rule(config={"conditions": ["sensor"]})
+        for red, history in ((2, [F, S]), (3, [F, S, F, S]), (3, [F, S, F, S, F, S])):
+            await play(world, *(reading({"id:1": health, "id:9": missing}) for health in [R] * red + [G] * 6))
+            assert (await rows(world), (await world.state()).state) == (history, "stale")
+        await play(world, reading({"id:1": G, "id:9": G}), reading({"id:1": G, "id:9": G}))
+        assert (await rows(world))[-2:] == [S, OK]
+
+
+async def test_red_after_an_observation_without_red_while_stale(world: World) -> None:
+    """``stale`` の間に、読めた範囲に赤が無い観測があったときだけ、次の赤を新しい発火として知らせる。"""
+    await world.rule(config={"conditions": ["sensor"]})
+    for steps, state, candidate, stage, history in [
+        ("RRXXXXRRXXXXRR", "firing", False, R, [F, S, F, S, F]),
+        ("RRUUUURR", "firing", False, R, [F, S]),  # 読めない
+        ("RR0000RR", "firing", False, R, [F, S]),  # 0 件
+        ("RRHHHHRR", "firing", False, R, [F, S]),  # 片方のキーは持ち越し
+        ("RRDDDDRR", "firing", False, R, [F, S]),  # 記録しなかった要素がある
+        ("RRAAAARR", "firing", False, R, [F, S]),  # 全部が unknown
+        ("RR____RR", "firing", False, R, [F, S]),  # 同期が止まっている
+        ("RRXRR", "firing", False, R, [F]),
+        ("RRXXX", "stale", False, R, [F, S]),
+        ("RRXXXRR", "firing", False, R, [F, S]),  # ``stale`` にした回の観測は数えない
+        ("RRXXXX", "stale", False, None, [F, S]),
+        ("RRUUUXRR", "firing", False, R, [F, S, F]),
+        ("RRXXXXR", "firing", True, None, [F, S]),  # 赤は 2 回続けて確かめる
+        ("RRXXXXRUR", "firing", False, R, [F, S, F]),
+        ("RRXXXXRGR", "firing", True, None, [F, S]),
+        ("RRXXXXRXXX", "stale", False, None, [F, S]),  # 知らせていない間の ``stale`` は、もう知らせない
+        ("RRXXXXGG", "resolved", False, None, [F, S, OK]),
+        ("RRXXXXRGG", "resolved", False, None, [F, S, OK]),
+    ]:
+        await reset(world)
+        await run(world, steps)
+        row = await world.state()
+        assert (row.state, row.candidate_since is not None, row.stage) == (state, candidate, stage), steps
+        assert await rows(world) == history, steps
+
+
+async def test_old_observation_without_red_is_not_used_after_the_sync_stopped(world: World) -> None:
+    """``stale`` にした回の観測が古くなってから評価しても、段を空にしない。"""
+    await world.rule(config={"conditions": ["sensor"]})
+    await run(world, "RRX")
+    await world.evaluate(40)
+    await world.evaluate(40)
+    assert ((await world.state()).state, (await world.state()).stage) == ("stale", R)
+
+
+@pytest.mark.parametrize("before", [1, 2, 3, 4])
+async def test_carried_red_is_not_an_absence_when_a_save_lands_while_reading(world: World, monkeypatch, before: int) -> None:
+    """``stale`` の間の、段を空にする判定。読む間に保存された回が赤のセンサーを持ち越していたら、赤が無い観測にしない。"""
+    await world.rule(config={"conditions": ["sensor"]})
+    red, green = reading({"id:1": R}, {"1": G}), reading({"id:1": G}, {"1": G})
+    await run(world, "RRUUU")
+    # 評価の前に、赤を読めた回が 1 回保存され、読む間に、センサーを持ち越した回が保存される
+    world.now += timedelta(minutes=5)
+    await save(world, {HOST: red, "host-2": green})
+    world.now += timedelta(minutes=5)
+    partial = reading(None, {"1": U, "2": G})
+    await _evaluate_while_saving(world, monkeypatch, before, lambda: save(world, {HOST: partial, "host-2": green}))
+    assert (await world.state()).stage == R
+    await play(world, partial, red, red)
+    assert ((await world.state()).stage, await rows(world)) == (R, [F, S])
+
+
+async def test_unread_sensors_after_the_vcenter_was_replaced_are_not_an_absence(world: World) -> None:
+    """vCenter が入れ替わって行が消え、センサーを読めない間は、赤が無いとはみなさない（持ち越しの行も無い）。"""
+    await world.rule(config={"conditions": ["sensor"]})
+    red = reading({"id:1": R}, {"1": G})
+    await play(world, red, red)
+    for read in [reading(None, {"1": U, "2": G})] * 5 + [red, red]:
+        world.now += timedelta(minutes=10)
+        await save(world, {HOST: read}, instance="b")
+        await world.evaluate()
+        assert (await world.state()).stage == R
+    assert await rows(world) == [F, S]
 
 
 # --- 重さ ---
@@ -274,10 +363,42 @@ async def test_only_red_by_default_and_yellow_when_chosen(world: World) -> None:
     await world.rule(config=YELLOW)
     await run(world, "YY")
     assert await rows(world) == [FY]
-    # 重さを赤だけに戻すと当たらなくなる。直ったとは書かない
-    await world.rule(config={"conditions": ["sensor"], "sensor_level": "red"})
+    # 重さを赤だけに戻すと、黄は条件から外れる。条件を外したときと同じく、知らせずに解消する
+    await world.rule(config=RED)
     await run(world, "YY")
-    assert await rows(world) == [FY, OK]
+    assert ((await world.state()).state, await rows(world)) == ("resolved", [FY])
+
+
+@pytest.mark.parametrize(("before", "after", "state", "history"), [
+    # 重さを黄から赤に変える前と後の観測（B は、黄と unknown）
+    ("YY", "G", "resolved", [FY]),
+    ("YY", "BBBB", "resolved", [FY]),  # ``unknown`` があっても、``stale`` を知らせずに解消する
+    ("YY", "UUUU", "resolved", [FY]),
+    ("YYUUU", "Y", "resolved", [FY, SY]),
+    ("YY", "R", "firing", [FY]),
+    ("YY", "RR", "firing", [FY, F]),
+    ("YY", "RG", "resolved", [FY]),  # 赤は 1 回だけで、まだ知らせていない
+    ("YYRR", "GG", "resolved", [FY, F, OK]),  # 赤で知らせた行は、今までどおり回復を知らせる
+    ("Y", "Y", "resolved", []),
+    ("Y", "U", "resolved", []),
+    ("Y", "R", "pending", []),  # 黄の 1 回目を、赤の 1 回目に数えない
+    ("Y", "RR", "firing", [F]),
+    ("R", "R", "firing", [F]),
+])
+async def test_raising_the_level_closes_the_yellow_rows_silently(
+    world: World, before: str, after: str, state: str, history: list[str],
+) -> None:
+    await world.rule(config=YELLOW)
+    await run(world, before)
+    await world.rule(config=RED)
+    await run(world, after)
+    assert ((await world.state()).state, await rows(world)) == (state, history)
+
+
+async def test_recovery_does_not_say_it_was_fixed(world: World) -> None:
+    """非該当は、センサーが記録から消えたときにも起きる。"""
+    await world.rule(config={"conditions": ["sensor"]})
+    await run(world, "RRGG")
     body = (await world.mails())[-1][1]
     assert "赤のセンサーとハードウェアの状態は、記録にありません" in body and "直" not in body
 
@@ -481,6 +602,54 @@ async def test_rows_out_of_scope_are_closed_silently(world: World, change: str, 
         await save(world, {"host-2": reading({"id:1": G})})
     await world.evaluate(10)
     assert ((await world.state()).state, await rows(world)) == ("resolved", before)
+
+
+@pytest.mark.parametrize("state", ["pending", "firing"])
+async def test_host_removed_by_the_inventory_alone_is_closed_silently(world: World, state: str) -> None:
+    """関係の同期がホストを消し、状態の保存がまだで行が残っている間も、対象から外す。"""
+    await world.rule(config={"conditions": ["sensor"]})
+    await run(world, {"pending": "R", "firing": "RR"}[state])
+    before = await rows(world)
+    world.now += timedelta(minutes=5)
+    await world.sync({"host-2": {}}, states=False)
+    async with session_scope() as session:
+        assert await session.scalar(select(InventoryEntityState.id).where(InventoryEntityState.moid == HOST).limit(1))
+    await world.evaluate(5)
+    assert ((await world.state()).state, await rows(world)) == ("resolved", before)
+
+
+async def test_host_that_never_had_a_sensor_is_never_told(world: World) -> None:
+    """持ち越した行の無い、本当の 0 件。赤で発火した行が残っていても、回復とはみなさない。"""
+    await world.rule(config={"conditions": ["sensor"]})
+    empty = {("host.sensors", ""): {"available": True, "dropped": 0}}
+    for read in (EMPTY, empty):
+        await reset(world)
+        await play(world, *[read] * 5)
+        assert (await world.states(), await rows(world)) == ({}, [])
+        await run(world, "RR")
+        async with session_scope() as session:  # 要素の行だけが無くなった
+            await session.execute(delete(InventoryEntityState).where(InventoryEntityState.key != "host.sensors"))
+        await play(world, *[read] * 5)
+        assert ((await world.state()).state, await rows(world)) == ("stale", [F, S])
+
+
+async def test_sensors_are_not_read_without_the_condition(world: World, monkeypatch) -> None:
+    from vcenter_event_assistant.services import entity_state_alert_source as source
+
+    calls: list[str] = []
+    read = source._sensor_hosts
+
+    async def spy(session, vcenter_id, level):
+        calls.append(level)
+        return await read(session, vcenter_id, level)
+
+    monkeypatch.setattr(source, "_sensor_hosts", spy)
+    await world.rule(config={"conditions": ["time_skew"]})
+    await run(world, "R")
+    assert calls == []
+    await world.rule(config=RED)
+    await run(world, "R")
+    assert set(calls) == {R}
 
 
 async def test_failed_sync_and_a_disconnected_host_are_unknown(world: World) -> None:

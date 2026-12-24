@@ -91,8 +91,9 @@ class SensorCounts:
     red: int = 0
     yellow: int = 0
     green: int = 0
-    # 状態の分からない要素と、持ち越した要素。
+    # 状態の分からない要素と、持ち越した要素。``carried`` は、そのうち持ち越したものだけ。
     unknown: int = 0
+    carried: int = 0
     # 指定した重さ以上の要素の種類と数。種類は（ハードウェアの状態か、種類の ID）で、決まった種類でなければ ID は None。
     kinds: tuple[tuple[bool, str | None, int], ...] = ()
 
@@ -110,8 +111,8 @@ class ConditionState:
     observed_at: datetime | None = None
     # マウントの行が 0 件のホストだけ: ホストが残っていると確かめた同期の時刻。
     host_seen_at: datetime | None = None
-    # マウントとセンサーの非該当だけ: 読めていないものがあるかもしれないときの、記録を始めた（やり直した）時刻。これより前に
-    # 判定した行の回復の証拠にはならない。
+    # マウントとセンサーの非該当と、``absent`` のときだけ: 読めていないものがあるかもしれないときの、記録を始めた（やり直した）
+    # 時刻。これより前に判定した行の回復の証拠にはならない。
     recorded_since: datetime | None = None
     skew_seconds: float | None = None
     threshold_seconds: int | None = None
@@ -128,7 +129,10 @@ class ConditionState:
     # センサーだけ: 該当のうち最も重い段と、数。
     stage: SensorStage | None = None
     sensors: SensorCounts = SensorCounts()
-    # ライセンスとセンサーだけ: 同じ割り当て先・ホストに、不明のものが残っている（該当のときも）。
+    # センサーの不明だけ: 分からないのは状態の分からない要素だけで、全部の要素が今回返り、その中に該当が無い。
+    absent: bool = False
+    # ライセンス: 同じ割り当て先に、不明のものが残っている。センサー: 今回返らなかったか、記録しなかった要素がある（状態の
+    # 分からない要素は数えない）。該当のときも入る。
     partly_unknown: bool = False
 
 
@@ -253,19 +257,25 @@ async def read_host_conditions(
             hosts = await _sensor_hosts(session, vcenter_id, sensor_level)
             for moid in (live.keys() | hosts.keys()) - removed:
                 host = hosts.get(moid, _SensorHost())
-                judgement, stage = StateJudgement.UNKNOWN, None
+                judgement, stage, absent = StateJudgement.UNKNOWN, None, False
+                partly_unread = host.counts.carried > 0 or host.dropped != 0
                 if fresh(host.started_at, sync_max_age):
                     judgement, stage = judge_sensors(
                         available=host.available, dropped=host.dropped, red=host.counts.red, yellow=host.counts.yellow,
                         green=host.counts.green, unknown=host.counts.unknown, level=sensor_level,
                     )
+                    absent = (
+                        judgement is StateJudgement.UNKNOWN and host.available is True and not partly_unread
+                        and host.counts.yellow + host.counts.green > 0
+                    )
                 found[vcenter_id, moid, SENSOR_CONDITION, None] = ConditionState(
                     vcenter_name, moid, live.get(moid) or host.name, judgement,
                     observed_at=None if judgement is StateJudgement.UNKNOWN else host.started_at,
                     recorded_since=(
-                        host.first_success_at if judgement is StateJudgement.NOT_MET and host.keys < len(_SENSOR_KEYS) else None
+                        host.first_success_at
+                        if (judgement is StateJudgement.NOT_MET or absent) and host.keys < len(_SENSOR_KEYS) else None
                     ),
-                    stage=stage, sensors=host.counts, partly_unknown=host.counts.unknown > 0 or host.dropped != 0,
+                    stage=stage, sensors=host.counts, absent=absent, partly_unknown=partly_unread,
                 )
     return Conditions(found, unread_licenses)
 
@@ -512,13 +522,15 @@ async def _sensor_hosts(session: AsyncSession, vcenter_id: UUID, level: SensorSt
     hosts: dict[str, _SensorHost] = {}
     for moid, group in by_host.items():
         first = group[0]  # 記録と要約の列は、どの行も同じ
-        totals = dict.fromkeys(("red", "yellow", "green", "unknown"), 0)
+        totals = dict.fromkeys(("red", "yellow", "green", "unknown", "carried"), 0)
         kinds: dict[tuple[bool, str | None], int] = {}
         for row in group:
             if row.key is None:  # 要素の行が 1 件も無い
                 continue
             health = row.health if row.current and row.health in ("red", "yellow", "green") else "unknown"
             totals[health] += row.total
+            if not row.current:
+                totals["carried"] += row.total
             if health in SENSOR_STAGES[SENSOR_STAGES.index(level):]:
                 hardware = row.key != "host.sensor"
                 known = row.kind if row.kind in (HARDWARE_KINDS if hardware else SENSOR_KINDS) else None

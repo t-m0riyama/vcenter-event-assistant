@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from datetime import datetime, timezone
 from zipfile import ZipFile
 
@@ -96,5 +97,8 @@ async def test_mock_sensor_row_reaches_every_reader_without_names(client: AsyncC
     sent = json.dumps(payload, ensure_ascii=False)
     assert len(payload["alerts"]) == 1
     assert not [text for text in (
-        vid, moid, "mock-demo", "sensor", "センサー", "yellow", "ファン", "stage", "条件", "entity_state", row["context_key"], *SENSOR_TEXTS,
+        vid, moid, "mock-demo", "sensor", "センサー", "yellow", "ファン", "stage", "条件", row["context_key"], *SENSOR_TEXTS,
     ) if text in sent]
+    # 種類の値は、種類の欄でだけ送る（2026-12-25 の決定）。ほかの欄には出ない。
+    assert payload["alerts"][0]["rule_type"] == "entity_state"
+    assert sent.count("entity_state") == len(re.findall(r'"(?:alert_)?rule_type": "entity_state"', sent)) > 0
