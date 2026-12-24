@@ -141,7 +141,7 @@ class DashboardAttention(BaseModel):
     )
     firing_alerts: int = Field(description="有効なルールで現在 firing 状態のアラート数")
     latest_fired_history_id: int | None = Field(
-        default=None, description="通知履歴の発火の行の最大の id（行が無ければ null）"
+        default=None, description="通知履歴の発火の行（再通知の間隔の中で知らせなかった行を除く）の最大の id（行が無ければ null）"
     )
     latest_alarm_seen_at: datetime | None = Field(
         default=None, description="アラームの区間を初めて見た時刻の最大（アプリの時計。区間が無ければ null）"

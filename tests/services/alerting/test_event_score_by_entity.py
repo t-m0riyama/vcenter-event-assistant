@@ -262,6 +262,20 @@ async def test_leaving_the_window_resolves_without_a_notification(world) -> None
     assert await world.evaluate() == (1, 0)
 
 
+async def test_recovery_is_sent_when_the_refiring_was_not(world) -> None:
+    """知らせた後に自動で解消し、間隔の中で再発火した行を手で解消すると、発火を受け取ったメールに回復が届く。"""
+    await world.config(cooldown_minutes=1440)
+    await world.event()
+    await world.evaluate()
+    assert await world.evaluate(61) == (0, 1)
+    await world.event()
+    assert await world.evaluate() == (0, 0)
+    assert (await world.states())[KEY].open_targets == ["email"]
+    await world.resolve()
+    assert await world.history() == [("firing", None), ("firing", "cooldown"), ("resolved", None)]
+    assert [subject.split("]")[0] for subject, _ in await world.mails()] == ["[FIRING", "[RESOLVED"]
+
+
 @pytest.mark.parametrize("ago", [6, 5], ids=["older", "same-time"])
 async def test_late_event_of_the_same_target_does_not_refire_after_manual_resolve(world, ago) -> None:
     """今の基準の限界: 手で解消した後、同じ対象の、数えた時刻以前のイベントでは発火しない（計画書 7.1）。"""
