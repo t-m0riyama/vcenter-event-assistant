@@ -560,7 +560,9 @@ async def test_firing_type_stays_unknown_when_its_empty_weeks_lose_their_evidenc
     assert (row.state, row.last_judged_at.replace(tzinfo=timezone.utc)) == ("firing", NOW)
 
 
-async def _quiet_hours_with_a_stopped_collector(world: World, stopped_at: datetime) -> list[tuple[int, int]]:
+async def _quiet_hours_with_a_stopped_collector(
+    world: World, stopped_at: datetime, *, same_type: bool = False,
+) -> list[tuple[int, int]]:
     """12:30 に発火し、13 時台と 14 時台の前半は静かで、14:50 に 300 件。評価の結果を順に返す。"""
     await world.fire()
     start = world.hour
@@ -570,6 +572,11 @@ async def _quiet_hours_with_a_stopped_collector(world: World, stopped_at: dateti
     await world.collected(past)
     await world.collected([hour for hour in past if hour + H <= stopped_at], collector=TASKS)
     await world.collected([start - H, start])
+    if same_type:  # 止まる前に、同じ種別を 1 件だけ出していた
+        async with session_scope() as session:
+            session.add(EventRecord(
+                vcenter_id=VC, collector_id=TASKS, occurred_at=stopped_at, event_type=KIND, message="m", vmware_key=1,
+            ))
     results = []
     for minutes, counts in ((60, {}), (60, {}), (20, {KIND: 300})):  # 13:30・14:30・14:50
         world.now += timedelta(minutes=minutes)
@@ -588,9 +595,9 @@ async def test_collector_that_stopped_long_ago_does_not_hide_the_next_burst(worl
 
 
 async def test_collector_that_was_just_disabled_or_removed_does_not_hide_the_next_burst(world: World, monkeypatch) -> None:
-    """取り込みの範囲がまだ新しくても、動いていないと分かっているコレクタは待たない。"""
+    """同じ種別を出していても、無効にした・外したコレクタは、もう届かないので待たない。"""
     use_registry(monkeypatch, registered(EventsCollector))
-    results = await _quiet_hours_with_a_stopped_collector(world, NOW - timedelta(minutes=10))
+    results = await _quiet_hours_with_a_stopped_collector(world, NOW - timedelta(minutes=10), same_type=True)
     assert results == [(0, 0), (0, 1), (1, 0)]
 
 
@@ -598,7 +605,7 @@ def test_interval_of_a_collector(monkeypatch) -> None:
     use_registry(monkeypatch, registered(EventsCollector, 7200), registered(TasksCollector, status="disabled"))
     interval_of = alert_eval_baseline_unusual._interval_of
     assert (interval_of(COLLECTOR), interval_of(TASKS), interval_of("removed")) == (2 * H, None, None)
-    use_registry(monkeypatch, registered(EventsCollector, status="failed"))  # 起動に失敗しただけ。記録の新しさで決める
+    use_registry(monkeypatch, registered(EventsCollector, status="failed"))  # 起動に失敗しただけ。直れば届く
     assert interval_of(COLLECTOR) == timedelta(minutes=2)
     monkeypatch.setattr(registry, "_registry", None)
     assert interval_of("removed") == timedelta(0)

@@ -101,7 +101,7 @@ def _interval_of(collector_id: str) -> timedelta | None:
     """コレクタの収集の間隔。無効にした・外したものは None。"""
     try:
         registration = get_collector_registry().get(collector_id)
-    except RuntimeError:  # アプリの外（一覧がまだ無い）。短い間隔とみなし、取った記録の新しさだけで決める
+    except RuntimeError:  # アプリの外（一覧がまだ無い）。短い間隔とみなす
         return timedelta(0)
     if registration is None or registration.status == "disabled":
         return None
@@ -120,7 +120,7 @@ async def _judge(deps: AlertEvaluationDeps, now: datetime) -> UnusualEventTypes 
     waited, pause = 0.0, _FIRST_PAUSE_SECONDS
     while True:
         async with session_scope(settings=deps.settings) as session:
-            seen = await read_unusual_event_types(session, deps.settings, now=now, interval_of=_interval_of)
+            seen = await read_unusual_event_types(session, deps.settings, now=now)
         if seen is not None or waited >= limit:
             deps.shared["baseline_unusual"] = seen
             return seen
@@ -193,15 +193,18 @@ async def _evaluate(
         session, {(state.vcenter_id, state.condition) for state in open_rows if state.vcenter_id and state.condition},
         since=min(judged_at(state) for state in open_rows) - _UNKNOWN_LIMIT,
     ) if open_rows else {}
-    intervals = {collector: _interval_of(collector) for found in collectors.values() for collector in found}
-    slow = {collector: interval for collector, interval in intervals.items() if interval is not None and interval > HOUR}
+    # 無効にした・外したコレクタは、待っても届かないので除く。
+    intervals = {
+        name: interval for name in set().union(*collectors.values()) if (interval := _interval_of(name)) is not None
+    }
+    slow = {name: interval for name, interval in intervals.items() if interval > HOUR}
 
     def is_over(key: str, state: AlertState) -> bool:
         if not in_scope(state):
             return True  # 判定の対象から外れた行。まだ多いままでも閉じる
         if seen is None or state.vcenter_id is None or state.condition is None:
             return False
-        sources = collectors.get((state.vcenter_id, state.condition), set())
+        sources = collectors.get((state.vcenter_id, state.condition), set()) & intervals.keys()
         # 間隔の長いコレクタの種別は、次に届くまでの分も待つ。待たないと、続いている異常を取り込みのたびに知らせる。
         limit = _UNKNOWN_LIMIT + max((slow[name] for name in sources if name in slow), default=timedelta(0))
         if key in units:
