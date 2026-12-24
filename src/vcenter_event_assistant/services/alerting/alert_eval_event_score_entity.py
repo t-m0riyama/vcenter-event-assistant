@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -118,12 +119,16 @@ def _candidate(
         name = event.entity_name or (state.entity_name if state is not None else None)
     label = f"{name or moid}（{event.vcenter_name}）" if moid else event.vcenter_name
     kind = "repeat" if state is not None and state.state == "firing" else "new"
+    values: dict[str, Any] = {"fired_at": last_at, "entity_name": name, "resource_label": label}
+    if state is not None and state.vcenter_id is None:
+        # 種類を変える前の行と鍵が同じ文字列だった。対象を入れないと、次の評価が前の種類の行として閉じる。
+        values |= {"vcenter_id": vcenter_id, "entity_moid": moid or None, "condition": event_type}
     return FiringCandidate(
         state or AlertState(
             rule_id=rule.id, context_key=key, vcenter_id=vcenter_id, entity_moid=moid or None, condition=event_type,
         ),
         kind,
-        {"fired_at": last_at, "entity_name": name, "resource_label": label},
+        values,
         {"resource_label": label},
     )
 

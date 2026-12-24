@@ -31,6 +31,7 @@ from vcenter_event_assistant.services.alerting.alert_eval_common import (
     AlertEvaluationDeps,
     EventPatternScope,
     as_utc,
+    clear_alert_target,
     event_pattern_context_key,
     event_pattern_scope_key,
     parse_event_pattern_context_key,
@@ -304,6 +305,13 @@ async def _read_units(
     return units
 
 
+def _clear_reused_rows(states: Mapping[str, AlertState]) -> None:
+    """評価の最初に閉じた、対象を列に持つ行のうち、この評価が同じ鍵で発火させたもの。"""
+    for row in states.values():
+        if row.state == "firing":
+            clear_alert_target(row)
+
+
 def _targets(
     detections: list[PatternDetection], relations: GroupRelations,
 ) -> tuple[dict[str, _Target], dict[str, str]]:
@@ -436,6 +444,7 @@ async def evaluate_event_pattern_rule(
             return state
 
         notified, resolutions = _judge(states, by_key, new_row, now, cooldown, resolvable)
+        _clear_reused_rows(states)
         if notified:
             notifications = [(states[key], max(by_key[key], key=lambda match: match.last_utc)) for key in notified]
             vcenter_ids = {detection.vcenter_id for _, detection in notifications}
@@ -472,6 +481,7 @@ async def _evaluate_shared(
     relations = await read_group_relations_safely(session, detections, context="障害パターンのアラート")
     targets, owner = _targets(detections, relations)
     assigned = _map_rows(session, rule, states, units, owner, now, resolvable)
+    _clear_reused_rows(states)
     for key, target in targets.items():
         if target.scope is not None and key in states:
             states[key].resource_label = _resource_label(target, relations)

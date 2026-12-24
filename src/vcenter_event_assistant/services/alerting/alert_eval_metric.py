@@ -18,6 +18,7 @@ from vcenter_event_assistant.db.sqlite_hints import indexed_by
 from vcenter_event_assistant.services.alerting.alert_eval_common import (
     AlertEvaluationDeps,
     as_utc,
+    clear_alert_target,
     metric_context_key,
 )
 from vcenter_event_assistant.services.alerting.metric_run import (
@@ -236,6 +237,7 @@ async def evaluate_metric_threshold_rule(
                     current.state = "firing"
                     current.fired_at = sample.sampled_at
                     current.resolved_at = None
+                    clear_alert_target(current)
                     notify_state = current
                 await session.flush()
                 deps.queue_notify(

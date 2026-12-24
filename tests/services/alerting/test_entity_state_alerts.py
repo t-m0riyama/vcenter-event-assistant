@@ -27,11 +27,13 @@ from vcenter_event_assistant.db.models import (
     AlertRule,
     AlertState,
     Base,
+    EventEntity,
     EventRecord,
     InventoryEntityState,
     InventoryObject,
     InventoryStorageSyncState,
     InventorySyncState,
+    MetricSample,
     VCenter,
 )
 from vcenter_event_assistant.db.session import session_scope
@@ -839,6 +841,88 @@ async def test_pending_left_behind_does_not_fire_on_the_first_observation(world:
     await world.observe("time_skew", "M")
     assert await world.evaluate(10) == (0, 0)
     assert (await world.state()).state == "pending"
+
+
+async def _event(world: World, kind: str, key: int) -> None:
+    async with session_scope() as session:
+        session.add(EventRecord(
+            vcenter_id=VC, occurred_at=world.now, event_type=kind, message="Device naa.1", vmware_key=key,
+            notable_score=80, entity_type="HostSystem", entity_moid=HOST, entity_name="esx01",
+            entities=[EventEntity(vcenter_id=VC, role="host", position=0, is_primary=True, entity_type="HostSystem",
+                                  entity_moid=HOST, entity_name="esx01")],
+        ))
+
+
+async def _sample(world: World, moid: str, value: float) -> None:
+    async with session_scope() as session:
+        session.add(MetricSample(
+            vcenter_id=VC, sampled_at=world.now, entity_type="HostSystem", entity_moid=moid, entity_name="esx01",
+            metric_key="host.cpu.usage_pct", value=value,
+        ))
+
+
+@pytest.mark.parametrize("target", ["pattern", "pattern-shared", "metric"])
+async def test_closed_row_reused_by_the_new_type_keeps_firing(world: World, open_client, target: str) -> None:
+    """対象ごとの行と鍵が同じ文字列になっても、次の評価は、残った行と取り違えて閉じない。"""
+    world.now -= timedelta(minutes=9)  # 障害パターンとメトリクスは実際の時計で範囲を切る
+    await world.rule(rule_type=ENTITY_SCORE[0], config=ENTITY_SCORE[1])
+    await _event(world, "apd-timeout", 1)  # 組み込みのパターンの ID と同じ種別
+    assert await world.evaluate() == (1, 0)
+    await _import_rule(open_client, *OTHER_TYPES[target])
+    world.now += timedelta(minutes=1)
+    if target == "metric":
+        await _sample(world, f"{HOST}:apd-timeout", 95)  # プラグインの「ホスト:インスタンス」の形
+    else:
+        await _event(world, "esx.problem.storage.apd.start", 2)
+        world.now += timedelta(minutes=3)
+        await _event(world, "esx.problem.storage.apd.timeout", 3)
+
+    assert await world.evaluate() == (1, 1)
+    row = (await world.states())[f"{VC}:{HOST}:apd-timeout"]
+    assert row.state == "firing"
+    columns = ("vcenter_id", "entity_moid", "entity_name", "condition", "stage", "resource_label", "open_targets")
+    assert [getattr(row, name) for name in columns] == [None] * len(columns)
+    async with session_scope() as session:
+        last = (await session.scalars(select(AlertHistory).order_by(AlertHistory.id.desc()).limit(1))).one()
+        assert (last.state, last.vcenter_id, last.condition) == ("firing", None, None)
+    assert await world.evaluate() == (0, 0)
+    assert (await world.states())[row.context_key].state == "firing"
+
+
+async def test_row_reused_by_entity_scores_gets_the_target(world: World, open_client) -> None:
+    """逆向き。障害パターンの行を使い直しても、次の評価で対象の無い行として閉じない。"""
+    async with session_scope() as session:
+        session.add(AlertState(
+            rule_id=world.rule_id, state="firing", context_key=f"{VC}:{HOST}:apd-timeout",
+            fired_at=world.now - timedelta(minutes=5),
+        ))
+    await _event(world, "apd-timeout", 1)
+    await _import_rule(open_client, *ENTITY_SCORE)
+    assert await world.evaluate() == (1, 1)
+    assert await world.evaluate() == (0, 0)
+    row = await world.state()
+    assert (row.state, row.vcenter_id, row.entity_moid, row.condition) == ("firing", VC, HOST, "apd-timeout")
+
+
+@pytest.mark.parametrize("target", ["score", "pattern-shared"])
+async def test_metric_row_left_firing_can_be_resolved_from_the_history(world: World, open_client, target: str) -> None:
+    """利用者ガイドの案内。メトリクスから変えて残ったアラートは、変えた後に通知履歴の「解消」で閉じる。"""
+    await world.rule(rule_type=OTHER_TYPES["metric"][0], config=OTHER_TYPES["metric"][1])
+    await _sample(world, HOST, 95)
+    assert await world.evaluate() == (1, 0)
+    body = {"rule_id": world.rule_id, "context_key": f"{VC}:{HOST}"}
+
+    async with open_client("operator", username=uuid4().hex) as client:
+        assert (await client.post("/api/alerts/states/resolve", json=body)).status_code == 400  # 変える前はできない
+        await _import_rule(open_client, *OTHER_TYPES[target])
+        await world.evaluate()
+        assert (await world.state()).state == "firing"
+        [item] = (await client.get("/api/alerts/history")).json()["items"]
+        assert (item["can_resolve"], item["context_key"]) == (True, body["context_key"])
+        assert (await client.post("/api/alerts/states/resolve", json=body)).status_code == 204
+    assert (await world.state()).state == "resolved"
+    await world.evaluate()
+    assert (await world.state()).state == "resolved" and await world.history() == ["firing", "resolved"]
 
 
 @pytest.mark.parametrize("target", ["state", "score-entity"])
