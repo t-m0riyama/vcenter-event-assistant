@@ -564,7 +564,7 @@ async def test_target_columns_reach_history_payload_and_subject(database):
     async with session_scope(settings=settings) as session:
         session.add(AlertState(
             rule_id=rule_id, state="firing", context_key=key, fired_at=now, resource_label="esx01（vc-a）",
-            open_targets=[], **target,
+            open_targets=["email"], **target,
         ))
     evaluator = AlertEvaluator(settings)
     deps = AlertEvaluationDeps(settings=settings)

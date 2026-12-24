@@ -7,12 +7,19 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 
+# アラートの分け方（``config.key_by``。Issue #576 の計画書 2.2）。event_type はイベントの種別ごと（既定）、entity は
+# vCenter・主な対象・種別の組ごと。
+EVENT_SCORE_KEY_BY_ENTITY = "entity"
+EVENT_SCORE_KEY_BY = ("event_type", EVENT_SCORE_KEY_BY_ENTITY)
+
+
 @dataclass(frozen=True, slots=True)
 class EventScoreEvalConfig:
-    """``event_score`` ルール評価に必要な閾値とクールダウン。"""
+    """``event_score`` ルール評価に必要な閾値とクールダウン、アラートの分け方。"""
 
     threshold: int
     cooldown_minutes: int
+    by_entity: bool = False
 
 
 def _coerce_int(value: Any) -> int | None:
@@ -41,7 +48,9 @@ def parse_event_score_rule_config(raw: dict[str, Any]) -> EventScoreEvalConfig |
         cooldown = 10
     if cooldown < 1:
         return None
-    return EventScoreEvalConfig(threshold=threshold, cooldown_minutes=cooldown)
+    return EventScoreEvalConfig(
+        threshold=threshold, cooldown_minutes=cooldown, by_entity=raw.get("key_by") == EVENT_SCORE_KEY_BY_ENTITY,
+    )
 
 
 def event_eval_window_start(*, now: datetime, lookback_hours: int) -> datetime:
