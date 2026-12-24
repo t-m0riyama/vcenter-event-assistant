@@ -45,11 +45,14 @@ async def _latest_times(
     session: AsyncSession, threshold: int, window_start: datetime,
 ) -> dict[_Unit, datetime]:
     """窓の中の、しきい値以上のイベントの、単位ごとの最新の時刻。"""
-    columns = (EventRecord.vcenter_id, EventRecord.entity_moid, EventRecord.event_type)
+    # スコアは式にして索引を使わせず、種別から並べる。SQLite は、どちらかを外すと、時刻の索引ではなくスコアか対象の索引で
+    # 保持期間の全部のイベントをたどる（合成データの 100 万行で約 0.1 秒が 1〜3 秒になる）。
     rows = await session.execute(
-        select(*columns, func.max(EventRecord.occurred_at))
-        .where(EventRecord.notable_score >= threshold, EventRecord.occurred_at >= window_start)
-        .group_by(*columns)
+        select(
+            EventRecord.vcenter_id, EventRecord.entity_moid, EventRecord.event_type, func.max(EventRecord.occurred_at),
+        )
+        .where(EventRecord.notable_score + 0 >= threshold, EventRecord.occurred_at >= window_start)
+        .group_by(EventRecord.event_type, EventRecord.vcenter_id, EventRecord.entity_moid)
     )
     latest: dict[_Unit, datetime] = {}
     for vcenter_id, moid, event_type, last_at in rows:

@@ -96,7 +96,7 @@
 - `GET /api/alerts/history`
 - `POST /api/alerts/history/bulk-delete`（管理者。本文 `{"ids":[...]}`、最大 200 件。存在しない ID は無視し、削除件数を返す）
 - `DELETE /api/alerts/history/{history_id}`（管理者）
-- `POST /api/alerts/states/resolve`（イベントスコア型・障害パターン型）
+- `POST /api/alerts/states/resolve`（イベントスコア型・障害パターン型。対象を列に持つ行で、評価との重なりに 3 回続けて負けたら `409` と `X-VEA-Error-Code: alert_state_changed`）
 
 通知履歴の `entity_moid` は、`metric_threshold` の `context_key` が `{vcenter_id}:{entity_moid}` 形式のときに入る。対象名を解決できない場合も返す。旧形式のキーや、イベントの種別だけを鍵にする `event_score` の通知では `null` になる。対象を列に持つ通知は、種類によらず列の値になる（[対象と通知の規則の列](#対象と通知の規則の列)）。
 
@@ -118,7 +118,7 @@
 
 #### 対象と通知の規則の列
 
-イベントのスコアの対象ごとの鍵・状態のアラート・平常との比較（Issue #576 の ②③④）のために、移行 `a576b1c2d3e4` で足した列。**今の 3 種類のルールは、`registered_at` のほかは使わない**（NULL のまま。`notify_seq` は 0 のまま）。使い方の正本は、計画書 [`2026-12-22-alert-conditions-and-webhook.md`](../plans/2026-12-22-alert-conditions-and-webhook.md) の 2.2 と 2.6。
+イベントのスコアの対象ごとの鍵・状態のアラート・平常との比較（Issue #576 の ②③④）のために、移行 `a576b1c2d3e4` で足した列。**使うのは、対象ごとの `event_score` のルール（`config.key_by: "entity"`。PR B2b）だけ。** ほかのルールは、`registered_at` のほかは使わない（NULL のまま。`notify_seq` は 0 のまま）。使い方の正本は、計画書 [`2026-12-22-alert-conditions-and-webhook.md`](../plans/2026-12-22-alert-conditions-and-webhook.md) の 2.2 と 2.6。
 
 | 表 | 列 | 意味 |
 |---|---|---|
@@ -142,10 +142,12 @@
     - `GET /api/incidents/{id}` の `alerts` と `incident.json` では、値の無い欄をキーごと省く。`alerts.csv` は、条件か段のある写しが 1 件でもあるときだけ、`entity_name` の後に `condition`・`stage` の列を足す。
     - LLM の材料には、どちらも送らない（`TABLE_FIELDS` の `N`）。
   - 自動スナップショット: `operator_note` は「自動スナップショット: ルール名 (表記 / 条件)」。`trigger_evidence` に `target_label`（通知に出した表記。無ければ名前、moid の順）と `condition` を、値のあるものだけ足す。調査資料の「アラートの根拠」の「対象の鍵」は、この 2 つがあれば鍵の代わりに出す。`trigger_id` と `trigger_evidence.context_key` は鍵のまま（重複の判定と、元の行との照合に使う）。障害パターンの共通の対象の鍵は表記を持つが、`vcenter_id` と `condition` の列が NULL なので、メモも根拠も鍵のまま。
-  - `GET /api/entities/alerts` の `enabled_rule_count` は、まだ `metric_threshold` と `event_pattern` だけを数える。対象を列に持つルールは、その設定か種類を受け付ける PR で足す。
-- **通知の規則:** `services/alerting/notify_rules.py`（Issue #576 の PR B2a）。まだどの種類も呼ばない。
+  - `GET /api/entities/alerts` の `enabled_rule_count` は、`metric_threshold`・`event_pattern` と、`key_by` が `entity` の `event_score` を数える。③④ は、その種類を受け付ける PR で足す。
+  - 知らせなかった行（`notify_reason` のある行）: タイムラインの `detail` の末尾に理由を書く（LLM の材料には `detail` を送らない）。発火なら兆候（`is_signal`）に数える。概要の新着（`latest_fired_history_id`・`new_fired`）からは `cooldown` だけを除く。
+  - `GET /api/alerts/history` の `resolves_silently`: 解消できる行のうち、`open_targets` が `[]`（発火をどこにも知らせていない）のときだけ `true` で入る。解消の確認の文が使う。
+- **通知の規則:** `services/alerting/notify_rules.py`（Issue #576 の PR B2a）。呼ぶのは、対象ごとの `event_score` の評価と、対象を列に持つ行の手動の解消、鍵の切り替えで閉じる行だけ。
   - 状態の行は `write_state()` だけで変える。読んだ `notify_seq` のままの行だけを変えて版を 1 進め、負けたら `AlertStateChanged` を出す。評価は、この例外を `session_scope` の外まで出してルールの評価を丸ごと戻す。手動の解消は `retry_if_changed()` で、毎回新しいセッションで読み直す（最初を含めて 3 回まで）。やり直すたびに `AlertEvaluationDeps` も作り直す（使い回すと、戻した通知がキューに残り、次に登録される）。属性への代入は、id だけを条件に flush され、版の比較をすり抜けるので使わない。
-  - `register_firings()` は、1 回の評価の発火を 1 度に受ける。順は、再通知の間隔、上限（1 ルール 10 分で 20 件。`registered_at` で数える）。省いた行は `notify_reason` を付けて履歴にだけ残し（`firing` のままの再通知は残さない）、件数を最後に送る 1 通の本文と `extra_context` の `omitted_count` に入れる。
+  - `register_firings()` は、1 回の評価の発火を 1 度に受ける。順は、再通知の間隔、上限（1 ルール 10 分で 20 件。`registered_at` で数える）。省いた行は `notify_reason` を付けて履歴にだけ残し（`firing` のままの再通知は残さない）、件数を最後に送る 1 通の本文と `extra_context` の `omitted_count` に入れる。`load_details` を渡すと、送ると決まった分の本文だけを読む。
   - `register_closing()` は回復と `stale`、`close_silently()` は通知なしの解消。`opened_targets()`・`closing_targets()`・`silent_close_targets()`・`move_targets()` は `open_targets` の計算だけをする。NULL（分からない）の行は、発火でも解消でも NULL のまま残す。
   - `notify_reason` のある通知は、`enqueue_notification()` が `delivery_status = "skipped"` の履歴だけを作り、送信待ち・スナップショット・材料は作らない。`GET /api/alerts/history` は、値のある行だけに `notify_reason` を返す。
 - **古い状態の行の削除:** 保持期間のジョブの `purge_old_alert_states()`。`vcenter_id` が NULL でなく、`resolved`・`stale`・`pending` で、行の時刻（`fired_at`・`resolved_at`・`last_notified_at`・`last_judged_at`・`candidate_since`）がどれも `ALERT_HISTORY_RETENTION_DAYS` より古いものを消す。評価の窓（`ALERT_EVENT_EVAL_LOOKBACK_HOURS`）のほうが長ければ、窓を使う。0 なら消さない。
@@ -198,12 +200,17 @@
 - **`event_score` ルール**（利用者向けの挙動の正本は [alerts.md](../userguide/alerts.md)。本節は実装・トラブルシュート用の補足）
   - 判定はイベント一覧と同じ DB 列 `notable_score >= config.threshold` かつ `occurred_at >= now - ALERT_EVENT_EVAL_LOOKBACK_HOURS`（**全ルール共通**。ルール `config` に lookback はない）。
   - ウィンドウは `.env` の `ALERT_EVENT_EVAL_LOOKBACK_HOURS`（1〜168、既定 1）。**アプリ再起動**で反映。`ALERT_SNAPSHOT_LOOKBACK_HOURS`（スナップショット用・既定 2）とは別。
-  - `config` は `threshold`（必須・0〜100）と `cooldown_minutes`（任意、既定 10）。JSON インポートで `threshold` が文字列でも評価側で数値化する。レガシー `min_notable_score` は `threshold` として読む。
+  - `config` は `threshold`（必須・0〜100）、`cooldown_minutes`（任意、既定 10）、`key_by`（任意。`event_type` が既定、`entity` は下の「対象ごとの評価」）。`key_by` のほかの値と、ほかの種類のルールに付けた `key_by` は 422。前の版で保存した使えない値が残っていれば、WARNING を出して種別ごとに評価する。JSON インポートで `threshold` が文字列でも評価側で数値化する。レガシー `min_notable_score` は `threshold` として読む。
   - 状態は **`event_type`（イベント種別）ごと** の `AlertState` を持ち、通知の Resource / `context_key` は **イベント種別名** である。`cooldown_minutes` は **同一種別へのメール再送の最短間隔（再通知間隔）のみ** に用いる。`last_notified_at` 等と組み合わせ、**間隔未満の再送を抑止** する。
-  - **沈黙やウィンドウの切れ目だけで `resolved`（自動回復）にはしない**。`event_score` 型は当面 **自動 resolve を実装しない**（通知履歴画面の解消ボタンで手動 resolve する）。
+  - **沈黙やウィンドウの切れ目だけで `resolved`（自動回復）にはしない**。種別ごとの `event_score` は **自動 resolve をしない**（通知履歴画面の解消ボタンで手動 resolve する）。対象ごとのルールだけは、窓から消えたら知らせずに解消する。
   - `AlertState.fired_at` は **最後に数えたイベントの `occurred_at`** である。発火・再通知のときと、間隔の中で知らせずに数えたときに進め、発火中は戻さない（しきい値の変更などで最新のイベントが外れても同じ）。手動の解消では変えない。`resolved` の行は、`fired_at` より新しいイベントがあるときだけ発火に戻し、`cooldown_minutes` は見ない（Issue #698）。解消の時刻（`resolved_at`）と比べないのは、vCenter とアプリの時計のずれに左右され、最後に数えたイベントより新しく、解消の直前に起きて直後に取り込んだイベントを見落とすため。
   - **限界:** 発火するのは、最後に数えたイベントの時刻より新しいイベントが来たときだけ。それ以前の時刻（同じ時刻を含む）のイベントが後から取り込まれても（別の vCenter の収集が遅れて追いついた、時計が遅れている、など。鍵に vCenter を含まない）発火しない。未来の時刻のイベントを数えると、その時刻を過ぎるまで同じ種別は発火しない。
   - 評価は、行の状態が読んだときのままのときだけ書く（条件つきの UPDATE）。読んだ後に手動の解消が確定していれば、その鍵の通知も `fired_at` も進めず、次の評価に回す。ログは `event_score state changed during evaluation; deferred`（INFO）。
+  - **対象ごとの評価（`key_by: "entity"`。Issue #576 の PR B2b）** は `services/alerting/alert_eval_event_score_entity.py`。鍵は `entity_condition_context_key(vCenter, 主な対象の moid, 種別)`。moid が NULL か空のイベントは、vCenter と種別の単位にし、名前は入れない。設計は計画書の 2.2 と 2.6。
+    - 読み取り: 単位ごとの最新の時刻を SQL で集計する。行は、発火中のものと、窓の中の鍵のものだけを読む。本文は、送る行の分だけを id で読む。集計の `notable_score + 0` と、種別から始まる `GROUP BY` は、SQLite に時刻の索引を使わせるため（外すと保持期間の全部のイベントをたどる）。
+    - 順: 窓から消えた行と、種別ごとの行（`vcenter_id` が NULL）を `close_silently()` で閉じてから、最後に数えたイベント（`fired_at`）より新しいイベントのある鍵を `register_firings()` に渡す。種別ごとに戻したルールでは、種別ごとの評価が、対象を列に持つ発火中の行を閉じる。
+    - 評価が読んだ後に手動の解消が確定していれば、そのルールの評価を丸ごと戻し、次の評価でやり直す。ログは `alert state changed during evaluation; deferred rule_id=…`（INFO）。
+    - 時計は `notification_outbox.utc_now()`（種別ごとの評価は `datetime.now`）。
   - ログに `Error evaluating rule` や `invalid config` が出ていないか確認する。
 
 - **`event_pattern` ルール**
@@ -531,7 +538,7 @@ Issue #577 の PR D で、表 `alert_evidence_captures`（`AlertEvidenceCapture`
 
 - **有効にする条件:** ルールの `config.capture_evidence` が `True` そのもののときだけ（既定はオフ）。PR E1c から、ルールの API（作成・変更・読み込み）で有効にできる。設定の画面は次の PR（F）で足す。
 - **受け付け（PR E1c）:** `api/schemas/alerts.py` の `validate_alert_rule_config` と `api/routes/alerts.py`。
-  - **値:** 3 種類のルールのどれでも真偽だけを受け付ける（どれも今の経路で材料を集められる。`event_score` はタイムラインを対象で絞らない）。`"true"`・`1`・`null` などは 422（集めるのは `True` そのものだけなので、黙って無効にしない）。`false` は送ったとおり保存する。権限は今のルールの編集と同じ admin だけ。
+  - **値:** 3 種類のルールのどれでも真偽だけを受け付ける（どれも今の経路で材料を集められる。種別ごとの `event_score` はタイムラインを対象で絞らない）。`"true"`・`1`・`null` などは 422（集めるのは `True` そのものだけなので、黙って無効にしない）。`false` は送ったとおり保存する。権限は今のルールの編集と同じ admin だけ。
   - **変更（PATCH）:** `config` は今までどおり置き換えだが、`capture_evidence` を含まない `config` では今の値を保つ（`config_update_value`。外すのは明示の `false` だけ）。今の値は更新文の中で読む（更新前に読まない）。保つのは保存した値が JSON の真偽の `true` のときだけで、式は `StoredCaptureEvidence` が方言ごとに組む（SQLite は `json_type(config, '$.capture_evidence') = 'true'`、PostgreSQL は `json_typeof` で真偽かを先に見る。数値の 1・文字列は保たない）。種類ごとの正規化（障害パターンの重複の除去）の `case` と重ねる。今の画面は設定を変えたときだけ `{...rule.config, 変えた項目}` を送るので、もともと外れない。楽観ロック（`revision`）は今のまま。
   - **読み込み（import）:** ファイルを正とする置き換えのまま。欄の無い古い形はオフ（上書きしたルールも外れる）。出力（画面の `buildAlertRulesExportPayload`）は `config` をそのまま書くので、往復で保たれる。
   - **監査:** イベント `alert_rule.capture_evidence`。作成・変更は `capture_evidence` を送ったときに、確定の後で `operation`・`rule_id`・`enabled`（送った値）を残す（今の画面はルールの設定を変えると `capture_evidence` も送るので、切り替えていなくても残る）。読み込みは、ファイルにある名前のルールの前後を比べ、切り替わった数（`enabled`・`disabled`）を残し、応答にも `capture_evidence_enabled`・`capture_evidence_disabled` として返す。材料を集める設定のルールを消したとき（削除の API と、読み込みの消す指定）は `operation=delete` と数（`deleted`）を残す。名前と `config` のほかの値は書かない。

@@ -32,6 +32,8 @@ from vcenter_event_assistant.services.alerting import notification_outbox
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.alerting.alert_eval_common import as_utc
 from vcenter_event_assistant.services.alerting.notify_rules import AlertStateChanged
+from vcenter_event_assistant.services.dashboard_attention import latest_fired_history_id, read_new_fired
+from vcenter_event_assistant.services.entity_alerts import read_entity_alerts
 from vcenter_event_assistant.settings import get_settings
 
 VC, VC_B = UUID(int=1), UUID(int=2)
@@ -286,7 +288,6 @@ async def test_raising_the_threshold_does_not_refire_counted_events(world) -> No
 async def test_a_hundred_targets_are_limited_and_only_sent_bodies_are_read(world) -> None:
     for i in range(100):
         await world.event(f"host-{i:03}", name=f"esx{i:03}")
-    # 窓から消えた行は、「ほかに N 件」に数えない
     reads: list[int] = []
 
     def record(_conn, _cursor, statement, parameters, *_args) -> None:
@@ -317,6 +318,43 @@ async def test_rows_closed_in_the_same_evaluation_are_not_counted_as_omitted(wor
     await world.event("next")
     assert await world.evaluate() == (1, 25)
     assert "ほかに" not in (await world.mails())[-1][1]
+
+
+async def test_events_are_aggregated_through_the_time_index(world) -> None:
+    """窓の外のイベントをたどらない。SQLite は、書き方しだいで対象かスコアの索引で保持期間の全部を読む。"""
+    if world.engine.dialect.name != "sqlite":
+        pytest.skip("索引の選び方の確かめは SQLite だけ")
+    statements: list[tuple] = []
+
+    def record(_conn, _cursor, statement, parameters, *_args) -> None:
+        if "GROUP BY events" in statement:
+            statements.append((statement, parameters))
+
+    sa_event.listen(world.engine.sync_engine, "before_cursor_execute", record)
+    await world.evaluate()
+    [(statement, parameters)] = statements
+    async with world.engine.connect() as conn:
+        plan = [row[3] for row in await conn.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters)]
+    assert "ix_events_occurred_at" in plan[0]
+
+
+async def test_readers_count_the_rows_the_evaluation_made(world) -> None:
+    """新着の知らせと有効なルールの数の問い合わせ（JSON の設定と NULL の比較）を、どちらの DB でも流す。"""
+    await world.event()
+    await world.evaluate()
+    await world.resolve()
+    world.now += timedelta(minutes=1)
+    await world.event()
+    await world.evaluate()
+    assert (await world.history())[-1] == ("firing", "cooldown")
+    async with session_scope() as session:
+        first = await session.scalar(select(AlertHistory.id).order_by(AlertHistory.id).limit(1))
+        assert await latest_fired_history_id(session) == first
+        fired = await read_new_fired(session, 0, 300, world.start - timedelta(days=1), upto_id=first, upto_at=world.now)
+        assert (fired.total, [row.id for row, _ in fired.rows]) == (1, [first])
+        entity = await read_entity_alerts(session, VC, "host-1")
+        assert entity is not None
+        assert (entity.enabled_rule_count, [state.context_key for state, _ in entity.rows]) == (1, [KEY])
 
 
 # --- 設定の切り替え ---
