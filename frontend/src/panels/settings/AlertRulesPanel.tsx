@@ -660,7 +660,7 @@ export function AlertRulesPanel({
   return (
     <div className="panel alert-rules-panel">
       <p className="hint">
-        イベントのスコア・メトリクス・障害パターン・状態と期限に基づくアラートの判定ルールをサーバーに保存します。判定の対象となるのは、有効にしたルールのみです。
+        イベントのスコア・メトリクス・障害パターン・状態と期限に基づくアラートの判定ルールをサーバーに保存します。有効にしたルールだけを判定します。
       </p>
       {canExport && (
         <>

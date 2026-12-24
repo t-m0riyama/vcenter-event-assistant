@@ -156,7 +156,7 @@
 
 #### 状態のアラート（`entity_state`）
 
-記録したホストの状態で発火するルール（Issue #576 の PR C1b）。設計の正本は [計画書](../plans/2026-12-22-alert-conditions-and-webhook.md) の 2.3。評価は `services/alerting/alert_eval_entity_state.py`、記録の読み取りと判定は `services/entity_state_alert_source.py`。
+記録したホストの状態と、証明書・ライセンスの期限で発火するルール（Issue #576 の PR C1b・C2。画面での名前は「状態と期限」）。設計の正本は [計画書](../plans/2026-12-22-alert-conditions-and-webhook.md) の 2.3。評価は `services/alerting/alert_eval_entity_state.py`、記録の読み取りと判定は `services/entity_state_alert_source.py`。
 
 - **設定:** `config.conditions` に、条件の ID を 1 つ以上並べる（重複は保存のときに除く）。使えるのは `time_skew`（`host.time` の `exceeds`）、`ntp_no_servers`・`ntp_not_running`（`host.ntp`）、`mount_inaccessible`（`storage.mount`）、`host_certificate`（`host.certificate`）、`vcenter_certificate`（`vcenter.certificate`）、`license`（`vcenter.license`）。期限の 3 つには、何日前から知らせるかを `config.expiry_days`（1〜3,650。省略は `INVENTORY_STATE_EXPIRY_WARN_DAYS`）で決められる。例: `{"conditions": ["time_skew", "license"], "expiry_days": 60}`
 - **422 になるもの:** `conditions` が無い・空・文字列の配列でない、評価できない ID（センサーは、まだ使えない）、`conditions`・`capture_evidence`・`expiry_days` のほかの項目、範囲の外か整数でない `expiry_days`、期限の条件が無いルールの `expiry_days`、ほかの種類のルールに付けた `conditions` と `expiry_days`。

@@ -7,6 +7,15 @@ import path from 'node:path'
 const SIZES = [[390, 844], [800, 900], [1280, 800], [1920, 1080]]
 const OTHER_TYPES = ['event_score', 'metric_threshold', 'event_pattern']
 const OTHER_ROWS = { score: 'スコア', metric: 'CPU 使用率', pattern: 'mock-demo-event-pattern' }
+const ALL_CONDITIONS = {
+  name: '全部の条件', rule_type: 'entity_state', alert_level: 'warning', is_enabled: false,
+  config: {
+    conditions: [
+      'time_skew', 'ntp_no_servers', 'ntp_not_running', 'mount_inaccessible', 'host_certificate', 'vcenter_certificate', 'license',
+    ],
+    expiry_days: 60,
+  },
+}
 
 const summaryOf = (page, rule) => page.getByLabel(new RegExp(`^${rule}、`)).first()
 const rowOf = (page, rule) => page.locator('li.settings-list__item', { has: summaryOf(page, rule) })
@@ -88,12 +97,6 @@ export async function shots(page, { base, theme, out, save }) {
       await license.uncheck()
       await shoot('row-expiry-removing', row)
     }
-    const disabled = await openRow(page, base, '全部の条件')
-    const mount = disabled.getByLabel('届かないマウント')
-    if (await mount.count()) {
-      await mount.uncheck()
-      await shoot('row-disabled-removing', disabled)
-    }
     // 使えない条件が残るルールで、別の条件を変えて保存する（誤りの印と、フォーカスの位置）。
     const unusable = await openRow(page, base, '使えない値')
     const skew = unusable.getByLabel('ホストの時刻のずれ')
@@ -102,6 +105,17 @@ export async function shots(page, { base, theme, out, save }) {
       await unusable.getByRole('button', { name: '保存' }).press('Enter')
       await shoot('row-unusable-save', unusable)
     }
+    // 条件が 7 つのルール（要約が 2 行で切れるか）と、無効のルールの注意。上の写真の位置を変えないよう、ここで足して消す。
+    const headers = { 'X-Requested-With': 'XMLHttpRequest' }
+    const created = await page.request.post(`${base}/api/alerts/rules`, { headers, data: ALL_CONDITIONS })
+    const all = await openRow(page, base, ALL_CONDITIONS.name)
+    await shoot('row-all-conditions', all)
+    const mount = all.getByLabel('届かないマウント')
+    if (await mount.count()) {
+      await mount.uncheck()
+      await shoot('row-disabled-removing', all)
+    }
+    await page.request.delete(`${base}/api/alerts/rules/${(await created.json()).id}`, { headers })
     results[width] = result
   }
   writeFileSync(path.join(out, `${theme}-layout.json`), JSON.stringify(results, null, 2))
