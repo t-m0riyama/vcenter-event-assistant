@@ -221,6 +221,14 @@ async def test_window_ignores_retries_event_time_and_other_rules(rule, clock) ->
     assert await _fire(rule, ["q"]) == 1
 
 
+async def test_window_ignores_rows_registered_in_the_future(rule, clock) -> None:
+    """時計を戻しても、先の時刻の行が枠を占め続けない。"""
+    clock.now = START + timedelta(days=1)
+    await _fire(rule, [f"k{i:02}" for i in range(20)])
+    clock.now = START
+    assert await _fire(rule, ["a"]) == 1
+
+
 async def test_never_notified_goes_first_then_oldest(rule, clock) -> None:
     for i in range(3):
         await _fire(rule, [f"old{2 - i}"])

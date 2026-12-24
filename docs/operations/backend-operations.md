@@ -426,6 +426,7 @@ TLS:
 - SMTP送信例外（認証エラーを含む）は、`ALERT_RETRY_INITIAL_SECONDS=60` から倍増、`ALERT_RETRY_MAX_SECONDS=3600` を上限に再送する。作成から `ALERT_RETRY_TTL_SECONDS=86400`（24時間）で打ち切る。設定値は正数で `initial <= max <= ttl`。
 - `SMTP_TIMEOUT_SECONDS=10` は個々のブロッキング操作のタイムアウトであり、メール1件の総所要時間の上限ではない。
 - 件名・本文・From/To・Message-ID は登録時に固定する。接続先と認証情報は配送時の設定を使う。環境変数の変更は再起動で反映する。
+- 通知の規則で知らせなかった行は `channel=none`, `success=null`, `delivery_status=skipped` で、`notify_reason` に理由が入る（今の 3 種類のルールでは作らない）。
 - SMTP または宛先未設定は `channel=none`, `success=null`, `delivery_status=skipped`（未送信）。再送対象にしない。既存の待機通知も配送時に設定が未完備なら未送信で終了する。
 - テンプレート描画エラーは失敗履歴を残し、再送しない。スナップショット保存失敗はメール配送を止めずログに残す。メール未設定でも自動スナップショットの保存を試みる。
 - 件名・本文のテンプレートは `ALERT_TEMPLATE_FIRING_PATH`・`ALERT_TEMPLATE_RESOLVED_PATH`・`ALERT_TEMPLATE_STALE_PATH` で差し替えられる（1 行目が件名）。組み込みのテンプレートは、件名と `Resource:` に変数 `resource_label` を使う。ホストごとに通知するルール（既定）では `resource_label` は `context_key` と同じ値なので、出力は前の版と変わらない。障害パターンのルールで **通知のまとめ方** を「まとめて通知」（`config.grouping: "shared"`）にすると、2 台以上のまとまりの `context_key` が `{vcenter_id}:@cluster/{クラスタの moid}:{パターン}`・`{vcenter_id}:@device/{デバイス ID}:{パターン}` になり、`resource_label` は「クラスタ cl01（ホスト 16 台）」「デバイス naa.xxx（ホスト 3 台）」のような表記になる。差し替えたテンプレートは `context_key` のまま動くが、件名を読みやすくするなら `resource_label` に書き換える。`stale` の組み込みのテンプレートは、理由を変数 `stale_reason` で出す。今のルールではいつも `metric data is outdated` で、文面は前の版と変わらない。

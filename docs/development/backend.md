@@ -143,6 +143,12 @@
     - LLM の材料には、どちらも送らない（`TABLE_FIELDS` の `N`）。
   - 自動スナップショット: `operator_note` は「自動スナップショット: ルール名 (表記 / 条件)」。`trigger_evidence` に `target_label`（通知に出した表記。無ければ名前、moid の順）と `condition` を、値のあるものだけ足す。調査資料の「アラートの根拠」の「対象の鍵」は、この 2 つがあれば鍵の代わりに出す。`trigger_id` と `trigger_evidence.context_key` は鍵のまま（重複の判定と、元の行との照合に使う）。障害パターンの共通の対象の鍵は表記を持つが、`vcenter_id` と `condition` の列が NULL なので、メモも根拠も鍵のまま。
   - `GET /api/entities/alerts` の `enabled_rule_count` は、まだ `metric_threshold` と `event_pattern` だけを数える。対象を列に持つルールは、その設定か種類を受け付ける PR で足す。
+- **通知の規則:** `services/alerting/notify_rules.py`（Issue #576 の PR B2a）。まだどの種類も呼ばない。
+  - 状態の行は `write_state()` だけで変える。読んだ `notify_seq` のままの行だけを変えて版を 1 進め、負けたら `AlertStateChanged` を出す。評価は、この例外を `session_scope` の外まで出してルールの評価を丸ごと戻す。手動の解消は `retry_if_changed()` で、毎回新しいセッションで読み直す（3 回まで）。属性への代入は、id だけを条件に flush され、版の比較をすり抜けるので使わない。
+  - `register_firings()` は、1 回の評価の発火を 1 度に受ける。順は、再通知の間隔、上限（1 ルール 10 分で 20 件。`registered_at` で数える）。省いた行は `notify_reason` を付けて履歴にだけ残し（`firing` のままの再通知は残さない）、件数を最後に送る 1 通の本文と `extra_context` の `omitted_count` に入れる。
+  - `register_closing()` は回復と `stale`、`close_silently()` は通知なしの解消。`opened_targets()`・`closing_targets()`・`silent_close_targets()`・`move_targets()` は `open_targets` の計算だけをする。
+  - `notify_reason` のある通知は、`enqueue_notification()` が `delivery_status = "skipped"` の履歴だけを作り、送信待ち・スナップショット・材料は作らない。`GET /api/alerts/history` は、値のある行だけに `notify_reason` を返す。
+- **古い状態の行の削除:** 保持期間のジョブの `purge_old_alert_states()`。`vcenter_id` が NULL でなく、`resolved`・`stale`・`pending` で、行の時刻（`fired_at`・`resolved_at`・`last_notified_at`・`last_judged_at`・`candidate_since`）がどれも `ALERT_HISTORY_RETENTION_DAYS` より古いものを消す。評価の窓（`ALERT_EVENT_EVAL_LOOKBACK_HOURS`）のほうが長ければ、窓を使う。0 なら消さない。
 - **`stale` の理由:** テンプレートの変数 `stale_reason`。渡さなければ `metric data is outdated`。メトリクスでない種類は `extra_context` で渡す。
 
 #### まとまりで通知するルール（`grouping`）

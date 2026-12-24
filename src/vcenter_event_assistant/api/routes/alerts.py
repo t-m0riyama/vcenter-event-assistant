@@ -379,6 +379,7 @@ def _history_item_to_read(
         target_label=target.target_label,
         condition=item.condition,
         stage=item.stage,
+        notify_reason=item.notify_reason,
         channel=item.channel,
         success=item.success,
         error_message=item.error_message,

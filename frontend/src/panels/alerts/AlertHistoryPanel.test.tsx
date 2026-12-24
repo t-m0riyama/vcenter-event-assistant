@@ -909,3 +909,28 @@ describe('発火時の材料（Issue #577 の PR F2b-2）', () => {
     })
   })
 })
+
+it('知らせなかった行は、理由を見える文字で出し、SMTP 未設定とは書かない（Issue #576 の PR B2a）', async () => {
+  const skipped = { ...base, delivery_status: 'skipped', channel: 'none', attempt_count: 0 }
+  vi.mocked(apiGet).mockResolvedValue({ total: 6, items: [
+    { ...skipped, id: 1, notify_reason: 'rate_limit' },
+    { ...skipped, id: 2, notify_reason: 'cooldown' },
+    { ...skipped, id: 3, notify_reason: 'not_opened' },
+    { ...skipped, id: 4, notify_reason: 'webhook_only' },
+    { ...skipped, id: 5, notify_reason: 'constructor' },
+    { ...skipped, id: 6 },
+  ] })
+  show()
+  const cells = (await screen.findAllByRole('row')).slice(1).map((row) => row.querySelector('.col-status') as HTMLElement)
+  expect(cells.map((cell) => cell.querySelector('.delivery-reason')?.textContent)).toEqual([
+    '通知の上限のため送っていません',
+    '再通知の間隔の中のため送っていません',
+    '発火を知らせていないため送っていません',
+    'メールには送らず、Webhook だけに伝えます',
+    '理由: constructor',
+    undefined,
+  ])
+  expect(cells.map((cell) => within(cell).getByText('未送信').getAttribute('title'))).toEqual([
+    null, null, null, null, null, 'SMTP 未設定',
+  ])
+})
