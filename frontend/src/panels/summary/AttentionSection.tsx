@@ -339,7 +339,7 @@ export function AttentionSection({ active = true, summaryFailed = false, vcenter
               <ul className="summary-attention__rows">
                 {alerts.data.items.map((a) => {
                   // 共通の対象の鍵（Issue #573）は表示名だけを出し、リンクは vCenter と時刻だけにする（entity_moid が null）
-                  const target = a.scope_name ?? a.entity_name ?? a.entity_moid
+                  const target = a.scope_name ?? a.entity_name ?? a.target_label ?? a.entity_moid
                   const text = withTarget(a.rule_name, target)
                   return (
                     <Row
@@ -358,7 +358,7 @@ export function AttentionSection({ active = true, summaryFailed = false, vcenter
                           {text}
                         </TimelineLink>
                       )}
-                      meta={metaText(time(a.fired_at), vcenterOf(a.vcenter_id))}
+                      meta={metaText(time(a.fired_at), vcenterOf(a.vcenter_id), a.condition)}
                     />
                   )
                 })}

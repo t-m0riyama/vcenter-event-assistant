@@ -352,7 +352,8 @@ export function timelineMergeKey(row: TimelineViewItem): string | null {
 
 /** 要求の vCenter・対象の絞り込みに、行が入るか（バックエンドの絞り込みに合わせる）。 */
 function inScope(row: TimelineViewItem, scope: HighlightScope): boolean {
-  // event_score のアラートは vCenter にまたがる情報で、vCenter で絞っても一覧に残る（vcenter_id は null）。
+  // 種別だけを鍵にする event_score のアラートは vCenter にまたがる情報で、vCenter で絞っても一覧に残る（vcenter_id は
+  // null）。対象を列に持つ行（Issue #576）は vcenter_id があるので、ほかの種類と同じく vCenter で絞る。
   const crossCenterAlert = row.kind === 'alert' && !row.vcenter_id && row.ref.alert_rule_type === 'event_score'
   if (scope.vcenterId && row.vcenter_id !== scope.vcenterId && !crossCenterAlert) return false
   const name = scope.entity?.trim().toLowerCase()

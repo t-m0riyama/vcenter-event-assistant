@@ -41,6 +41,10 @@ interface AlertHistory {
   scope_value?: string | null
   /** 「クラスタ cl01」「デバイス naa.xxx」のような表示名。 */
   scope_name?: string | null
+  /** 対象を列に持つ行（Issue #576）だけ。通知に出した表記と、イベントの種別か条件の ID、段。ほかの行ではキーが無い。 */
+  target_label?: string | null
+  condition?: string | null
+  stage?: string | null
   channel: string
   success: boolean | null
   error_message: string | null
@@ -58,9 +62,19 @@ interface AlertHistory {
   evidence_linkable?: boolean
 }
 
-/** 行の対象の表示名。共通の対象の鍵ならその表記、それ以外は対象名。 */
+/** 行の対象の表示名。共通の対象の鍵と、対象を列に持つ行なら通知に出した表記、それ以外は対象名。 */
 function targetName(h: AlertHistory): string | null | undefined {
-  return h.scope_name || h.entity_name
+  return h.scope_name || h.target_label || h.entity_name
+}
+
+/** 行を指す文。対象を列に持つ行の鍵は UUID を含む（ハッシュのこともある）ので、対象と条件で書く。 */
+function keyText(h: AlertHistory): string {
+  return h.condition ? [targetName(h), h.condition].filter(Boolean).join(' / ') : h.context_key
+}
+
+/** ボタンの名前などに使う、行の対象。 */
+function rowName(h: AlertHistory): string {
+  return h.condition ? keyText(h) : targetName(h) || h.context_key
 }
 
 interface HistoryResponse {
@@ -234,7 +248,7 @@ export function AlertHistoryPanel({ onError, active = true, onOpenEvidence, evid
       title: 'アラートの解消',
       message: (
         <>
-          <p>「{label}」の{target}「{item.context_key}」を解消しますか？</p>
+          <p>「{label}」の{target}「{keyText(item)}」を解消しますか？</p>
           <p>回復通知を登録します。登録済みの発火通知は引き続き配送されます。</p>
         </>
       ),
@@ -259,7 +273,7 @@ export function AlertHistoryPanel({ onError, active = true, onOpenEvidence, evid
       title: '通知履歴の削除',
       message: (
         <>
-          <p>「{label}」の「{item.context_key}」の通知履歴を 1 件削除しますか？</p>
+          <p>「{label}」の「{keyText(item)}」の通知履歴を 1 件削除しますか？</p>
           <p>{historyDeleteEffect(queued)}</p>
         </>
       ),
@@ -402,7 +416,7 @@ export function AlertHistoryPanel({ onError, active = true, onOpenEvidence, evid
                         type="checkbox"
                         checked={selectedIds.has(h.id)}
                         onChange={(e) => toggleRowSelected(h.id, e.target.checked)}
-                        aria-label={`通知 ${h.context_key} を選択`}
+                        aria-label={`通知 ${keyText(h)} を選択`}
                       />
                     </td>
                   )}
@@ -422,10 +436,10 @@ export function AlertHistoryPanel({ onError, active = true, onOpenEvidence, evid
                     {targetName(h) ? (
                       <>
                         <div className="entity-name">{targetName(h)}</div>
-                        <div className="context-key-note">{h.context_key}</div>
+                        <div className="context-key-note">{h.condition || h.context_key}</div>
                       </>
                     ) : (
-                      <span className="context-key">{h.context_key}</span>
+                      <span className="context-key">{h.condition || h.context_key}</span>
                     )}
                   </td>
                   <td className="col-status">
@@ -465,12 +479,12 @@ export function AlertHistoryPanel({ onError, active = true, onOpenEvidence, evid
                         vcenterId={h.vcenter_id}
                         entity={h.rule_type === 'event_pattern' ? undefined : h.entity_name}
                         entityMoid={h.vcenter_id && h.rule_type !== 'event_pattern' ? h.entity_moid : undefined}
-                        ariaLabel={`${h.rule_name || `Rule #${h.rule_id}`}・${targetName(h) || h.context_key}（${formatIsoInTimeZone(h.occurred_at ?? h.notified_at, timeZone)}）をタイムラインで見る`}
+                        ariaLabel={`${h.rule_name || `Rule #${h.rule_id}`}・${rowName(h)}（${formatIsoInTimeZone(h.occurred_at ?? h.notified_at, timeZone)}）をタイムラインで見る`}
                       />
                       {h.evidence_snapshot_id && onOpenEvidence && (
                         <AlertEvidenceButton
                           item={h}
-                          label={`発火時の材料を開く: ${h.rule_name || `Rule #${h.rule_id}`}・${targetName(h) || h.context_key}（${formatIsoInTimeZone(h.occurred_at ?? h.notified_at, timeZone)}）`}
+                          label={`発火時の材料を開く: ${h.rule_name || `Rule #${h.rule_id}`}・${rowName(h)}（${formatIsoInTimeZone(h.occurred_at ?? h.notified_at, timeZone)}）`}
                           snapshotId={h.evidence_snapshot_id}
                           onOpen={onOpenEvidence}
                         />
@@ -544,7 +558,7 @@ function AlertIncidentActions({ item }: { item: AlertHistory }) {
   if (!item.occurred_at) return null
   const source: IncidentLinkSource = { kind: 'alerts', items: [{ id: item.id, occurred_at: item.occurred_at }] }
   const ruleName = item.rule_name || `ルール #${item.rule_id}`
-  const draftTitle = `${ruleName} — ${targetName(item) || item.context_key}`.slice(0, 200)
+  const draftTitle = `${ruleName} — ${rowName(item)}`.slice(0, 200)
   const evidence = item.evidence_snapshot_id
     ? { snapshotId: item.evidence_snapshot_id, linkable: item.evidence_linkable === true }
     : undefined

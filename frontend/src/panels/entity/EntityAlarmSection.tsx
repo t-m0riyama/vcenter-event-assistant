@@ -15,6 +15,8 @@ import { useEntitySectionLoad } from './useEntitySectionLoad'
 const RULE_TYPE_LABELS: Record<string, string> = {
   metric_threshold: '指標のしきい値',
   event_pattern: '障害パターン',
+  // 対象ごとに発火する設定（Issue #576）の行だけが、対象の画面に出る
+  event_score: 'イベントスコア',
 }
 
 /** クラスタとネットワークには指標が無い（計画書 4.0）。区画が空でも収集の不具合と読み違えないよう添える */
@@ -76,7 +78,10 @@ function FiringAlerts({ vcenterId, moid, active, refreshRevision, onCount }: {
                   <tr key={`${alert.rule_id}:${alert.context_key}`}>
                     <td><span className={LEVEL_BADGE_CLASS[alert.alert_level]}>{LEVEL_LABELS[alert.alert_level]}</span></td>
                     <td>{alert.rule_name}</td>
-                    <td>{RULE_TYPE_LABELS[alert.rule_type] ?? alert.rule_type}</td>
+                    <td>
+                      {RULE_TYPE_LABELS[alert.rule_type] ?? alert.rule_type}
+                      {alert.condition && <div className="hint entity-alarms__condition">{alert.condition}</div>}
+                    </td>
                     <td>{formatIsoInTimeZone(alert.fired_at, timeZone)}</td>
                     <td>
                       <TimelineLink

@@ -98,7 +98,7 @@
 - `DELETE /api/alerts/history/{history_id}`（管理者）
 - `POST /api/alerts/states/resolve`（イベントスコア型・障害パターン型）
 
-通知履歴の `entity_moid` は、`metric_threshold` の `context_key` が `{vcenter_id}:{entity_moid}` 形式のときに入る。対象名を解決できない場合も返す。旧形式のキーや `event_score` の通知では `null` になる。
+通知履歴の `entity_moid` は、`metric_threshold` の `context_key` が `{vcenter_id}:{entity_moid}` 形式のときに入る。対象名を解決できない場合も返す。旧形式のキーや、イベントの種別だけを鍵にする `event_score` の通知では `null` になる。対象を列に持つ通知は、種類によらず列の値になる（[対象と通知の規則の列](#対象と通知の規則の列)）。
 
 `event_pattern` の通知履歴とタイムラインのアラート行は、`context_key` から `vcenter_id` と `entity_moid` を取り出す。対象名は、組ごとに `events.occurred_at DESC, events.id DESC` で最新の `event_entities` の行からまとめて引く。保持期間などで名前を引けないときは `null` になる。
 
@@ -112,7 +112,7 @@
 
 障害パターンの判定（`event_patterns/query.py`）は、moid が `@` で始まる `event_entities` の行を材料から除き、WARNING を出す（ルールの設定に関係なく）。
 
-通知を登録したときの表記は `alert_history.resource_label`（NULL を許す Text）に残す。共通の対象の鍵の通知と、対象を列に持つ通知（下）だけが値を持ち、ホストの鍵とほかの種別、列を足す前の行は NULL。共通の対象の鍵の行では、通知履歴・インシデントへの写し・タイムラインの行が、値があれば `scope_name`・対象の文にそれを使う（対象を列に持つ行を読む側は、Issue #576 の PR B1b で足す）。概要の発火中の行は、行の `alert_states.resource_label`（今のメンバーの表記）を使う（下）。
+通知を登録したときの表記は `alert_history.resource_label`（NULL を許す Text）に残す。共通の対象の鍵の通知と、対象を列に持つ通知（下）だけが値を持ち、ホストの鍵とほかの種別、列を足す前の行は NULL。共通の対象の鍵の行では、通知履歴・インシデントへの写し・タイムラインの行が、値があれば `scope_name`・対象の文にそれを使う（対象を列に持つ行の表記は `target_label`。次の項の「読む側」）。概要の発火中の行は、行の `alert_states.resource_label`（今のメンバーの表記）を使う（下）。
 
 対象を列に持つ通知（次の項）の表記も、同じ `extra_context` の `resource_label`、`alert_states.resource_label`、`alert_history.resource_label` の経路で渡す。
 
@@ -131,6 +131,13 @@
 
 - **鍵:** `alert_eval_common.entity_condition_context_key()` で作る。形は `{vcenter_id}:{moid}:{条件}` で、moid と条件の中の `%` を `%25` に、`:` を `%3A` に替える。512 文字を超えたら、vCenter の ID より後ろの全体を `%h` と SHA-256 の 16 進に替える。元に戻せないので鍵は分解せず、対象は列から読む（`parse_metric_context_key`・`parse_event_pattern_context_key` に渡さない）。今の 3 種類の鍵は変えていない。
 - **配送に渡す経路:** 評価が `AlertState` の行の列に値を入れれば、`AlertEvaluationDeps.queue_notify()` と手動の解消が `PendingAlertNotification` に写し、`enqueue_notification()` が `alert_history` の列・描画の変数・送信待ちの JSON に入れる。JSON と描画の変数には、値のある項目だけを入れる。読み戻す `pending_from_outbox()` は `payload.get` を使う（更新の前に作った送信待ちの行と、今の種類の行にはキーが無い）。
+- **読む側:** `vcenter_id` が NULL でない行は、種類によらず対象を列から読み、鍵を分解しない。NULL の行は上の鍵の規則のまま。
+  - 通知履歴・概要の発火中の行・新着の行: `vcenter_id`・`entity_moid`・`entity_name` に列の値を入れる（`scope_*` は `null`）。`target_label`（通知に出した表記 = `resource_label`）を足す。通知履歴と概要には `condition`・`stage` も、`GET /api/entities/alerts` には `condition`・`stage` だけを足す。値の無い行ではキーごと省くので、今の種類の応答は変わらない。
+  - 対象の絞り込み（`GET /api/entities/alerts` とタイムラインの moid の指定）: `entity_alert_keys.entity_alert_row_condition()`。列の完全一致か、`vcenter_id` が NULL の行の鍵の完全一致。
+  - タイムラインの vCenter の絞り込み: 列の一致か、`vcenter_id` が NULL の行の今の規則（種別だけの `event_score` は残す）。行の `detail` は「イベント種別: … / 対象: …」（`event_score` 以外は「条件: …」）。`ref.event_type` は LLM の材料にそのまま渡るので、`event_score` の `condition` だけを入れ、鍵と条件の ID は入れない。
+  - 発火時の材料: 列の vCenter と moid でタイムラインを絞る（moid が無ければ vCenter だけ）。状態と影響範囲も同じ対象で集める。
+  - インシデントへの写し: 列の値を写す。moid も名前も無い通知だけ、`entity_name` に表記を写す（1,024 文字まで。画面はこれをタイムラインの絞り込みに使わない）。`incident_alerts` に条件と段の列は無い。
+  - `GET /api/entities/alerts` の `enabled_rule_count` は、まだ `metric_threshold` と `event_pattern` だけを数える。対象を列に持つルールは、その設定か種類を受け付ける PR で足す。
 - **`stale` の理由:** テンプレートの変数 `stale_reason`。渡さなければ `metric data is outdated`。メトリクスでない種類は `extra_context` で渡す。
 
 #### まとまりで通知するルール（`grouping`）

@@ -11,13 +11,13 @@ import type { ChatHandoff } from '../../hooks/chatHandoff'
 import { INCIDENT_DETAIL, INCIDENT_TITLE } from '../../test/incidentFixtures'
 import { IncidentDetails } from './IncidentDetails'
 
-function renderDetails(open: ((h: ChatHandoff) => void) | null) {
+function renderDetails(open: ((h: ChatHandoff) => void) | null, incident = INCIDENT_DETAIL) {
   return render(
     <AuthContext.Provider value={{ me: { ...AUTH_DISABLED_ME, role: 'operator' }, hasRole: () => true, logout: vi.fn(), refresh: vi.fn() }}>
       <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>
         <ExplainInChatContext.Provider value={open}>
           <IncidentDetails
-            incident={INCIDENT_DETAIL}
+            incident={incident}
             active
             canRunDiagnostics={false}
             onDiagnosticDialog={vi.fn()}
@@ -125,4 +125,23 @@ describe('インシデントの詳細の「この出来事を説明させる」�
     expect(within(linkedEvent()).getByText('前後 30 分のタイムライン')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /チャットで説明させる/ })).toBeNull()
   })
+})
+
+it('moid の無い通知の表記はタイムラインの絞り込みに使わず、moid のある通知は対象で絞る（Issue #576 の PR B1b）', () => {
+  vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('[]', { headers: { 'Content-Type': 'application/json' } }))))
+  try {
+    const alert = { ...INCIDENT_DETAIL.alerts[0], source_exists: true, vcenter_id: INCIDENT_DETAIL.events[0].vcenter_id }
+    renderDetails(null, { ...INCIDENT_DETAIL, alerts: [
+      { ...alert, id: 1, rule_name: '期限', rule_type: 'entity_state', entity_name: 'vc01 の証明書' },
+      { ...alert, id: 2, rule_name: '切断', rule_type: 'event_score', entity_name: 'esx01', entity_moid: 'host-1' },
+    ] })
+    const params = (rule: string) => {
+      const row = screen.getByText(rule, { selector: 'strong' }).closest('li')!
+      return new URLSearchParams(within(row).getByRole('link', { name: '前後 30 分のタイムライン' }).getAttribute('href')!.split('?')[1])
+    }
+    expect([params('期限').get('vcenter_id'), params('期限').has('entity')]).toEqual([alert.vcenter_id, false])
+    expect([params('切断').get('entity'), params('切断').get('entity_moid')]).toEqual(['esx01', 'host-1'])
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

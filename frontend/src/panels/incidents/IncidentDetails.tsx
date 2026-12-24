@@ -483,7 +483,8 @@ export function IncidentDetails({ ref, incident, active, canRunDiagnostics, onDi
               <span>{alertStateLabel(alert.state)}</span>
             </div>
             <div className="incident-actions">
-              <SourceTimelineLink source={alert} omitEntity={alert.rule_type === 'event_pattern'} />
+              {/* moid の無い通知の名前は表記（「クラスタ cl01」など）で、対象の名前ではないので絞り込みに使わない */}
+              <SourceTimelineLink source={alert} omitEntity={alert.rule_type === 'event_pattern' || !alert.entity_moid} />
               {canWrite && unlink('alerts', alert.id)}
             </div>
           </li>

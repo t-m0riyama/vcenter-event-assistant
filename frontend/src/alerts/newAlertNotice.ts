@@ -39,7 +39,7 @@ type AlarmRow = NonNullable<DashboardAttention['new_red_alarms']>['items'][numbe
 export type NewAlertNotification = { title: string; body: string; tag: string; hash: string }
 
 function firedTarget(row: FiredRow): string {
-  return row.scope_name || row.entity_name || row.context_key
+  return row.scope_name || row.target_label || row.entity_name || row.context_key
 }
 
 function firedName(row: FiredRow): string {

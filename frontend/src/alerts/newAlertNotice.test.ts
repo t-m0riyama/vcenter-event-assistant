@@ -243,6 +243,18 @@ describe('まとめた知らせと行き先', () => {
     expect(params.get('entity_moid')).toBe('host-1')
   })
 
+  it('対象を列に持つ発火は通知の表記を出し、鍵を出さない。リンクは対象で絞る（Issue #576 の PR B1b）', () => {
+    poll(attention(5, null))
+    const named = poll(attention(6, null, [fired(6, { rule_type: 'event_score', target_label: 'esx-01（vc-1）' })], []))!
+    expect(named.body).toBe('esx-01（vc-1）')
+    expect(new URLSearchParams(named.hash.split('?')[1]).get('entity')).toBe('esx-01')
+    const nameless = poll(attention(7, null, [
+      fired(7, { rule_type: 'entity_state', entity_moid: null, entity_name: null, target_label: 'vc-1 の証明書' }),
+    ], []))!
+    expect(nameless.body).toBe('vc-1 の証明書')
+    expect(new URLSearchParams(nameless.hash.split('?')[1]).has('entity')).toBe(false)
+  })
+
   it('重大アラーム 1 件はアラームの名前と対象で、起点付きのタイムラインへ', () => {
     poll(attention(null, '2026-12-10T00:00:00Z'))
     const n = poll(attention(null, '2026-12-10T00:01:00Z', [], [alarm('a1', '2026-12-10T00:01:00Z')]))!
