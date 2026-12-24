@@ -149,6 +149,8 @@ class PendingAlertNotification:
     entity_name: str | None = None
     condition: str | None = None
     stage: str | None = None
+    # 履歴にだけ残し、送らない理由（``AlertHistory.notify_reason``）。None は普通の通知。
+    notify_reason: str | None = None
 
 
 # ``AlertState``・``AlertHistory``・``PendingAlertNotification`` が同じ名前で持つ、対象と条件（Issue #576 の PR B1a）。
@@ -174,6 +176,8 @@ class AlertEvaluationDeps:
         rule: AlertRule,
         state: AlertState,
         extra_context: dict[str, Any],
+        *,
+        notify_reason: str | None = None,
     ) -> None:
         """通知をキューに積む（評価セッション commit 後に送る）。"""
         level = getattr(rule, "alert_level", None) or "warning"
@@ -189,6 +193,7 @@ class AlertEvaluationDeps:
                 resolved_at=state.resolved_at,
                 extra_context=extra_context,
                 **alert_target_values(state),
+                notify_reason=notify_reason,
             )
         )
 

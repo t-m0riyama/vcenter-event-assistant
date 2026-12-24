@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, null, select, text, update
+from sqlalchemy import delete, null, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,6 +22,7 @@ from vcenter_event_assistant.collectors.perf import sample_hosts_blocking
 from vcenter_event_assistant.db.models import (
     AlertEvidenceCapture,
     AlertHistory,
+    AlertState,
     DigestRecord,
     EventEntity,
     EventPatternDetectionRecord,
@@ -347,6 +348,30 @@ async def purge_old_alert_history(session: AsyncSession, *, settings: Settings) 
     res = await session.execute(delete(AlertHistory).where(
         AlertHistory.notified_at < cutoff,
         AlertHistory.delivery_status.notin_(["pending", "retrying"]),
+    ))
+    return res.rowcount or 0
+
+
+async def purge_old_alert_states(session: AsyncSession, *, settings: Settings) -> int:
+    """発火していないまま、通知履歴の保持期間を過ぎた状態の行を削除する（Issue #576 の計画書 2.2 の「たまる行」）。
+
+    対象を列に持つ行だけ（今の 3 種類の行は ``vcenter_id`` が NULL で、消さない）。行のどの時刻も締め切りより前の
+    ときに消す。評価の窓より新しい行は、保持期間が窓より短くても残す（解消の後に、数え終えたイベントで再発火しない）。
+    """
+    days = settings.alert_history_retention_days
+    if days <= 0:
+        return 0
+    cutoff = datetime.now(timezone.utc) - max(
+        timedelta(days=days), timedelta(hours=settings.alert_event_eval_lookback_hours)
+    )
+    times = (
+        AlertState.resolved_at, AlertState.last_notified_at, AlertState.last_judged_at, AlertState.candidate_since,
+    )
+    res = await session.execute(delete(AlertState).where(
+        AlertState.vcenter_id.is_not(None),
+        AlertState.state.in_(["resolved", "stale", "pending"]),
+        AlertState.fired_at < cutoff,
+        *(or_(column.is_(None), column < cutoff) for column in times),
     ))
     return res.rowcount or 0
 

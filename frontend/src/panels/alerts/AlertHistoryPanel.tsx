@@ -45,6 +45,8 @@ interface AlertHistory {
   target_label?: string | null
   condition?: string | null
   stage?: string | null
+  /** 知らせなかった理由（Issue #576 の PR B2a）。普通の通知と、古いサーバの応答ではキーが無い。 */
+  notify_reason?: string | null
   channel: string
   success: boolean | null
   error_message: string | null
@@ -61,6 +63,13 @@ interface AlertHistory {
   /** インシデントに紐付けられるか（サーバが紐付けと同じ条件で返す）。 */
   evidence_linkable?: boolean
 }
+
+const NOTIFY_REASON_TEXTS = new Map([
+  ['rate_limit', '通知の上限のため送っていません'],
+  ['cooldown', '再通知の間隔の中のため送っていません'],
+  ['not_opened', '発火を知らせていないため送っていません'],
+  ['webhook_only', 'メールには送らず、Webhook だけに伝えます'],
+])
 
 /** 行の対象の表示名。共通の対象の鍵と、対象を列に持つ行なら通知に出した表記、それ以外は対象名。 */
 function targetName(h: AlertHistory): string | null | undefined {
@@ -448,7 +457,7 @@ export function AlertHistoryPanel({ onError, active = true, onOpenEvidence, evid
                         {h.delivery_status === 'pending' ? '配送待ち' : '再送待ち'}
                       </span>
                     ) : h.delivery_status === 'skipped' ? (
-                      <span className="skipped-tag" title={h.error_message || 'SMTP 未設定'}>
+                      <span className="skipped-tag" title={h.error_message || (h.notify_reason ? undefined : 'SMTP 未設定')}>
                         未送信
                       </span>
                     ) : h.delivery_status === 'succeeded' ? (
@@ -457,6 +466,9 @@ export function AlertHistoryPanel({ onError, active = true, onOpenEvidence, evid
                       <span className="error-tag" title={h.error_message || '不明なエラー'}>
                         {h.attempt_count !== null && (h.attempt_count > 0 || h.error_message?.startsWith('retry deadline exceeded')) ? '打ち切り' : '失敗'}
                       </span>
+                    )}
+                    {h.notify_reason && (
+                      <div className="delivery-reason">{NOTIFY_REASON_TEXTS.get(h.notify_reason) ?? `理由: ${h.notify_reason}`}</div>
                     )}
                     <div className="delivery-attempts">試行: {h.attempt_count ?? '不明'}回</div>
                     {h.next_attempt_at && (

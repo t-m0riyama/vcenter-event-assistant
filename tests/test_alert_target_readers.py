@@ -328,3 +328,16 @@ async def test_firing_snapshot_is_narrowed_to_the_columns(client: AsyncClient, b
     expected = (str(vid), "host-1") if by_entity else (None, None)
     assert (view["vcenter_id"], view["entity_moid"]) == expected
     assert capture.rule_type == "event_score"
+
+
+async def test_history_returns_the_reason_only_when_not_sent(client: AsyncClient) -> None:
+    """知らせなかった行だけに ``notify_reason`` を返す（Issue #576 の PR B2a）。普通の行の応答は変えない。"""
+    async with session_scope() as session:
+        rule = AlertRule(name="reason", rule_type="event_score", config={})
+        session.add(rule)
+        await session.flush()
+        for key, reason in (("sent", None), ("limited", "rate_limit")):
+            session.add(AlertHistory(rule_id=rule.id, state="firing", context_key=key, channel="none", notify_reason=reason))
+    items = {row["context_key"]: row for row in (await client.get("/api/alerts/history")).json()["items"]}
+    assert "notify_reason" not in items["sent"]
+    assert items["limited"]["notify_reason"] == "rate_limit"

@@ -152,6 +152,8 @@ class AlertHistoryRead(BaseModel):
     target_label: str | None = Field(default=None, exclude_if=lambda value: value is None)
     condition: str | None = Field(default=None, exclude_if=lambda value: value is None)
     stage: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    # 知らせなかった理由（Issue #576 の計画書 2.6）。rate_limit・cooldown・not_opened・webhook_only。普通の通知ではキーが無い。
+    notify_reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
     channel: str
     success: bool | None
     error_message: str | None

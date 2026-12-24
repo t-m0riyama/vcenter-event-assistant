@@ -293,8 +293,16 @@ async def enqueue_notification(
         delivery_status="pending",
         attempt_count=0,
         next_attempt_at=now,
+        notify_reason=pending.notify_reason,
     )
     session.add(history)
+    if pending.notify_reason is not None:
+        # 送らないと決めた通知（Issue #576 の計画書 2.6）。スナップショットと材料も作らない。
+        history.channel = "none"
+        history.delivery_status = "skipped"
+        history.next_attempt_at = None
+        await session.flush()
+        return
     if not settings.mock_mode and (
         not settings.smtp_host or not settings.alert_email_to
     ):

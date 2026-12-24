@@ -139,7 +139,10 @@ class DatabaseSettingsMixin(BaseModel):
     alert_history_retention_days: int = Field(
         default=90,
         ge=0,
-        description="Delete alert history older than this many days (notified_at). 0 disables purge.",
+        description=(
+            "Delete alert history older than this many days (notified_at), and alert states that are not firing "
+            "and store their target in columns once they are as old. 0 disables purge."
+        ),
     )
     alarm_history_retention_days: int = Field(
         default=90,

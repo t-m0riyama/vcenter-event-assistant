@@ -1,0 +1,254 @@
+"""通知の規則（Issue #576 の計画書 2.6。②③④⑤ に共通）。まだどの種類のルールも使わない。
+
+知らせた事実は履歴、受け側から見た開閉は ``open_targets``、行の版と送った順は ``notify_seq`` で表す。
+状態の行は ``write_state`` だけで変える。属性に代入すると、id だけを条件に flush され、版の比較をすり抜ける。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, Literal, TypeVar
+
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
+
+from vcenter_event_assistant.db.models import AlertHistory, AlertRule, AlertState
+from vcenter_event_assistant.services.alerting import notification_outbox
+from vcenter_event_assistant.services.alerting.alert_eval_common import AlertEvaluationDeps, as_utc
+
+T = TypeVar("T")
+
+EMAIL_TARGET = "email"
+# 1 つのルールの発火の通知は、直近のこの時間でこの件数まで。
+FIRING_LIMIT = 20
+FIRING_WINDOW = timedelta(minutes=10)
+
+
+# --- 通知先の計算（``open_targets``。NULL は「分からない」、[] は「どこにも開いていない」） ---
+# NULL の行は、足しも外しもせず NULL のまま残す（[] にすると、``open_targets`` を書かない今の種類の評価が同じ行を
+# 発火させた後の回復を、送らなくなる）。NULL を無くすのは E3 の移行。
+
+
+def opened_targets(
+    open_targets: Sequence[str] | None, targets: Sequence[str], *, configured: Collection[str],
+) -> list[str] | None:
+    """発火を知らせた後に開いている先。設定に無い Webhook の名前は足さない。"""
+    if open_targets is None:
+        return None
+    opened = list(open_targets)
+    return opened + [name for name in targets if name not in opened and (name == EMAIL_TARGET or name in configured)]
+
+
+def closing_targets(open_targets: Sequence[str] | None, rule_targets: Sequence[str]) -> list[str]:
+    """回復と ``stale`` を送る先。発火を知らせた先で、分からなければルールの通知先。"""
+    return list(rule_targets if open_targets is None else open_targets)
+
+
+def silent_close_targets(
+    open_targets: Sequence[str] | None, *, configured: Collection[str], moved: bool = False,
+) -> tuple[list[str], list[str] | None]:
+    """通知なしの解消で（``resolved`` を送る Webhook、開いたまま残す先）。
+
+    メールには送らないので残す（後の手動の解消で回復が届く）。``moved`` は、メールを新しい鍵の行へ引き継いだとき。
+    設定から消えた名前は、送らずに外す。
+    """
+    if open_targets is None:
+        return [], None
+    webhooks = [name for name in open_targets if name != EMAIL_TARGET and name in configured]
+    return webhooks, [EMAIL_TARGET] if EMAIL_TARGET in open_targets and not moved else []
+
+
+def move_targets(
+    source: Sequence[str] | None, destination: Sequence[str] | None, *,
+    configured: Collection[str], notified: Collection[str] = (),
+) -> tuple[list[str], list[str] | None]:
+    """発火中の対象が別の鍵へ移ったとき、新しい行の（``firing`` を送る Webhook、開いている先）。
+
+    ``notified`` は、同じ評価で新しい鍵の普通の通知を送る先。
+    """
+    webhooks = [
+        name for name in source or []
+        if name != EMAIL_TARGET and name in configured and name not in (destination or []) and name not in notified
+    ]
+    return webhooks, opened_targets(destination, source or [], configured=configured)
+
+
+# --- 版の比較 ---
+
+
+class AlertStateChanged(Exception):
+    """読んだ後に、ほかの処理が状態の行を変えた（消した）。トランザクションを丸ごと戻し、読み直してやり直す。"""
+
+
+async def write_state(session: AsyncSession, state: AlertState, values: Mapping[str, Any]) -> None:
+    """読んだときの版のままの行だけを変え、版を 1 進める。負けたら ``AlertStateChanged``（``state`` は変えない）。
+
+    まだ保存していない行は版 1 で作り、``open_targets`` に必ず値を入れる（NULL は「分からない」の意味になる）。
+    """
+    if state.id is None:
+        for name, value in ({"open_targets": state.open_targets or []} | dict(values) | {"notify_seq": 1}).items():
+            setattr(state, name, value)
+        session.add(state)
+        await session.flush()
+        return
+    changed = {**values, "notify_seq": state.notify_seq + 1}
+    result = await session.execute(
+        update(AlertState)
+        .where(AlertState.id == state.id, AlertState.notify_seq == state.notify_seq)
+        .values(**changed)
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount != 1:
+        raise AlertStateChanged(state.context_key)
+    for name, value in changed.items():
+        set_committed_value(state, name, value)
+
+
+async def retry_if_changed(attempt: Callable[[], Awaitable[T]], *, tries: int = 3) -> T:
+    """手動の解消用。続けて負けたら最後の ``AlertStateChanged`` をそのまま出す。
+
+    ``attempt`` は毎回新しいセッションで行を読み直す（同じセッションでは、前に読んだ版が返る）。
+    """
+    for _ in range(tries - 1):
+        try:
+            return await attempt()
+        except AlertStateChanged:
+            pass
+    return await attempt()
+
+
+# --- 知らせるかどうか ---
+
+
+@dataclass(frozen=True)
+class FiringCandidate:
+    """発火と判定した 1 件。``values`` は、知らせなくても行に書く列（``fired_at``・``stage`` など）。"""
+
+    state: AlertState
+    # new はなし・resolved から、stage は段が進んだ、repeat は firing のままの再通知。
+    kind: Literal["new", "stage", "repeat"]
+    values: Mapping[str, Any]
+    extra_context: Mapping[str, Any]
+
+    def order(self) -> tuple[bool, datetime, str]:
+        """枠を使う順。一度も知らせていない行を先に、次に古い順。"""
+        last = self.state.last_notified_at
+        at = last or self.values.get("fired_at") or self.state.fired_at
+        return last is not None, as_utc(at), self.state.context_key
+
+
+async def register_firings(
+    deps: AlertEvaluationDeps, session: AsyncSession, rule: AlertRule, candidates: Sequence[FiringCandidate], *,
+    cooldown: timedelta | None = None, targets: Sequence[str] = (EMAIL_TARGET,),
+) -> int:
+    """1 回の評価の発火をまとめて受け、行を変えて通知と履歴を登録する。送った件数を返す。
+
+    ``cooldown`` は再通知の間隔（②）。段の進みと、先の時刻の通知（時計を戻したとき）には掛けない。``targets`` は、ルールの通知先のうち設定にあるもの。
+    """
+    now = notification_outbox.utc_now()
+    room = FIRING_LIMIT - await _recent_firings(session, rule.id, now)
+    sent: list[FiringCandidate] = []
+    limited: set[str] = set()
+    # 省いた行を先に登録する。最後に送った行より後の行が、まだ件数を伝えていない分になる。
+    for candidate in sorted(candidates, key=FiringCandidate.order):
+        state, last = candidate.state, candidate.state.last_notified_at
+        if cooldown and candidate.kind != "stage" and last and timedelta(0) <= now - as_utc(last) < cooldown:
+            reason = "cooldown"
+        elif len(sent) < room:
+            sent.append(candidate)
+            continue
+        else:
+            reason = "rate_limit"
+            limited.add(state.context_key)
+        await write_state(session, state, _firing_values(candidate))
+        if candidate.kind != "repeat":
+            deps.queue_notify(rule, state, dict(candidate.extra_context), notify_reason=reason)
+
+    for candidate in sent:
+        state = candidate.state
+        opened = [] if state.id is None else state.open_targets
+        await write_state(session, state, _firing_values(candidate) | {
+            "last_notified_at": now, "open_targets": opened_targets(opened, targets, configured=targets),
+        })
+    if sent:
+        limited |= await _unreported_keys(session, rule.id)
+        omitted = len(limited - {candidate.state.context_key for candidate in sent})
+        for candidate in sent:
+            context = dict(candidate.extra_context)
+            if omitted and candidate is sent[-1]:
+                note = f"ほかに {omitted} 件が発火しています。画面で確かめてください"
+                context |= {"details": f"{context.get('details', '')}\n{note}".strip(), "omitted_count": omitted}
+            deps.queue_notify(rule, candidate.state, context)
+    await deps.persist_pending(session)
+    return len(sent)
+
+
+def _firing_values(candidate: FiringCandidate) -> dict[str, Any]:
+    return {**candidate.values, "state": "firing", "resolved_at": None}
+
+
+async def _recent_firings(session: AsyncSession, rule_id: int, now: datetime) -> int:
+    """窓の中で知らせた発火の数。再送で進む ``notified_at`` と、イベントの時刻の ``occurred_at`` は使わない。
+
+    上端も区切る（時計を戻したとき、先の時刻の行が、追いつくまで枠を占め続けないように）。
+    """
+    return await session.scalar(select(func.count()).select_from(AlertHistory).where(
+        AlertHistory.rule_id == rule_id,
+        AlertHistory.state == "firing",
+        AlertHistory.notify_reason.is_(None),
+        AlertHistory.registered_at > now - FIRING_WINDOW,
+        AlertHistory.registered_at <= now,
+    )) or 0
+
+
+async def _unreported_keys(session: AsyncSession, rule_id: int) -> set[str]:
+    """上限で省き、まだどの通知にも件数を書いていない、今も発火中の鍵。"""
+    last_sent = select(func.coalesce(func.max(AlertHistory.id), 0)).where(
+        AlertHistory.rule_id == rule_id, AlertHistory.state == "firing", AlertHistory.notify_reason.is_(None),
+    ).scalar_subquery()
+    return set(await session.scalars(
+        select(AlertHistory.context_key)
+        .join(AlertState, (AlertState.rule_id == AlertHistory.rule_id) & (AlertState.context_key == AlertHistory.context_key))
+        .where(
+            AlertHistory.rule_id == rule_id,
+            AlertHistory.notify_reason == "rate_limit",
+            AlertHistory.id > last_sent,
+            AlertState.state == "firing",
+        )
+    ))
+
+
+async def register_closing(
+    deps: AlertEvaluationDeps, session: AsyncSession, rule: AlertRule, state: AlertState, *,
+    to: Literal["resolved", "stale"], extra_context: Mapping[str, Any], values: Mapping[str, Any] | None = None,
+    rule_targets: Sequence[str] = (EMAIL_TARGET,),
+) -> list[str]:
+    """回復か ``stale`` を登録し、送る先を返す。上限には数えない。発火を知らせていなければ、履歴だけを残す。"""
+    recipients = closing_targets(state.open_targets, rule_targets)
+    closed: dict[str, Any] = {}
+    if to == "resolved":
+        closed = {
+            "resolved_at": notification_outbox.utc_now(), "open_targets": None if state.open_targets is None else [],
+        }
+    await write_state(session, state, {**closed, **(values or {}), "state": to})
+    deps.queue_notify(rule, state, dict(extra_context), notify_reason=None if recipients else "not_opened")
+    await deps.persist_pending(session)
+    return recipients
+
+
+async def close_silently(
+    deps: AlertEvaluationDeps, session: AsyncSession, rule: AlertRule, state: AlertState, *,
+    extra_context: Mapping[str, Any], configured: Collection[str] = (), moved: bool = False,
+) -> list[str]:
+    """メールに知らせずに解消し、``resolved`` を伝える Webhook を返す。無ければ履歴も作らない。"""
+    webhooks, remaining = silent_close_targets(state.open_targets, configured=configured, moved=moved)
+    await write_state(session, state, {
+        "state": "resolved", "resolved_at": notification_outbox.utc_now(), "open_targets": remaining,
+    })
+    if webhooks:
+        deps.queue_notify(rule, state, dict(extra_context), notify_reason="webhook_only")
+        await deps.persist_pending(session)
+    return webhooks
