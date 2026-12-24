@@ -169,7 +169,7 @@
 - **回復の証拠にしないマウントの 0 件:** 行の無いホストは、`candidate_since` より後に**成功した**同期で残っていると確かめるまで解消しない（`inventory_sync_states.last_started_at` は失敗でも進むので、`last_success_at` と比べる）。`mount_first_success_at` が `last_judged_at` より新しい（vCenter の入れ替わりで記録をやり直した）ときは、行が 0 件か、最後の読み取りに警告があれば、不明とみなす（`firing` と `stale` の行だけ）。
 - **対象から外れた行:** `read_host_conditions()` が返さない組を、知らせずに解消する。vCenter の削除・無効、記録を止める設定（`INVENTORY_SYNC_ENABLED`・`INVENTORY_STATE_ENABLED`・`INVENTORY_STATE_TIME_ENABLED`・`INVENTORY_STATE_EXPIRY_ENABLED`・`STORAGE_MOUNT_ENABLED`）、条件から外した、ホストが消えた、ライセンスの割り当てが外れた、のどれか。判定より先に行う。
 - **評価の間隔:** ルールごとに 600 秒おき。ルールの版が変わったときと、前の回が失敗したときは、次の評価のジョブで評価する。終わるたびに INFO のログ `entity state alerts evaluated rule_id=… units=… firings=… resolutions=… elapsed_ms=…` を出す。
-- **LLM に送らないもの:** 条件の ID、本文、種類の値 `entity_state`（`incident_llm_values.py` で除く。種類の欄は省かれる）。
+- **LLM に送らないもの:** 条件の ID、段、本文。種類の値 `entity_state` は、ほかの種類と同じく、種類の欄（`rule_type`・`ref.alert_rule_type`）でだけ送る（2026-12-25 の決定）。
 - **手動の解消はできない**（`MANUALLY_RESOLVABLE_RULE_TYPES` に入れない）。条件が続くかぎり、また発火するため。
 - **守り:** アラートのモジュールは状態の表を直接読まない。`tests/test_storage_nfs_not_exported.py` の `VETTED_READERS` が、読み取りのモジュールに届いてよい入口を固定する。NTP のサーバー名・データストア名・ライセンスの要素の ID と `editionKey` は、読み取りのモジュールから返さない。ライセンスの名前は通知の本文だけに書く。
 
