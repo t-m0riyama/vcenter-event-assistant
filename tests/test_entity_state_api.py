@@ -7,6 +7,7 @@ import base64
 import json
 import os
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -700,6 +701,7 @@ async def test_state_changes_can_be_filtered_by_key(state_client, state_session,
 # --- ホストの時刻と NTP（Issue #565） ---
 
 HOST_ATTENTION = "/api/inventory/attention/hosts"
+ATTENTION_HOSTS_BEFORE_C1A = Path(__file__).parent / "fixtures" / "attention_hosts_before_c1a.txt"
 
 
 async def get_host_attention(client, vc, **params):
@@ -1402,6 +1404,70 @@ async def test_attention_hosts_mount_only_hosts_page_with_cursor(state_client, s
     skew = (await get_host_attention(state_client, vc, reason="time_skew")).json()
     assert skew["total"] == 3
     assert [item["entity_moid"] for item in skew["items"]] == ["h-a", "h-c"]
+
+
+async def test_attention_hosts_response_is_unchanged_from_before_c1a(state_client, state_session, state_settings):
+    """応答の本文が、判定を 3 つの値に分ける前（Issue #576 の PR C1a の前）の出力と 1 文字も違わない。
+
+    ``tests/fixtures/attention_hosts_before_c1a.txt`` は、変更の前のコードの出力（1 行目が項目のほか、続く行が
+    1 項目ずつ）。vCenter の ID と時刻だけを記号に置き換える。
+    """
+    vc = await add_center(state_session)
+    sync = await recorded(state_session, vc, started=T2)
+    summarized = {"protocol": "ntp", "servers": None, "server_count": 16, "running": False,
+                  "policy": "on", "ptp_running": False}
+    state_session.add_all([
+        *host_time_rows(vc, "h01"),
+        *host_time_rows(vc, "h02", skew=-45.5, exceeds=True),
+        *host_time_rows(vc, "h03", skew=50.0, exceeds=True, servers=(), verified=T1),
+        *host_time_rows(vc, "h04", exceeds=None, running=False),
+        *host_time_rows(vc, "h05", servers=None, running=False),
+        *host_time_rows(vc, "h06", servers=(), running=None),
+        *host_time_rows(vc, "h07", running=None),
+        *host_time_rows(vc, "h08", skew=40.0, exceeds=True, servers=(), running=False, protocol="ptp"),
+        *host_time_rows(vc, "h09", servers=(), running=False, protocol=None, ptp_running=True),
+        *host_time_rows(vc, "h10", time=False, servers=(), protocol=None),
+        *host_time_rows(vc, "h11", ntp=False, skew=31.0, exceeds=True),
+        state_row(vc, "h12", "host.ntp", summarized, entity_type="HostSystem"),
+        state_row(vc, "h13", "host.time", {}, entity_type="HostSystem"),
+        state_row(vc, "h13", "host.ntp", {}, entity_type="HostSystem"),
+        mount_row(vc, "h01", "datastore-1", accessible=False, name="h01"),
+        mount_row(vc, "h01", "datastore-2", accessible=None, name="h01"),
+        mount_row(vc, "h02", "datastore-1", name="h02"),
+        mount_row(vc, "h14", "datastore-1", accessible=False, name="h14", verified=T1),
+        mount_row(vc, "h15", "datastore-1", accessible=None, name="h15"),
+        mount_row(vc, "h16", "datastore-1", accessible=False, mounted=False, name="h16"),
+    ])
+    await state_session.flush()
+
+    lines: list[str] = []
+
+    async def capture(title, **params):
+        response = await get_host_attention(state_client, vc, **params)
+        assert response.status_code == 200
+        text_body = response.text.replace(str(vc), "<vc>")
+        for name, at in (("T0", T0), ("T1", T1), ("T2", T2), ("T2+5", T2 + timedelta(seconds=5))):
+            text_body = text_body.replace(iso(at), f"<{name}>")
+        lines.append(f"# {title}")
+        lines.extend(text_body.replace('{"vcenter_id"', '\n{"vcenter_id"').splitlines())
+
+    # マウントのジョブがまだ成功していないのに、マウントの行がある。
+    await capture("mount not recorded")
+    await mount_recorded(state_session, vc, started=T2)
+    await capture("all")
+    for reason in ("time_skew", "ntp_no_servers", "ntp_not_running", "mount_inaccessible"):
+        await capture(reason, reason=reason)
+    state_settings.storage_mount_enabled = False
+    await capture("mount disabled")
+    # 状態の記録を止めても、時刻と NTP の理由は古い値から出る（マウントだけ出ない）。
+    state_settings.inventory_state_enabled = False
+    await capture("state disabled")
+    state_settings.inventory_state_enabled = state_settings.storage_mount_enabled = True
+    sync.state_first_success_at = None
+    await state_session.flush()
+    await capture("state not recorded")
+
+    assert "\n".join(lines) + "\n" == ATTENTION_HOSTS_BEFORE_C1A.read_text(encoding="utf-8")
 
 
 MOUNTS = "/api/inventory/storage/mounts"
