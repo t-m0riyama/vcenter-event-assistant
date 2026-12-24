@@ -252,6 +252,7 @@ async def test_repeated_conditions_are_stored_once(client: AsyncClient) -> None:
 async def test_recorded_mock_states_fire_through_the_real_sync(client: AsyncClient, monkeypatch) -> None:
     """模擬の同期とマウントのジョブ（本物の保存の経路）が残した記録で、種のルールが発火する。"""
     from vcenter_event_assistant.dev.mock_mode_seed import run_mock_mode_seed_if_enabled
+    from vcenter_event_assistant.mocks import mock_inventory
     from vcenter_event_assistant.services import inventory, storage_mounts
     from vcenter_event_assistant.settings_binding import bind_settings
 
@@ -259,12 +260,15 @@ async def test_recorded_mock_states_fire_through_the_real_sync(client: AsyncClie
     bind_settings(settings)
     try:
         await run_mock_mode_seed_if_enabled()
-        now = datetime.now(timezone.utc)
-        for minutes in (0, 11):
-            at = now + timedelta(minutes=minutes)
+        # 模擬のマウントは、時刻の枠が奇数のときだけ届かない。奇数の枠を 2 回続けて見せる。
+        slot = mock_inventory.MOCK_INVENTORY_SLOT_SECONDS
+        odd = int(datetime.now(timezone.utc).timestamp()) // slot | 1
+        for index in (odd, odd + 2):
+            at = datetime.fromtimestamp(index * slot + 1, timezone.utc)
             monkeypatch.setattr(notification_outbox, "utc_now", lambda at=at: at)
             monkeypatch.setattr(inventory, "utcnow", lambda at=at: at)
             monkeypatch.setattr(storage_mounts, "utcnow", lambda at=at: at)
+            monkeypatch.setattr(mock_inventory, "utcnow", lambda at=at: at)
             await inventory.sync_inventory(settings)
             await storage_mounts.sync_storage_mounts(settings)
             await AlertEvaluator(settings).evaluate_all()
