@@ -12,7 +12,7 @@ from sqlalchemy import ColumnElement, case, desc, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from vcenter_event_assistant.db.models import AlertHistory, AlertRule, AlertState, MetricSample
+from vcenter_event_assistant.db.models import AlertRule, AlertState, MetricSample
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.db.sqlite_hints import indexed_by
 from vcenter_event_assistant.services.alerting.alert_eval_common import (
@@ -29,6 +29,7 @@ from vcenter_event_assistant.services.alerting.metric_run import (
     measure_run,
     next_action,
 )
+from vcenter_event_assistant.services.alerting.notify_rules import stale_already_notified
 from vcenter_event_assistant.services.metric_vcenter_filter import metric_vcenter_clause, pin_metric_covering_index
 
 logger = logging.getLogger("vcenter_event_assistant.services.alerting.alert_eval")
@@ -114,31 +115,6 @@ async def _measure_runs(
     for sample_id, series in (await _read_points(session, further, floors)).items():
         runs[sample_id] = measure_run(series, threshold, window)
     return runs
-
-
-async def _stale_already_notified(
-    session: AsyncSession, rule_id: int, states: Sequence[AlertState],
-) -> set[str]:
-    """最後に知らせたのが、今の発火の後の ``stale`` である鍵。
-
-    ``stale`` から通知なしで ``firing`` に戻した行（``resume``）がこれに当たる。点の間隔が鮮度の窓より長い系列では、
-    解消を待つ間に点ごとに ``stale`` と ``firing`` を行き来するので、2 回目からの ``stale`` は知らせない。履歴の行を
-    消したときは、もう一度知らせる側に倒れる（発火の行だけを消しても、発火より前の ``stale`` は数えない）。
-    """
-    notified: set[str] = set()
-    for batch in batched(states, _SERIES_PER_QUERY):
-        fired_at = {state.context_key: as_utc(state.fired_at) for state in batch}
-        last_ids = (
-            select(func.max(AlertHistory.id))
-            .where(AlertHistory.rule_id == rule_id, AlertHistory.context_key.in_(list(fired_at)))
-            .group_by(AlertHistory.context_key)
-        )
-        rows = await session.execute(
-            select(AlertHistory.context_key, AlertHistory.occurred_at)
-            .where(AlertHistory.id.in_(last_ids), AlertHistory.state == "stale")
-        )
-        notified.update(key for key, occurred_at in rows if as_utc(occurred_at) >= fired_at[key])
-    return notified
 
 
 def _duration_text(run: MetricRun | None) -> str:
@@ -294,7 +270,9 @@ async def evaluate_metric_threshold_rule(
 
         gone = [st for key, st in states.items() if key not in seen_keys and st.state == "firing"]
         # 通知なしで firing に戻すのは解消に時間を置くルールだけなので、ほかのルールでは履歴を読まない。
-        already_notified = await _stale_already_notified(session, rule.id, gone) if gone and resolve_time else set()
+        already_notified = await stale_already_notified(
+            session, rule.id, gone, batch_size=_SERIES_PER_QUERY,
+        ) if gone and resolve_time else set()
         for current in gone:
             context_key = current.context_key
             current.state = "stale"

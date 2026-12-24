@@ -260,11 +260,11 @@ async def test_recorded_mock_states_fire_through_the_real_sync(client: AsyncClie
     bind_settings(settings)
     try:
         await run_mock_mode_seed_if_enabled()
-        # 模擬のマウントは、時刻の枠が奇数のときだけ届かない。奇数の枠を 2 回続けて見せる。
+        # 模擬のマウントは、時刻の枠が奇数のときだけ届かない。1 つの奇数の枠の中で、10 分おきに 2 回見せる。
         slot = mock_inventory.MOCK_INVENTORY_SLOT_SECONDS
         odd = int(datetime.now(timezone.utc).timestamp()) // slot | 1
-        for index in (odd, odd + 2):
-            at = datetime.fromtimestamp(index * slot + 1, timezone.utc)
+        for seconds in (1, 601):
+            at = datetime.fromtimestamp(odd * slot + seconds, timezone.utc)
             monkeypatch.setattr(notification_outbox, "utc_now", lambda at=at: at)
             monkeypatch.setattr(inventory, "utcnow", lambda at=at: at)
             monkeypatch.setattr(storage_mounts, "utcnow", lambda at=at: at)

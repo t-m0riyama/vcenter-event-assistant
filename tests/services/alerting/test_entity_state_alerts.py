@@ -16,6 +16,8 @@ import pytest
 from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from vcenter_event_assistant.collectors.storage_mounts import MountDatastore, MountHost, StorageMountRead
+from vcenter_event_assistant.collectors.storage_paths import MountReading
 from vcenter_event_assistant.db import session as db
 from vcenter_event_assistant.db.models import (
     AlertHistory,
@@ -35,6 +37,8 @@ from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.alerting.alert_eval_common import as_utc
 from vcenter_event_assistant.services.alerting.notify_rules import FIRING_LIMIT
 from vcenter_event_assistant.services.entity_state_judgement import StateJudgement, judge_mount_row
+from vcenter_event_assistant.services.inventory import _record_failure
+from vcenter_event_assistant.services.storage_mounts import persist_storage_mounts
 from vcenter_event_assistant.settings import get_settings
 
 VC, VC_B = UUID(int=1), UUID(int=2)
@@ -125,6 +129,32 @@ class World:
             ))
         for moid, rows in hosts.items():
             await self._save(vc, moid, "esx01", "storage.mount", rows)
+
+    async def fail_sync(self) -> None:
+        """VM とホストの同期の失敗（本体の記録の関数を使う）。"""
+        await _record_failure(self.settings, VC, self.now, RuntimeError("接続の失敗"))
+
+    async def read_mounts(
+        self, datastores: dict[str, dict[str, bool] | None], *, instance: str = "old", disconnected: tuple[str, ...] = (),
+    ) -> None:
+        """マウントの読み取りを、本体の保存の関数で残す。値はホストごとの届くか。None は読めなかったデータストア。"""
+        read = StorageMountRead(
+            instance, self.now, self.now + timedelta(seconds=1),
+            {moid: MountHost("esx01", "notResponding" if moid in disconnected else "connected") for moid in (HOST, "host-2")},
+            {
+                name: MountDatastore("NFS", True, hosts is not None, [
+                    MountReading(
+                        host=moid, info=True, mounted=True, accessible=reached, inaccessible_reason=None,
+                        access_mode="readWrite", mount_failed_reason=None, vmknic_name=False, vmknic_active=None,
+                        tcp_connections=None,
+                    )
+                    for moid, reached in (hosts or {}).items()
+                ])
+                for name, hosts in datastores.items()
+            },
+        )
+        async with session_scope() as session:
+            await persist_storage_mounts(session, VC, read)
 
     async def evaluate(self, minutes: float = 0) -> tuple[int, int]:
         self.now += timedelta(minutes=minutes)
@@ -233,7 +263,11 @@ SEQUENCES = [
     ("MM", "firing", False, [F]),
     ("MN", "resolved", False, []),
     ("MU", "pending", True, []),
-    ("MUUUUU", "pending", True, []),
+    ("MUU", "pending", True, []),
+    ("MUUU", "resolved", False, []),
+    ("MSSS", "resolved", False, []),
+    ("MUUUM", "pending", True, []),
+    ("MUUUMM", "firing", False, [F]),
     ("MUM", "firing", False, [F]),
     ("MS", "pending", True, []),
     # firing から。1 回だけの揺れでは何も出ない
@@ -259,7 +293,10 @@ SEQUENCES = [
     ("MMUUUNM", "firing", False, [F, ST]),
     ("MMUUUNU", "stale", True, [F, ST]),
     ("MMUUUNN", "resolved", False, [F, ST, R]),
-    ("MMUUUMUUU", "stale", False, [F, ST, ST]),
+    # 同じ発火の中の stale は 1 回だけ知らせる
+    ("MMUUUMUUU", "stale", False, [F, ST]),
+    ("MMUUUMUUUNN", "resolved", False, [F, ST, R]),
+    ("MMUUUNNMMUUU", "stale", False, [F, ST, R, F, ST]),
 ]
 
 
@@ -403,6 +440,51 @@ async def test_value_from_before_a_long_stop_is_not_the_first_of_two_observation
     assert (await world.state()).state == "pending"
 
 
+async def test_old_pending_is_not_the_first_of_two_observations(world: World) -> None:
+    """1 回目の観測の後、長く空いてから新しい観測が 1 回だけ来ても、続けた 2 回とはみなさない。"""
+    await world.observe("time_skew", "M")
+    await world.evaluate()
+    world.now += timedelta(hours=200)  # 評価も止まっていて、不明を一度も見ていない
+    await world.observe("time_skew", "M")
+    await world.evaluate()
+    state = await world.state()
+    assert (state.state, as_utc(state.candidate_since)) == ("pending", world.now) and await world.history() == []
+    await world.evaluate(10)  # 同じ観測では発火しない
+    assert (await world.state()).state == "pending"
+    await world.observe("time_skew", "M")
+    await world.evaluate(10)
+    assert await world.history() == ["firing"]
+
+
+async def test_each_condition_uses_the_interval_of_its_own_job(world: World) -> None:
+    """同期だけを 1 時間ごとにすると、時刻は 3 時間、マウントは 30 分で ``stale`` になる。"""
+    world.settings = world.settings.model_copy(update={"inventory_sync_interval_seconds": 3600})
+    for _ in range(2):
+        world.now += timedelta(minutes=10)
+        await world.sync({HOST: {"time": SKEWED}})
+        await world.mounts({HOST: {"ds": LOST}})
+        await world.evaluate()
+    seen_at, stale_after = world.now, {}
+    assert {row.condition: row.state for row in (await world.states()).values()} == {
+        "time_skew": "firing", "mount_inaccessible": "firing",
+    }
+    while len(stale_after) < 2 and world.now - seen_at < timedelta(hours=5):
+        await world.evaluate(10)
+        for row in (await world.states()).values():
+            if row.state == "stale":
+                stale_after.setdefault(row.condition, (world.now - seen_at) / timedelta(minutes=1))
+    assert stale_after == {"mount_inaccessible": 30, "time_skew": 180}
+    assert ["30 分以上" in body for _, body in (await world.mails())[-2:]] == [True, False]
+    assert "180 分以上" in (await world.mails())[-1][1]
+
+
+async def test_value_an_hour_old_is_still_judged_with_a_slow_sync(world: World) -> None:
+    world.settings = world.settings.model_copy(update={"inventory_sync_interval_seconds": 3600})
+    await world.observe("time_skew", "M")
+    await world.evaluate(60)
+    assert (await world.state()).state == "pending"
+
+
 async def test_mount_job_stops_while_the_other_sync_runs(world: World) -> None:
     """マウントのジョブは記録の状態が ok のまま止まる。行の無いホストも、回復にしない。"""
     await world.fire("mount_inaccessible")
@@ -453,6 +535,84 @@ async def test_removed_host_is_closed_silently_even_if_the_mount_job_sees_it_fir
     await world.sync({"host-2": {}})
     await world.evaluate(10)
     assert (await world.state()).state == "resolved" and await world.history() == ["firing"]
+
+
+async def test_removed_host_is_not_a_recovery_while_the_sync_keeps_failing(world: World) -> None:
+    """失敗した同期も ``last_started_at`` を進める。その時刻では、ホストが残っていると確かめたことにならない。"""
+    await world.fire("mount_inaccessible")
+    for _ in range(4):
+        world.now += timedelta(minutes=10)
+        await world.fail_sync()
+        await world.mounts({"host-2": {"ds": REACHED}})
+        await world.evaluate()
+        assert "resolved" not in await world.history()
+    assert await world.history() == ["firing", "stale"]
+    await world.sync({"host-2": {}})
+    await world.evaluate(10)
+    assert (await world.state()).state == "resolved" and await world.history() == ["firing", "stale"]
+
+
+async def test_removed_host_waits_for_a_sync_slower_than_the_mount_job(world: World) -> None:
+    """同期の間隔が長く、前の同期がまだ新しいとみなされる間に、マウントのジョブが 2 回続けて 0 件を見る。"""
+    world.settings = world.settings.model_copy(update={"inventory_sync_interval_seconds": 3600})
+    await world.fire("mount_inaccessible")
+    for _ in range(4):
+        world.now += timedelta(minutes=10)
+        await world.mounts({"host-2": {"ds": REACHED}})
+        await world.evaluate()
+        assert (await world.state()).candidate_since is not None
+    assert (await world.state()).state == "firing" and await world.history() == ["firing"]
+    await world.sync({"host-2": {}})
+    await world.evaluate(10)
+    assert (await world.state()).state == "resolved" and await world.history() == ["firing"]
+
+
+async def test_removed_mount_resolves_with_a_slow_sync(world: World) -> None:
+    world.settings = world.settings.model_copy(update={"inventory_sync_interval_seconds": 3600})
+    await world.fire("mount_inaccessible")
+    for minutes in range(10, 130, 10):
+        world.now += timedelta(minutes=10)
+        if minutes % 60 == 0:
+            await world.sync({HOST: {}, "host-2": {}})
+        await world.mounts({"host-2": {"ds": REACHED}})
+        await world.evaluate()
+    assert await world.history() == ["firing", "resolved"]
+
+
+async def _swap_vcenter(world: World, datastores: dict, *, times: int, **kwargs) -> None:
+    """発火させてから、vCenter の入れ替わり（instance UUID の変化）の後の読み取りを ``times`` 回見せる。"""
+    for instance, count, values in (("old", 2, {"a": {HOST: False, "host-2": True}}), ("new", times, datastores)):
+        for _ in range(count):
+            world.now += timedelta(minutes=10)
+            await world.sync({HOST: {}, "host-2": {}})
+            await world.read_mounts(values, instance=instance, **(kwargs if instance == "new" else {}))
+            await world.evaluate(1)
+        if instance == "old":
+            assert await world.history() == ["firing"]
+
+
+@pytest.mark.parametrize(("datastores", "disconnected"), [
+    ({"a": None, "b": {"host-2": True}}, ()),  # ホストの行が 0 件
+    ({"a": None, "b": {HOST: True, "host-2": True}}, ()),  # 読めたほかのマウントだけが、行になる
+    ({"a": {HOST: False, "host-2": True}}, (HOST,)),  # 切断中のホストは、読めたことにならない
+])
+async def test_unread_mount_after_the_vcenter_was_replaced_is_not_a_recovery(
+    world: World, datastores: dict, disconnected: tuple[str, ...],
+) -> None:
+    """記録をやり直した直後は、読めなかったマウントに持ち越す行が無い。"""
+    await _swap_vcenter(world, datastores, times=4, disconnected=disconnected)
+    assert await world.history() == ["firing", "stale"]
+    assert (await world.state()).candidate_since is None
+    world.now += timedelta(minutes=10)
+    await world.sync({HOST: {}, "host-2": {}})
+    await world.read_mounts({"a": {HOST: False, "host-2": True}}, instance="new")
+    await world.evaluate()
+    assert (await world.state()).state == "firing" and await world.history() == ["firing", "stale"]
+
+
+async def test_mount_read_after_the_vcenter_was_replaced_resolves(world: World) -> None:
+    await _swap_vcenter(world, {"a": {HOST: True, "host-2": True}}, times=2)
+    assert await world.history() == ["firing", "resolved"]
 
 
 async def test_mount_counts_select_the_same_rows_as_the_judgement(world: World) -> None:

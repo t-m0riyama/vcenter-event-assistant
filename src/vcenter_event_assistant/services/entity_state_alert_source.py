@@ -55,6 +55,9 @@ class HostCondition:
     observed_at: datetime | None = None
     # マウントの行が 0 件のホストだけ: ホストが残っていると確かめた同期の時刻。
     host_seen_at: datetime | None = None
+    # マウントの非該当だけ: 読めていないマウントがあるかもしれないときの、記録を始めた（やり直した）時刻。これより前に
+    # 判定した行の回復の証拠にはならない。
+    recorded_since: datetime | None = None
     skew_seconds: float | None = None
     threshold_seconds: int | None = None
     inaccessible_mounts: int = 0
@@ -90,15 +93,24 @@ async def read_host_conditions(
     # 同期の記録を、値より先に読む。逆だと、間に終わった同期の後で、読んだばかりの値が持ち越しに見える。
     vcenters = (await session.execute(
         select(
-            VCenter.id, VCenter.name, InventorySyncState.last_started_at, InventorySyncState.state_last_started_at,
-            InventoryStorageSyncState.mount_last_started_at,
+            VCenter.id, VCenter.name, InventorySyncState.last_started_at, InventorySyncState.last_success_at,
+            InventorySyncState.state_last_started_at, InventoryStorageSyncState.mount_last_started_at,
+            InventoryStorageSyncState.mount_first_success_at, InventoryStorageSyncState.mount_last_success_at,
+            InventoryStorageSyncState.mount_last_warning_at,
         )
         .outerjoin(InventorySyncState, InventorySyncState.vcenter_id == VCenter.id)
         .outerjoin(InventoryStorageSyncState, InventoryStorageSyncState.vcenter_id == VCenter.id)
         .where(VCenter.is_enabled.is_(True))
         .order_by(VCenter.name)
     )).all()
-    for vcenter_id, vcenter_name, seen_at, state_started_at, mount_started_at in vcenters:
+    for (
+        vcenter_id, vcenter_name, seen_at, sync_success_at, state_started_at, mount_started_at, mount_first_at,
+        mount_success_at, mount_warning_at,
+    ) in vcenters:
+        # ``last_started_at`` は失敗した同期でも進む（``state_*`` と ``mount_*`` は成功だけ）。最後の同期が失敗なら、
+        # ホストが今も残っているかは分からない。
+        if seen_at is None or sync_success_at is None or as_utc(sync_success_at) < as_utc(seen_at):
+            seen_at = None
         live, removed = await _hosts(session, vcenter_id)
         if time_conditions:
             rows = await _time_rows(session, vcenter_id)
@@ -127,6 +139,10 @@ async def read_host_conditions(
                 (as_utc(at) for at in (mount_started_at, *(count.last_verified_at for count in counts.values())) if at),
                 default=None,
             )
+            # 読めなかったマウントは、前の行が無ければ行が作られず、警告だけが残る（警告の種類は分けていない）。
+            warned = mount_warning_at is not None and (
+                mount_success_at is None or as_utc(mount_warning_at) >= as_utc(mount_success_at)
+            )
             for moid in (live.keys() | counts.keys()) - removed:
                 count = counts.get(moid, _MountCount(None, None, 0, 0, 0))
                 judgement = StateJudgement.UNKNOWN
@@ -137,10 +153,13 @@ async def read_host_conditions(
                         "ok", vcenter_rows=total, inaccessible=count.inaccessible, unknown=count.unknown,
                     )
                 known = judgement is not StateJudgement.UNKNOWN
+                # 切断中のホストの読めなかったマウントは警告にも出ないので、行が 0 件なら警告が無くても疑う。
+                doubtful = judgement is StateJudgement.NOT_MET and (warned or not count.total)
                 found[vcenter_id, moid, MOUNT_CONDITION] = HostCondition(
                     vcenter_name, live.get(moid) or count.name, judgement,
                     observed_at=observed_at if known else None,
-                    host_seen_at=as_utc(seen_at) if known and not count.total else None,
+                    host_seen_at=as_utc(seen_at) if known and not count.total and seen_at else None,
+                    recorded_since=as_utc(mount_first_at) if doubtful and mount_first_at else None,
                     inaccessible_mounts=count.inaccessible,
                 )
     return found

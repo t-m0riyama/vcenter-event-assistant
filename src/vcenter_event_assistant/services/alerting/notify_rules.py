@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from itertools import batched
 from typing import Any, Literal, TypeVar
 
 from sqlalchemy import func, select, update
@@ -225,6 +226,32 @@ async def _unreported_keys(session: AsyncSession, rule_id: int) -> set[str]:
             AlertState.state == "firing",
         )
     ))
+
+
+async def stale_already_notified(
+    session: AsyncSession, rule_id: int, states: Sequence[AlertState], *, batch_size: int,
+) -> set[str]:
+    """最後に知らせたのが、今の発火の後の ``stale`` である鍵。
+
+    ``stale`` から通知なしで ``firing`` に戻した行がこれに当たる。メトリクスでは、点の間隔が鮮度の窓より長い系列が、
+    解消を待つ間に点ごとに ``stale`` と ``firing`` を行き来する。状態のアラートでは、読めたり読めなかったりするホストが
+    同じになる。2 回目からの ``stale`` は知らせない。履歴の行を消したときは、もう一度知らせる側に倒れる（発火の行だけを
+    消しても、発火より前の ``stale`` は数えない）。
+    """
+    notified: set[str] = set()
+    for batch in batched(states, batch_size):
+        fired_at = {state.context_key: as_utc(state.fired_at) for state in batch}
+        last_ids = (
+            select(func.max(AlertHistory.id))
+            .where(AlertHistory.rule_id == rule_id, AlertHistory.context_key.in_(list(fired_at)))
+            .group_by(AlertHistory.context_key)
+        )
+        rows = await session.execute(
+            select(AlertHistory.context_key, AlertHistory.occurred_at)
+            .where(AlertHistory.id.in_(last_ids), AlertHistory.state == "stale")
+        )
+        notified.update(key for key, occurred_at in rows if as_utc(occurred_at) >= fired_at[key])
+    return notified
 
 
 async def register_closing(

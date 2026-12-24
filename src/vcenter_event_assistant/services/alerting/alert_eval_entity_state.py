@@ -31,6 +31,7 @@ from vcenter_event_assistant.services.alerting.notify_rules import (
     close_silently,
     register_closing,
     register_firings,
+    stale_already_notified,
     write_state,
 )
 from vcenter_event_assistant.services.entity_state_alert_source import HostCondition, Unit, read_host_conditions
@@ -156,6 +157,14 @@ def _is_next_observation(state: AlertState, seen: HostCondition) -> bool:
     return seen.observed_at > since and (seen.host_seen_at is None or seen.host_seen_at > since)
 
 
+def _is_before_the_record(state: AlertState, seen: HostCondition) -> bool:
+    """行を最後に判定した後に、マウントの記録をやり直したか（vCenter の入れ替わり）。
+
+    やり直すと行が全部消え、読めなかったマウントには持ち越す行が無い。直ったのか読めないだけなのかを、分けられない。
+    """
+    return seen.recorded_since is not None and seen.recorded_since >= as_utc(state.last_judged_at or state.fired_at)
+
+
 async def evaluate_entity_state_rule(deps: AlertEvaluationDeps, rule: AlertRule) -> tuple[int, int]:
     """1 件のルールを評価し、知らせた発火の数と、解消した数（知らせずに解消したものを含む）を返す。"""
     now = notification_outbox.utc_now()
@@ -197,6 +206,7 @@ async def _evaluate(
             await close_silently(deps, session, rule, state, extra_context={})
 
     firing: list[FiringCandidate] = []
+    going_stale: list[tuple[AlertState, str, timedelta]] = []
     for key, (unit, seen) in units.items():
         existing = states.get(key)
         if existing is None and seen.judgement is not StateJudgement.MET:
@@ -207,12 +217,16 @@ async def _evaluate(
         )
         name = seen.host_name or state.entity_name
         label = f"{name or moid}（{seen.vcenter_name}）"
-        if seen.judgement is StateJudgement.UNKNOWN:
-            if state.state == "firing":
-                limit = mount_max_age if condition == MOUNT_CONDITION else sync_max_age
+        limit = mount_max_age if condition == MOUNT_CONDITION else sync_max_age
+        # 1 回目の観測が古くなった ``pending``。知らせていない行なので、アプリの起動の時刻は見ない。
+        expired = state.state == "pending" and now - as_utc(state.last_judged_at or state.fired_at) >= limit
+        if seen.judgement is StateJudgement.UNKNOWN or (existing and _is_before_the_record(existing, seen)):
+            if expired:
+                await write_state(session, state, {"state": "resolved", "resolved_at": now, "candidate_since": None})
+            elif state.state == "firing":
                 since = max(as_utc(state.last_judged_at or state.fired_at), _PROCESS_STARTED_AT)
                 if now - since >= limit:
-                    await _to_stale(deps, session, rule, state, condition, limit)
+                    going_stale.append((state, condition, limit))
             continue
 
         observed = {"last_judged_at": seen.observed_at, "entity_name": name, "resource_label": label}
@@ -221,8 +235,9 @@ async def _evaluate(
             if state.state in ("firing", "stale"):
                 # ``stale`` から戻るときは知らせない。同期が止まるたびに、ホストの数だけ 2 通ずつ出るのを避ける。
                 await _write_changes(session, state, {**observed, "state": "firing", "candidate_since": None})
-            elif state.state != "pending":
-                # 1 回目の観測。発火の時刻はまだ無いので、観測の時刻を仮に入れる（列は NULL を許さない）。
+            elif state.state != "pending" or expired:
+                # 1 回目の観測（前の 1 回目から間が空きすぎたときも、数え直す）。発火の時刻はまだ無いので、観測の時刻を
+                # 仮に入れる（列は NULL を許さない）。
                 await write_state(session, state, {
                     **observed, "state": "pending", "fired_at": seen.observed_at, "candidate_since": seen.observed_at,
                     "resolved_at": None,
@@ -246,6 +261,15 @@ async def _evaluate(
                 )
             else:
                 await _write_changes(session, state, observed)
+    notified = await stale_already_notified(
+        session, rule.id, [state for state, _, _ in going_stale], batch_size=IN_CHUNK_SIZE,
+    )
+    for state, condition, limit in going_stale:
+        if state.context_key in notified:
+            # 同じ発火の中の 2 回目から。読めたり読めなかったりするホストで、繰り返し知らせない。
+            await write_state(session, state, {"state": "stale", "candidate_since": None})
+        else:
+            await _to_stale(deps, session, rule, state, condition, limit)
     return len(units), await register_firings(deps, session, rule, firing), resolutions
 
 
