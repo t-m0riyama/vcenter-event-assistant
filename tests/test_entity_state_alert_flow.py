@@ -176,7 +176,7 @@ async def test_evaluated_rows_reach_every_reader_without_the_key(client: AsyncCl
     payload = preview.json()["payload"]
     sent = json.dumps(payload, ensure_ascii=False)
     assert not [text for text in (
-        str(vid), "vc01", "esx01", "host-1", "（", "CANARY", "stage", "ホストの状態", "45.5", "NTP", "条件", *CONDITIONS,
+        str(vid), "vc01", "esx01", "host-1", "（", "CANARY", "stage", "ホストの状態", "45.5", "NTP", "条件", "entity_state", *CONDITIONS,
         *(row["context_key"] for row in history),
     ) if text in sent]
     assert len(payload["alerts"]) == 3

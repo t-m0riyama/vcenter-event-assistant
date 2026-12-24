@@ -164,6 +164,7 @@
 - **不明:** 値を読めない、持ち越した値（`verified_at` が最後の同期の始まりより前）、古い値、vCenter 全体でマウントの行が 0 件のとき。`last_judged_at`（最後に判定できた**観測**の時刻）とアプリの起動の新しいほうから、観測の間隔の 3 倍（間隔が評価の 600 秒より短ければ 600 秒の 3 倍。既定 30 分）続いたら `stale` にして知らせる。
 - **対象から外れた行:** `read_host_conditions()` が返さない組を、知らせずに解消する。vCenter の削除・無効、記録を止める設定（`INVENTORY_SYNC_ENABLED`・`INVENTORY_STATE_ENABLED`・`INVENTORY_STATE_TIME_ENABLED`・`STORAGE_MOUNT_ENABLED`）、条件から外した、ホストが消えた、のどれか。判定より先に行う。
 - **評価の間隔:** ルールごとに 600 秒おき。ルールの版が変わったときと、前の回が失敗したときは、次の評価のジョブで評価する。終わるたびに INFO のログ `entity state alerts evaluated rule_id=… units=… firings=… resolutions=… elapsed_ms=…` を出す。
+- **LLM に送らないもの:** 条件の ID、本文、種類の値 `entity_state`（`incident_llm_values.py` で除く。種類の欄は省かれる）。
 - **手動の解消はできない**（`MANUALLY_RESOLVABLE_RULE_TYPES` に入れない）。条件が続くかぎり、また発火するため。
 - **守り:** アラートのモジュールは状態の表を直接読まない。`tests/test_storage_nfs_not_exported.py` の `VETTED_READERS` が、読み取りのモジュールに届いてよい入口を固定する。NTP のサーバー名とデータストア名は、読み取りのモジュールから返さない。
 

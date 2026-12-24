@@ -385,6 +385,7 @@
   | 3,000 件が該当のまま（`last_judged_at` を書く） | 約 1.2 秒 | 約 4.0 秒 |
   | 3,000 件が回復 | 約 2.5 秒 | 約 9.6 秒 |
 
+- **LLM には、種類の値 `entity_state` も送らない。** 3 章は「種類は型から自動で通る」と書いたが、送る内容を増やさないため、`incident_llm_values.py` で除いた（種類の欄は省かれる）。ほかの種類と同じく送るかは、利用者が決める。
 - **限界。** ルールを無効にしていた間も `last_judged_at` は進まないので、30 分以上たって有効に戻したとき、ちょうど値を読めなければ、すぐ `stale` を知らせる。時計を戻したときは、前の観測の時刻に追いつくまで、発火・解消・`stale` が遅れる。
 - **C2・C3・C4 への申し送り。** 条件は `entity_state_judgement.STATE_CONDITIONS` に足すと、API と評価が受け付ける。表示名は、通知（`alert_eval_entity_state.py` の `_LABELS`）と画面（`AlertRulesPanel.tsx` の `STATE_CONDITION_LABELS`）の両方に足す。`expiry_days`・`sensor_level` は `api/schemas/alerts.py` の `_ENTITY_STATE_CONFIG_KEYS` に足す。タイムラインと通知履歴の画面は、条件の ID をそのまま出している（C3 で名前にするかを決める）。
 
