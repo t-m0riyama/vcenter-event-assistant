@@ -6,7 +6,7 @@
 - ``event_pattern``: vCenter と moid の組ごとに、保持されている最新のイベントの子表から対象を解決する。
   共通の対象の鍵（``@cluster/…``・``@device/…``。Issue #573 の PR F）はホストとして引かず、
   ``resolve_event_pattern_scope_labels`` で「クラスタ cl01」「デバイス naa.xxx」の表記にする。
-- ``event_score``: ``context_key`` はイベント種別。vCenter も対象も持たない。
+- 種別ごとの ``event_score``: ``context_key`` はイベント種別。vCenter も対象も持たない。
 - 対象を列に持つ行（Issue #576。``vcenter_id`` が NULL でない）は、ここに渡さない。呼び出し側が列から読む。
 
 メトリクスの名前はアラートの時刻で決めるので、表示期間（タイムライン）やページの区切り（通知履歴）が変わっても

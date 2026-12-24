@@ -12,7 +12,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -186,11 +186,17 @@ async def detected_patterns_last_24h(session: AsyncSession) -> DetectedPatterns:
 
 # 新しいアラートの知らせ（Issue #556）で一度に返す行の数。件数は total で別に数える。
 NEW_ALERT_ROWS_LIMIT = 20
+# 新しいアラートとして知らせる発火の行。再通知の間隔の中の再発火（``cooldown``）は、すでに知らせたアラートなので、メールと
+# 同じく知らせない（Issue #576 の計画書 2.6）。上限で送らなかった行（``rate_limit``）は、画面が唯一の知らせなので含める。
+_NEWS = (
+    AlertHistory.state == "firing",
+    or_(AlertHistory.notify_reason.is_(None), AlertHistory.notify_reason != "cooldown"),
+)
 
 
 async def latest_fired_history_id(session: AsyncSession) -> int | None:
-    """通知履歴の発火の行の最大の id。``notified_at`` は配信のやり直しで進むので、新しさは id で見る。"""
-    return await session.scalar(select(func.max(AlertHistory.id)).where(AlertHistory.state == "firing"))
+    """知らせる発火の行（``_NEWS``）の最大の id。``notified_at`` は配信のやり直しで進むので、新しさは id で見る。"""
+    return await session.scalar(select(func.max(AlertHistory.id)).where(*_NEWS))
 
 
 async def latest_fired_occurred_at(session: AsyncSession) -> datetime | None:
@@ -255,15 +261,16 @@ async def read_new_fired(
     if upto_id is None:
         # 基準を読んだ時点で発火の行が無い。その後の行は、次の問い合わせで数える
         return NewFired(total=0, rows=[])
-    firing = AlertHistory.state == "firing"
+    firing, news = _NEWS
     newest_first = (AlertHistory.occurred_at.desc(), AlertHistory.id.desc())
     upper = (AlertHistory.occurred_at <= upto_at,) if after_at is not None and upto_at is not None else ()
-    parts = [(firing, AlertHistory.id > after_id, AlertHistory.id <= upto_id, *upper)]
+    parts = [(firing, news, AlertHistory.id > after_id, AlertHistory.id <= upto_id, *upper)]
     if after_at is not None:
         # 状態と id は式にして索引を使わせず、``occurred_at`` の索引の範囲（基準より後）だけで引かせる。
         # 状態の索引を選ばれると、基準以前の発火の行を全部たどることになる
         time_part = (
             (AlertHistory.state + "") == "firing",
+            news,
             (AlertHistory.id + 0) <= after_id,
             AlertHistory.occurred_at > after_at,
             *upper,

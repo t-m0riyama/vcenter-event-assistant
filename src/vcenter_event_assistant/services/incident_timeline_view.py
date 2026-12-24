@@ -2096,6 +2096,7 @@ async def _collect_alerts(session: AsyncSession, scope: _Scope) -> _Collected:
             AlertHistory.entity_moid,
             AlertHistory.entity_name,
             AlertHistory.condition,
+            AlertHistory.notify_reason,
             AlertHistory.rule_id,
             AlertRule.name.label("rule_name"),
             AlertRule.rule_type,
@@ -2166,6 +2167,15 @@ async def _collect_alerts(session: AsyncSession, scope: _Scope) -> _Collected:
         scope.bucket_count,
     )
     return _Collected(entries=entries, overview={"alert": counts})
+
+
+# 知らせなかった理由（``AlertHistory.notify_reason``）。通知履歴の画面（AlertHistoryPanel.tsx）と同じ文。
+_NOT_SENT_TEXTS = {
+    "rate_limit": "通知の上限のため送っていません",
+    "cooldown": "再通知の間隔の中のため送っていません",
+    "not_opened": "発火を知らせていないため送っていません",
+    "webhook_only": "メールには送らず、Webhook だけに伝えます",
+}
 
 
 def _alert_entry(
@@ -2243,6 +2253,10 @@ def _alert_entry(
     elif row.rule_type == "event_score":
         ref["event_type"] = row.context_key
         detail = f"イベント種別: {row.context_key}"
+    if row.notify_reason is not None:
+        # 知らせなかった行も、起きた遷移の記録として出す。
+        reason = _NOT_SENT_TEXTS.get(row.notify_reason, f"送っていない理由: {row.notify_reason}")
+        detail = f"{detail} / {reason}" if detail else reason
 
     return TimelineEntry(
         kind="alert",
@@ -2254,6 +2268,8 @@ def _alert_entry(
         entity_name=entity_name,
         entity_type=entity_type,
         vcenter_id=vcenter_id,
+        # 再通知の間隔の中（``cooldown``）と上限で知らせなかった発火も、新しいイベントで起きた遷移なので兆候に数える。
+        # 除くと、範囲が再発火から始まるとき、最初の兆候が後の項目にずれる（Issue #576 の計画書 2.2 の B2b）。
         is_signal=row.state == "firing",
         ref=ref,
     )

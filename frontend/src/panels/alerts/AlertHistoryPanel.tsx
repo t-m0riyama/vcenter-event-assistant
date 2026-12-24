@@ -55,6 +55,8 @@ interface AlertHistory {
   last_attempt_at: string | null
   next_attempt_at: string | null
   can_resolve: boolean
+  /** 発火をどこにも知らせていないので、解消しても回復通知を送らない（Issue #576 の PR B2b）。ほかの行と、古いサーバの応答ではキーが無い。 */
+  resolves_silently?: boolean
   /** 発火時の材料（Issue #577）の行。材料の行の無い通知は null。古いサーバの応答には、下の 4 つとも無い。 */
   evidence_snapshot_id?: string | null
   evidence_status?: 'pending' | 'partial' | 'complete' | 'failed' | 'skipped' | null
@@ -258,7 +260,11 @@ export function AlertHistoryPanel({ onError, active = true, onOpenEvidence, evid
       message: (
         <>
           <p>「{label}」の{target}「{keyText(item)}」を解消しますか？</p>
-          <p>回復通知を登録します。登録済みの発火通知は引き続き配送されます。</p>
+          <p>
+            {item.resolves_silently
+              ? '今回の発火を知らせていないため、回復通知は送りません。通知履歴には残ります。'
+              : '回復通知を登録します。登録済みの発火通知は引き続き配送されます。'}
+          </p>
         </>
       ),
       confirmLabel: '解消する',

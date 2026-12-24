@@ -169,6 +169,8 @@ class AlertHistoryRead(BaseModel):
     last_attempt_at: datetime | None = None
     next_attempt_at: datetime | None = None
     can_resolve: bool = False
+    # 解消しても回復通知を送らない（発火をどこにも知らせていない。Issue #576 の計画書 2.6）。送る行ではキーが無い。
+    resolves_silently: bool = Field(default=False, exclude_if=lambda value: not value)
     # 発火時の材料の行（Issue #577 の PR F2a）。通知に結び付いた行が無ければ null・false（再通知・回復の行など）。
     # 理由は材料の行の ``capture_error``（``skipped``・``failed`` の理由。``pending``・``partial`` でも、やり直し中の
     # 行では直近の失敗が入る。理由があることは失敗を意味しない）。
