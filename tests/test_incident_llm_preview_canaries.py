@@ -75,6 +75,9 @@ CANARIES = [
     "CANARY-COL-STATE-NAME", "CANARY-COL-STATE-LABEL", "CANARY-COL-STATE-STAGE", "CANARY-COL-STATE-KEY",
     "CANARY-COL-STATE-COND", "CANARY-COL-NONAME-LABEL", "CANARY-COL-NONAME-STAGE", "CANARY-COL-NONAME-KEY",
     "CANARY-COL-NONAME-COND", "CANARY-COL-COPY-SCORE", "CANARY-COL-COPY-STATE",
+    # 写しの条件と段（PR B1c）。event_score の種別も、写しからは送らない。
+    "CANARY-COPY-SCORE-COND", "CANARY-COPY-SCORE-STAGE", "CANARY-COPY-STATE-COND", "CANARY-COPY-STATE-STAGE",
+    "CANARY-COPY-NONAME-COND", "CANARY-COPY-NONAME-STAGE",
 ]
 # イベントの対象（名前・種類・moid）。トークンの形を含む名前は送らない。
 ENTITIES = [
@@ -226,6 +229,7 @@ async def _seed() -> UUID:
                 rule_type=rule_type, alert_level="critical", state="firing",
                 context_key=f"{vc}:{moid or ''}:CANARY-COL-{mark}-KEY", occurred_at=now - timedelta(minutes=9 - n),
                 vcenter_id=vc, vcenter_name="CANARY-COPY-VC", entity_moid=moid, entity_name=name,
+                condition=f"CANARY-COPY-{mark}-COND", stage=f"CANARY-COPY-{mark}-STAGE",
                 added_by="CANARY-CREATOR", added_at=now,
             ))
         s.add(IncidentLog(incident_id=incident_id, log_id=1, vcenter_id=vc, vcenter_name="CANARY-COPY-VC",
