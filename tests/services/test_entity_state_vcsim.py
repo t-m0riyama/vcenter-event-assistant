@@ -15,12 +15,14 @@ import shutil
 import ssl
 import subprocess
 import time
+from datetime import timedelta
 from types import SimpleNamespace as Obj
 
 import pytest
 from pyVim.connect import SmartConnect
 from sqlalchemy import select
 
+from vcenter_event_assistant.auth.timeutil import utcnow
 from vcenter_event_assistant.db.models import (
     InventoryEntityState,
     InventoryEntityStateChange,
@@ -29,6 +31,8 @@ from vcenter_event_assistant.db.models import (
 )
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services import inventory
+from vcenter_event_assistant.services.entity_state_alert_source import read_host_conditions
+from vcenter_event_assistant.services.entity_state_judgement import StateJudgement
 from vcenter_event_assistant.settings_binding import require_settings
 
 pytestmark = [
@@ -241,6 +245,15 @@ async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, mon
         recorded = sum(1 for row in sensors if row.entity_name == name)
         assert summary["non_hardware_sensors"] > 0
         assert recorded + summary["non_hardware_sensors"] == summary["numeric_sensors"]
+    # センサーのアラートの判定（Issue #576 の PR C4）: vcsim の値はどれも緑なので、黄も含めても非該当になる。
+    async with session_scope() as session:
+        found = await read_host_conditions(
+            session, settings.model_copy(update={"scheduler_enabled": True}), ["sensor"], now=utcnow(),
+            sync_max_age=timedelta(minutes=30), mount_max_age=timedelta(minutes=30), expiry_days=30, sensor_level="yellow",
+        )
+    assert {(seen.entity_name, seen.judgement) for seen in found.units.values()} == {
+        (name, StateJudgement.NOT_MET) for name in host_names
+    }
     assert rows["DC0_H0_VM0", "vm.power"].value == {"power_state": "poweredOn"}
     assert rows["DC0_H0_VM1", "vm.snapshots"].value == {"count": 0, "oldest_created_at": None}
     await _check_vcenter_rows(host_names)

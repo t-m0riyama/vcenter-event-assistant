@@ -1121,7 +1121,7 @@ async def test_summary_log_has_counts_and_no_names(world: World, caplog) -> None
 
 
 async def test_stored_conditions_this_version_cannot_judge_are_ignored(world: World) -> None:
-    await world.rule(config={"conditions": ["sensor", "time_skew", 1]})
+    await world.rule(config={"conditions": ["future_condition", "time_skew", 1]})
     await world.fire()
     await world.rule(config={"conditions": "time_skew"})
     assert await world.evaluate(10) == (0, 1)

@@ -224,8 +224,17 @@ MUST_BE_ARRAY = "entity_state config.conditions must be a non-empty array of str
     ("entity_state", {"conditions": CONDITIONS, "capture_evidence": True}, None),
     *(("entity_state", {"conditions": value}, MUST_BE_ARRAY) for value in ([], None, "time_skew", {}, [1], [["time_skew"]])),
     ("entity_state", {}, MUST_BE_ARRAY),
-    # 後の PR（C4）で足す条件は、評価できるまで受け付けない
-    ("entity_state", {"conditions": ["time_skew", "sensor"]}, "unknown entity_state conditions: sensor"),
+    ("entity_state", {"conditions": ["time_skew", "future_condition"]}, "unknown entity_state conditions: future_condition"),
+    # センサーの重さ（PR C4）。センサーの条件が無ければ効かないので、下の「受け付けない項目」と同じに断る
+    ("entity_state", {"conditions": ["time_skew", "sensor"]}, None),
+    *(("entity_state", {"conditions": ["sensor"], "sensor_level": level}, None) for level in ("red", "yellow")),
+    *(("entity_state", {"conditions": ["sensor"], "sensor_level": level}, 'entity_state config.sensor_level must be "red" or "yellow"')
+      for level in ("green", "Red", "", 1, None, ["red"], {})),
+    ("entity_state", {"conditions": ["sensor"], "expiry_days": 30}, "entity_state config does not accept: expiry_days"),
+    ("entity_state", {"conditions": ["license"], "sensor_level": "red"}, "entity_state config does not accept: sensor_level"),
+    *((kind, {**config, "sensor_level": "red"}, "config.sensor_level is only for entity_state rules") for kind, config in (
+        ("event_score", {"threshold": 60}), ("metric_threshold", {"metric_key": "x", "threshold": 1}), ("event_pattern", {}),
+    )),
     # 期限の日数（PR C2）。期限の条件が無ければ効かないので、下の「受け付けない項目」と同じに断る
     ("entity_state", {"conditions": ["host_certificate", "vcenter_certificate", "license"]}, None),
     *(("entity_state", {"conditions": ["time_skew", "license"], "expiry_days": days}, None) for days in (1, 3650)),

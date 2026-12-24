@@ -210,6 +210,15 @@ describe('状態と期限のルールの、出していない日数の下書き�
     expect(drafts[key].edits).not.toHaveProperty('expiry_days')
   })
 
+  it.each([[{}], [{ sensor_level: 'red' }]])('センサーの条件を外した後に、サーバーでセンサーの条件と %j が足されても、重さは復活も競合もしない', (level) => {
+    const base = state({ conditions: ['time_skew'] })
+    let drafts = applyAlertRuleEdit({}, base, { conditions: ['time_skew', 'sensor'], sensor_level: 'yellow', name: 'Renamed' })
+    drafts = applyAlertRuleEdit(drafts, base, { conditions: ['time_skew'] })
+    const reloaded = state({ conditions: ['time_skew', 'sensor'], ...level }, { revision: recentRevision })
+    expect(reconcileAlertRuleDrafts(drafts, [reloaded])[key]).toMatchObject({ conflict: false, edits: { name: 'Renamed' } })
+    expect(reconcileAlertRuleDrafts(drafts, [reloaded])[key].edits).not.toHaveProperty('sensor_level')
+  })
+
   it('期限の条件を選んでいる間の日数は残し、サーバーでも変われば競合にする', () => {
     const drafts = applyAlertRuleEdit({}, state({ conditions: ['license'] }), { expiry_days: '60' })
     const same = state({ conditions: ['license'] }, { revision: recentRevision })

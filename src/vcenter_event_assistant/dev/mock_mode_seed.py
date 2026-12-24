@@ -28,7 +28,12 @@ from vcenter_event_assistant.dev.pattern_seed import add_pdl_demo_events
 from vcenter_event_assistant.mocks.mock_collectors import MOCK_HOST_MOID, MOCK_VM_MOID
 from vcenter_event_assistant.mocks.mock_inventory import MOCK_HOSTS
 from vcenter_event_assistant.rules.notable import final_notable_score
-from vcenter_event_assistant.services.entity_state_judgement import EXPIRY_CONDITIONS, MOUNT_CONDITION, TIME_CONDITIONS
+from vcenter_event_assistant.services.entity_state_judgement import (
+    EXPIRY_CONDITIONS,
+    MOUNT_CONDITION,
+    SENSOR_CONDITION,
+    TIME_CONDITIONS,
+)
 from vcenter_event_assistant.settings_binding import require_settings
 
 logger = logging.getLogger(__name__)
@@ -263,6 +268,14 @@ async def run_mock_mode_seed_if_enabled() -> None:
                 is_enabled=True,
                 alert_level="warning",
                 config={"conditions": list(EXPIRY_CONDITIONS)},
+            ),
+            # センサー（PR C4）。模擬の同期が、時刻の枠が奇数の間だけ、1 台目のホストのファンを黄にする。
+            AlertRule(
+                name="mock-demo-entity-state-sensor",
+                rule_type="entity_state",
+                is_enabled=True,
+                alert_level="warning",
+                config={"conditions": [SENSOR_CONDITION], "sensor_level": "yellow"},
             ),
         ):
             existing_id = await session.scalar(select(AlertRule.id).where(AlertRule.name == rule.name))

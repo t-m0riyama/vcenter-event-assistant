@@ -1,4 +1,4 @@
-// 場面 alert-rules-entity-state: 設定の「アラート」の、状態と期限のルールの条件と日数（Issue #576 の C3）。
+// 場面 alert-rules-entity-state: 設定の「アラート」の、状態と期限のルールの条件と日数・センサーの重さ（Issue #576 の C3・C4）。
 // 幅 390・800・1280・1920px で、追加のフォーム・行・一覧を撮り、`<テーマ>-layout.json` に計測を書き出す
 // （はみ出し・横スクロール・操作部品の寸法）。欄の無い前の版でも動く。ほかの種類のフォームと行は、前後で比べるために撮る。
 import { writeFileSync } from 'node:fs'
@@ -116,6 +116,19 @@ export async function shots(page, { base, theme, out, save }) {
       await shoot('row-disabled-removing', all)
     }
     await page.request.delete(`${base}/api/alerts/rules/${(await created.json()).id}`, { headers })
+    // センサーの条件（C4）。欄の無い前の版では撮らない。
+    await open(page, base)
+    await type.selectOption('entity_state')
+    if (await form.getByLabel('センサーの異常').count()) {
+      await form.getByLabel('センサーの異常').check()
+      await form.getByLabel('ホストの証明書の期限').check()
+      await shoot('add-state-sensor', form)
+      const eight = { ...ALL_CONDITIONS, config: { ...ALL_CONDITIONS.config, sensor_level: 'yellow' } }
+      eight.config.conditions = ['time_skew', 'ntp_no_servers', 'ntp_not_running', 'mount_inaccessible', 'sensor', ...ALL_CONDITIONS.config.conditions.slice(4)]
+      const added = await page.request.post(`${base}/api/alerts/rules`, { headers, data: eight })
+      await shoot('row-sensor-all', await openRow(page, base, eight.name))
+      await page.request.delete(`${base}/api/alerts/rules/${(await added.json()).id}`, { headers })
+    }
     results[width] = result
   }
   writeFileSync(path.join(out, `${theme}-layout.json`), JSON.stringify(results, null, 2))

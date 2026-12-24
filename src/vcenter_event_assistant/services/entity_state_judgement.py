@@ -25,18 +25,24 @@ from vcenter_event_assistant.auth.timeutil import as_utc
 RecordingStatus = Literal["disabled", "not_recorded", "ok"]
 StateValue = dict[str, Any] | None
 
-# 状態のアラートの条件の ID。評価できるものだけを並べる（API はここに無い ID を断る。センサーは後の PR で足す）。
+# 状態のアラートの条件の ID。評価できるものだけを並べる（API はここに無い ID を断る）。
 TIME_CONDITIONS = ("time_skew", "ntp_no_servers", "ntp_not_running")
 MOUNT_CONDITION = "mount_inaccessible"
 LICENSE_CONDITION = "license"
 EXPIRY_CONDITIONS = ("host_certificate", "vcenter_certificate", LICENSE_CONDITION)
-STATE_CONDITIONS = (*TIME_CONDITIONS, MOUNT_CONDITION, *EXPIRY_CONDITIONS)
+SENSOR_CONDITION = "sensor"
+STATE_CONDITIONS = (*TIME_CONDITIONS, MOUNT_CONDITION, SENSOR_CONDITION, *EXPIRY_CONDITIONS)
 
 # 期限の段。後ろほど進んでいる。
 ExpiryStage = Literal["expiring", "expired"]
 EXPIRY_STAGES: tuple[ExpiryStage, ...] = ("expiring", "expired")
 # 期限の何日前から「近い」とするか。上限は INVENTORY_STATE_EXPIRY_WARN_DAYS と、期限の一覧の days と同じ。
 MAX_EXPIRY_DAYS = 3650
+
+# センサーの段（後ろほど重い）と、ルールで選ぶ重さ（``sensor_level``。この段以上を該当とする）。
+SensorStage = Literal["yellow", "red"]
+SENSOR_STAGES: tuple[SensorStage, ...] = ("yellow", "red")
+DEFAULT_SENSOR_LEVEL: SensorStage = "red"
 
 
 class StateJudgement(Enum):
@@ -158,6 +164,28 @@ def judge_mount_inaccessible(
     if recording != "ok" or unknown or not vcenter_rows:
         return StateJudgement.UNKNOWN
     return StateJudgement.NOT_MET
+
+
+def judge_sensors(
+    *, available: bool | None, dropped: int | None, red: int, yellow: int, green: int, unknown: int, level: SensorStage,
+) -> tuple[StateJudgement, SensorStage | None]:
+    """1 台のホストの、センサーとハードウェアの状態（判定と段）。段は、該当のうち最も重いもの。
+
+    ``available`` と ``dropped`` は取得の要約（``host.sensors``）の値で、今回読めていなければ None。``red``・``yellow``・
+    ``green`` は今回読めた要素の数、``unknown`` は残り（``unknown``、知らない語、型違い、持ち越した要素）の数。
+
+    非該当とするのは、今回読めた要素があり、分からない要素も、上限で記録しなかった要素も無いときだけ。センサーが 0 件の
+    ホストは「全部が正常」ではなく不明にする。
+    """
+    if available is not True:
+        return StateJudgement.UNKNOWN, None
+    if red:
+        return StateJudgement.MET, "red"
+    if yellow and level == "yellow":
+        return StateJudgement.MET, "yellow"
+    if unknown or dropped != 0 or not yellow + green:
+        return StateJudgement.UNKNOWN, None
+    return StateJudgement.NOT_MET, None
 
 
 def is_expiry_days(value: object) -> bool:

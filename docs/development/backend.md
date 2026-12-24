@@ -156,22 +156,29 @@
 
 #### 状態のアラート（`entity_state`）
 
-記録したホストの状態と、証明書・ライセンスの期限で発火するルール（Issue #576 の PR C1b・C2。画面での名前は「状態と期限」）。設計の正本は [計画書](../plans/2026-12-22-alert-conditions-and-webhook.md) の 2.3。評価は `services/alerting/alert_eval_entity_state.py`、記録の読み取りと判定は `services/entity_state_alert_source.py`。
+記録したホストの状態と、証明書・ライセンスの期限で発火するルール（Issue #576 の PR C1b・C2・C4。画面での名前は「状態と期限」）。設計の正本は [計画書](../plans/2026-12-22-alert-conditions-and-webhook.md) の 2.3。評価は `services/alerting/alert_eval_entity_state.py`、記録の読み取りと判定は `services/entity_state_alert_source.py`。
 
-- **設定:** `config.conditions` に、条件の ID を 1 つ以上並べる（重複は保存のときに除く）。使えるのは `time_skew`（`host.time` の `exceeds`）、`ntp_no_servers`・`ntp_not_running`（`host.ntp`）、`mount_inaccessible`（`storage.mount`）、`host_certificate`（`host.certificate`）、`vcenter_certificate`（`vcenter.certificate`）、`license`（`vcenter.license`）。期限の 3 つには、何日前から知らせるかを `config.expiry_days`（1〜3,650。省略は `INVENTORY_STATE_EXPIRY_WARN_DAYS`）で決められる。例: `{"conditions": ["time_skew", "license"], "expiry_days": 60}`
-- **422 になるもの:** `conditions` が無い・空・文字列の配列でない、評価できない ID（センサーは、まだ使えない）、`conditions`・`capture_evidence`・`expiry_days` のほかの項目、範囲の外か整数でない `expiry_days`、期限の条件が無いルールの `expiry_days`、ほかの種類のルールに付けた `conditions` と `expiry_days`。
+- **設定:** `config.conditions` に、条件の ID を 1 つ以上並べる（重複は保存のときに除く）。使えるのは `time_skew`（`host.time` の `exceeds`）、`ntp_no_servers`・`ntp_not_running`（`host.ntp`）、`mount_inaccessible`（`storage.mount`）、`sensor`（`host.sensors`・`host.sensor`・`host.hardware_status`）、`host_certificate`（`host.certificate`）、`vcenter_certificate`（`vcenter.certificate`）、`license`（`vcenter.license`）。期限の 3 つには、何日前から知らせるかを `config.expiry_days`（1〜3,650。省略は `INVENTORY_STATE_EXPIRY_WARN_DAYS`）で決められる。例: `{"conditions": ["time_skew", "license"], "expiry_days": 60}`。センサーは、どの重さから知らせるかを `config.sensor_level`（`red` か `yellow`。省略は `red`）で決める
+- **422 になるもの:** `conditions` が無い・空・文字列の配列でない、評価できない ID、`conditions`・`capture_evidence`・`expiry_days`・`sensor_level` のほかの項目、範囲の外か整数でない `expiry_days`、`red` と `yellow` のほかの `sensor_level`、期限の条件が無いルールの `expiry_days`、センサーの条件が無いルールの `sensor_level`、ほかの種類のルールに付けた `conditions`・`expiry_days`・`sensor_level`。
 - **行:** 対象と条件の組ごとに 1 行。期限のほかは、対象はホスト。vCenter の証明書と、vCenter に割り当てたライセンスの行は `entity_moid`・`entity_name` が NULL で、表記は vCenter の名前。ライセンスの鍵は `{vcenter_id}:ServiceInstance:license:{割り当て先の ID}`。`alert_states.state` に `pending`（1 回目の観測。通知も履歴も無い）が増える。発火中を数える場所は `firing` だけを見るので、出ない。
 - **移り方:** 発火も解消も、2 回続けた観測（同期の読み始めの時刻が進んだもの）で同じ判定になってから行う。1 回目の時刻は `candidate_since` に入れ、判定が戻ったら消す。不明では、消しも進めもしない。`stale` から `firing` へは知らせずに戻し、同じ発火の中で再び `stale` になっても知らせない（`notify_rules.stale_already_notified`。メトリクスと共通）。
 - **期限の移り方:** `judge_expiry()` が評価の時刻で決め、日付を読めれば 1 回の観測で発火・解消する。2 回続けた観測（`pending`・`candidate_since`）が要るのは、`notAfter` が無く vCenter の `status` だけで該当にしたとき（発火と段の変化）と、ライセンスの解消と段の戻り（同じ割り当て先に不明のライセンスが残る回は、段の戻りの 1 回目に数えない）。段の変化の 1 回目の `candidate_since` は観測の時刻の 1 マイクロ秒後にし、解消の 1 回目と見分ける（`_is_stage_candidate()`）。`alert_states.stage` に `expiring`（近い）か `expired`（切れた）を入れ、進んだら `fired_at` を今にしてもう一度知らせる（`FiringCandidate` の `kind="stage"`）。戻ったときは知らせずに書き換え、回復を知らせて解消したら NULL にする（通知なしの解消では最後の段が残る）。`stage` は API の応答と調査資料に入るが、スナップショットの `trigger_evidence` には入れない（`details` の本文で分かる）。
 - **ライセンスの単位:** 割り当て先ごとに 1 件。同じ割り当て先の複数のライセンス（要素の `#2`）は 1 つにまとめ、どれかが該当すれば該当とする。`#2` は名前の順番で、同じライセンスの印ではないので、鍵に使わない。
 - **ライセンスの割り当てが外れたとき:** 要約の `vcenter.licenses` があり、`dropped` と `skipped` が 0 のときだけ、行の無い割り当てを外れたとみなして閉じる。それ以外は不明（`Conditions.unread_licenses`）。
+- **センサー:** ホストごとに 1 件。`judge_sensors()` が、今回読めた要素の数だけで決める。重さ以上の要素が 1 つでもあれば該当で、`stage` に最も重い状態（`yellow` か `red`）を入れる。非該当にするのは、要約の `available` が真で `dropped` が 0、読めた要素が 1 つ以上、分からない要素が 0 のときだけ。`unknown`・知らない語・型違い・持ち越した要素は「分からない」に数える。センサーが 0 件のホストは不明で、行を作らない。
+  - 発火・解消・段の変化は、どれも 2 回続けた観測で決める。黄から赤へ進んだら、もう一度知らせる。解消の 1 回目を、赤への 1 回目には数えない。持ち越した要素か記録しなかった要素がある回は、段の戻りの 1 回目に数えない（`partly_unknown`。`unknown` の要素だけなら数える）が、進みは決める。
+  - `unknown` の要素が残るホストは解消できず `stale` になる。`stale` の間に、読めた範囲に該当が無い観測（`ConditionState.absent`）があれば `stage` を NULL にし、次の該当を段の進み（`kind="stage"`）として知らせる。
+  - `sensor_level` を `yellow` から `red` に変えると、段が `yellow` の行は、赤でなければ通知なしで解消する（`_is_below_level()`）。`pending` は赤でも閉じて、1 回目から数え直す。
+  - **同期の記録・要約・要素の数を 1 つの問い合わせで読む**（`_sensor_hosts()`）。`host.sensor` と `host.hardware_status` は別々に持ち越されるので、分けると、読む間に次の回が保存されたとき、持ち越した赤を次の回の観測とみなす。状態は SQL の中で文字列のまま数える（数や真偽に変換すると、型の違う値が 1 つあるだけで PostgreSQL の問い合わせが失敗する）。
+  - vCenter の入れ替わりで記録をやり直した後、どちらかのキーの行が 1 件も無ければ、非該当を回復の証拠にしない（マウントと同じ `recorded_since`）。
+  - 返すのは数と、決まった種類（pyVmomi の `vim.host.NumericSensorInfo.SensorType` の列挙値と、ハードウェアの状態の `memory`・`cpu`・`storage`）だけ。名前と ID は返さず、ほかの種類は「ほかの種類」にまとめる。
 - **不明:** 値を読めない、持ち越した値（`verified_at` が最後の同期の始まりより前）、古い値、vCenter 全体でマウントの行が 0 件のとき。`last_judged_at`（最後に判定できた**観測**の時刻）とアプリの起動の新しいほうから、観測の間隔の 3 倍（間隔が評価の 600 秒より短ければ 600 秒の 3 倍。既定 30 分）続いたら `stale` にして知らせる。`pending` には期限が無い（付けると、時々しか読めないホストが発火しなくなる）。
 - **回復の証拠にしないマウントの 0 件:** 行の無いホストは、`candidate_since` より後に**成功した**同期で残っていると確かめるまで解消しない（`inventory_sync_states.last_started_at` は失敗でも進むので、`last_success_at` と比べる）。`mount_first_success_at` が `last_judged_at` より新しい（vCenter の入れ替わりで記録をやり直した）ときは、行が 0 件か、最後の読み取りに警告があれば、不明とみなす（`firing` と `stale` の行だけ）。
-- **対象から外れた行:** `read_host_conditions()` が返さない組を、知らせずに解消する。vCenter の削除・無効、記録を止める設定（`INVENTORY_SYNC_ENABLED`・`INVENTORY_STATE_ENABLED`・`INVENTORY_STATE_TIME_ENABLED`・`INVENTORY_STATE_EXPIRY_ENABLED`・`STORAGE_MOUNT_ENABLED`）、条件から外した、ホストが消えた、ライセンスの割り当てが外れた、のどれか。判定より先に行う。
+- **対象から外れた行:** `read_host_conditions()` が返さない組を、知らせずに解消する。vCenter の削除・無効、記録を止める設定（`INVENTORY_SYNC_ENABLED`・`INVENTORY_STATE_ENABLED`・`INVENTORY_STATE_TIME_ENABLED`・`INVENTORY_STATE_EXPIRY_ENABLED`・`INVENTORY_STATE_SENSORS_ENABLED`・`STORAGE_MOUNT_ENABLED`）、条件から外した、ホストが消えた、ライセンスの割り当てが外れた、のどれか。判定より先に行う。
 - **評価の間隔:** ルールごとに 600 秒おき。ルールの版が変わったときと、前の回が失敗したときは、次の評価のジョブで評価する。終わるたびに INFO のログ `entity state alerts evaluated rule_id=… units=… firings=… resolutions=… elapsed_ms=…` を出す。
 - **LLM に送らないもの:** 条件の ID、段、本文。種類の値 `entity_state` は、ほかの種類と同じく、種類の欄（`rule_type`・`ref.alert_rule_type`）でだけ送る（2026-12-25 の決定）。
 - **手動の解消はできない**（`MANUALLY_RESOLVABLE_RULE_TYPES` に入れない）。条件が続くかぎり、また発火するため。
-- **守り:** アラートのモジュールは状態の表を直接読まない。`tests/test_storage_nfs_not_exported.py` の `VETTED_READERS` が、読み取りのモジュールに届いてよい入口を固定する。NTP のサーバー名・データストア名・ライセンスの要素の ID と `editionKey` は、読み取りのモジュールから返さない。ライセンスの名前は通知の本文だけに書く。
+- **守り:** アラートのモジュールは状態の表を直接読まない。`tests/test_storage_nfs_not_exported.py` の `VETTED_READERS` が、読み取りのモジュールに届いてよい入口を固定する。NTP のサーバー名・データストア名・ライセンスの要素の ID と `editionKey`・センサーの名前と ID は、読み取りのモジュールから返さない。ライセンスの名前は通知の本文だけに書く。
 
 #### まとまりで通知するルール（`grouping`）
 

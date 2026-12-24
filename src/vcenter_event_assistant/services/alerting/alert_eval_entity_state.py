@@ -1,9 +1,10 @@
 """状態のアラート（``rule_type: "entity_state"``）の評価（Issue #576 の計画書 2.3・2.6）。
 
 対象と条件の組ごとに 1 行を持つ。判定は ``entity_state_alert_source`` が、該当・非該当・不明の 3 つで返す。時刻の差・NTP・
-届かないマウントは、発火も解消も **2 回続けた観測**で同じ判定になってから行う。証明書とライセンスの期限は、日付を読めれば 1 回で
+届かないマウント・センサー（段の黄 → 赤を含む）は、発火も解消も **2 回続けた観測**で同じ判定になってから行う。証明書とライセンスの期限は、日付を読めれば 1 回で
 決め、段（近い → 切れた）が進んだらもう一度知らせる。例外は、日付の無いホストの証明書の該当と、ライセンスの解消・段の戻り。
-不明では何も変えず、続けば ``stale`` にする。行は ``notify_rules`` の関数だけで変える（版の比較をすり抜けないため）。
+不明では何も変えず、続けば ``stale`` にする。例外はセンサーで、``stale`` の間に、読めた範囲に該当が無ければ段を消し、次の該当を
+もう一度知らせる（状態の分からないセンサーが残るホストは、解消できないため）。行は ``notify_rules`` の関数だけで変える（版の比較をすり抜けないため）。
 """
 
 from __future__ import annotations
@@ -39,9 +40,13 @@ from vcenter_event_assistant.services.entity_state_alert_source import Condition
 from vcenter_event_assistant.services.entity_state_judgement import (
     EXPIRY_CONDITIONS,
     EXPIRY_STAGES,
+    DEFAULT_SENSOR_LEVEL,
     LICENSE_CONDITION,
     MOUNT_CONDITION,
+    SENSOR_CONDITION,
+    SENSOR_STAGES,
     STATE_CONDITIONS,
+    SensorStage,
     StateJudgement,
     is_expiry_days,
 )
@@ -65,6 +70,7 @@ _LABELS = {
     "ntp_no_servers": "NTP サーバーの設定なし",
     "ntp_not_running": "NTP サービスの停止",
     MOUNT_CONDITION: "届かないマウント",
+    SENSOR_CONDITION: "センサーの異常",
     "host_certificate": "ホストの証明書の期限",
     "vcenter_certificate": "vCenter の証明書の期限",
     LICENSE_CONDITION: "ライセンスの期限",
@@ -76,7 +82,15 @@ _STALE_NOTES = {
     "ntp_not_running": "NTP の設定を読めない場合を含みます",
     MOUNT_CONDITION: "vCenter のマウントの記録が 1 件も無い場合を含みます",
     **dict.fromkeys(EXPIRY_CONDITIONS, "期限を読めない場合を含みます"),
+    SENSOR_CONDITION: "センサーの情報が返らない場合や、状態の分からないセンサーがある場合を含みます",
 }
+_SENSOR_KIND_LABELS: dict[str | None, str] = {
+    "fan": "ファン", "power": "電源", "temperature": "温度", "voltage": "電圧", "other": "その他（other）", "processor": "プロセッサ",
+    "memory": "メモリ", "storage": "ストレージ", "systemBoard": "システムボード", "battery": "バッテリー", "bios": "BIOS",
+    "cable": "ケーブル", "watchdog": "ウォッチドッグ", "cpu": "CPU", None: "ほかの種類",
+}
+# 段の順。後ろほど進んでいる。1 つの条件の段は、どちらか片方の並びだけを使う。
+_STAGE_RANKS: dict[str, int] = {stage: rank for stages in (EXPIRY_STAGES, SENSOR_STAGES) for rank, stage in enumerate(stages, 1)}
 _MAX_LICENSES_IN_TEXT = 10
 _ASSIGNEE_KINDS = {"host": "ホスト ", "cluster": "クラスタ "}
 
@@ -98,6 +112,16 @@ def _expiry_days(rule: AlertRule, settings: Settings) -> int:
         return days
     logger.warning("entity_state rule has unusable expiry_days; using the setting rule_id=%s", rule.id)
     return settings.inventory_state_expiry_warn_days
+
+
+def _sensor_level(rule: AlertRule) -> SensorStage:
+    """センサーのどの重さから知らせるか。省略と、API が断る前に入った使えない値は、赤だけ。"""
+    raw = rule.config.get("sensor_level", DEFAULT_SENSOR_LEVEL)
+    for level in SENSOR_STAGES:
+        if raw == level:
+            return level
+    logger.warning("entity_state rule has unusable sensor_level; using the default rule_id=%s", rule.id)
+    return DEFAULT_SENSOR_LEVEL
 
 
 def _max_ages(settings: Settings) -> tuple[timedelta, timedelta]:
@@ -151,11 +175,31 @@ def _expiry_text(condition: str, seen: ConditionState, days: int) -> str:
     return text
 
 
-def _details(condition: str, seen: ConditionState, expiry_days: int) -> str:
-    """発火と解消の本文。NTP のサーバー名とデータストア名は、読み取りの側が渡さない。"""
+def _sensor_text(seen: ConditionState, level: SensorStage) -> str:
+    """センサーの本文。名前にはシリアル番号が入りうるので、種類と件数だけを書く。
+
+    非該当は、直ったときのほか、そのセンサーが記録から消えたときにも起きるので、直ったとは書かない。
+    """
+    counts = seen.sensors
+    if seen.judgement is not StateJudgement.MET:
+        return f"{'赤' if level == 'red' else '黄か赤'}のセンサーとハードウェアの状態は、記録にありません"
+    totals = [f"{name}が {total} 件" for name, total in (("赤", counts.red), ("黄", counts.yellow if level == "yellow" else 0)) if total]
+    text = f"センサーとハードウェアの状態のうち、{'、'.join(totals)}あります"
+    text += "\n種類: " + "、".join(
+        f"{_SENSOR_KIND_LABELS[kind]}{'（ハードウェアの状態）' if hardware else ' '}{total} 件" for hardware, kind, total in counts.kinds
+    )
+    if counts.unknown:
+        text += f"\n状態の分からないセンサーが {counts.unknown} 件あります。この状態が残る間は、回復を知らせられません"
+    return text
+
+
+def _details(condition: str, seen: ConditionState, expiry_days: int, sensor_level: SensorStage) -> str:
+    """発火と解消の本文。NTP のサーバー名・データストア名・センサーの名前は、読み取りの側が渡さない。"""
     met = seen.judgement is StateJudgement.MET
     if condition in EXPIRY_CONDITIONS:
         text = _expiry_text(condition, seen, expiry_days)
+    elif condition == SENSOR_CONDITION:
+        text = _sensor_text(seen, sensor_level)
     elif condition == "time_skew":
         text = "ホストの時刻が vCenter とずれています" if met else "ホストの時刻のずれは、しきい値以内に戻りました"
         if seen.skew_seconds is not None:
@@ -243,8 +287,15 @@ def _is_before_the_record(state: AlertState, seen: ConditionState) -> bool:
 
 def _stage_advanced(before: str | None, after: str | None) -> bool:
     """知らせた段（``stale`` の間は最後の段）より進んだか。"""
-    order = [None, *EXPIRY_STAGES]
-    return order.index(after) > order.index(before if before in order else None)
+    return _STAGE_RANKS.get(after or "", 0) > _STAGE_RANKS.get(before or "", 0)
+
+
+def _is_below_level(state: AlertState, level: SensorStage) -> bool:
+    """センサーの行の段が、ルールの重さより軽いか。重さを黄から赤に変えた後の、黄の行。"""
+    return (
+        state.condition == SENSOR_CONDITION and state.stage in SENSOR_STAGES
+        and _STAGE_RANKS[state.stage] < _STAGE_RANKS[level]
+    )
 
 
 def _label(seen: ConditionState, entity_name: str | None) -> str:
@@ -277,10 +328,10 @@ async def _evaluate(
     deps: AlertEvaluationDeps, session: AsyncSession, rule: AlertRule, now: datetime,
 ) -> tuple[int, int, int]:
     sync_max_age, mount_max_age = _max_ages(deps.settings)
-    expiry_days = _expiry_days(rule, deps.settings)
+    expiry_days, sensor_level = _expiry_days(rule, deps.settings), _sensor_level(rule)
     found, unread_licenses = await read_host_conditions(
         session, deps.settings, _conditions(rule), now=now, sync_max_age=sync_max_age, mount_max_age=mount_max_age,
-        expiry_days=expiry_days,
+        expiry_days=expiry_days, sensor_level=sensor_level,
     )
     units: dict[str, tuple[Unit, ConditionState]] = {
         entity_condition_context_key(*unit): (unit, seen) for unit, seen in found.items()
@@ -308,6 +359,13 @@ async def _evaluate(
             keep_unknown(state, LICENSE_CONDITION)  # 一覧がそろっていないので、割り当てが外れたのかは分からない
         else:
             gone.append(state)
+    # 重さを黄から赤に変えたときの黄の行も、条件から外したときと同じく閉じる。``pending`` は、今回が赤でも閉じ、下で 1 回目から
+    # 数え直す（黄の 1 回目を、赤の 1 回目にしないため）。発火中で今回が赤なら、段の進みとして扱う。
+    gone += [
+        state for key, state in states.items()
+        if key in units and _is_below_level(state, sensor_level)
+        and (state.state == "pending" or units[key][1].judgement is not StateJudgement.MET)
+    ]
     resolutions = await close_rows_silently(deps, session, rule, gone)
 
     for key, (unit, seen) in units.items():
@@ -320,35 +378,47 @@ async def _evaluate(
         label = _label(seen, name)
         if seen.judgement is StateJudgement.UNKNOWN or _is_before_the_record(state, seen):
             keep_unknown(state, condition, seen.last_expiry)
+            if state.state == "stale" and seen.absent and not _is_before_the_record(state, seen):
+                # 次の該当が、段の進みとして知らせる対象になる。1 回の観測で決めてよいのは、もう ``stale`` を知らせていて、
+                # 発火には 2 回続けた該当が別に要るため。誤っても、増えるのは発火の 1 通だけで、回復にはならない。
+                await _write_changes(session, state, {"stage": None})
             continue
 
         # 期限は時刻が進むだけで揺れないので、1 回の観測で決める。例外は 2 つ。ホストの証明書の日付が無く、vCenter の
         # 判定だけで該当にしたとき（日数の基準が違うので、日付が 1 回欠けただけで発火しないように）と、ライセンスの
         # 解消と段の戻り（中身や一部の割り当てが欠けて返ると、切れたものが消えたように見えるので）。
         is_expiry = condition in EXPIRY_CONDITIONS
-        stage = seen.expiry.stage if seen.expiry else None
+        stage = seen.expiry.stage if seen.expiry else seen.stage
         met_at_once = is_expiry and seen.expiry is not None and seen.expiry.expires_at is not None
         resolved_at_once = is_expiry and condition != LICENSE_CONDITION
         observed = {
             "last_judged_at": seen.observed_at, "entity_moid": seen.entity_moid, "entity_name": name,
             "resource_label": label, "stage": stage,
         }
-        context = {"resource_label": label, "details": _details(condition, seen, expiry_days)}
+        context = {"resource_label": label, "details": _details(condition, seen, expiry_days, sensor_level)}
         if seen.judgement is StateJudgement.MET:
             advanced = _stage_advanced(state.stage, stage)
             stage_at_once = met_at_once and (advanced or condition != LICENSE_CONDITION)
-            confirmed = state.candidate_since is not None and _is_next_observation(state, seen)
+            # 1 回目の観測。段が進むほうは通知になるので、センサーでは、解消の 1 回目を段の変化の 1 回目に数えない（「黄で
+            # 発火中 → 非該当 1 回 → 赤 1 回」で知らせないため）。
+            first = state.candidate_since
+            if condition == SENSOR_CONDITION and advanced and not _is_stage_candidate(state):
+                first = None
+            confirmed = first is not None and _is_next_observation(state, seen)
+            # 読めないものが残る回は、重いものが無くなった証拠にはならない。進むほうは、読めたものだけで決まる。センサーでは、
+            # 状態の分からない要素だけなら戻す（戻さないと、それが残るホストで、2 回目からの赤を知らせられないため）。
+            doubtful = seen.partly_unknown and not advanced
             if (
                 state.state in ("firing", "stale") and stage != state.stage and not stage_at_once
-                and (seen.partly_unknown or not confirmed)
+                and (doubtful or not confirmed)
             ):
                 # 1 回目では、段を進めも戻しもしない（戻すと、読めたときに「切れた」をもう一度知らせてしまう）。読めない
-                # ライセンスが残る回は、切れたものが無くなった証拠にならないので、1 回目にも数えない。
+                # ライセンスや、返らなかったセンサーが残る回は、段の戻りの 1 回目にも数えない。
                 assert seen.observed_at is not None
-                since = as_utc(state.candidate_since) if state.candidate_since else seen.observed_at + _STAGE_CANDIDATE_MARK
+                since = as_utc(first) if first else seen.observed_at + _STAGE_CANDIDATE_MARK
                 await _write_changes(session, state, {
                     **observed, "state": "firing", "stage": state.stage,
-                    "candidate_since": None if seen.partly_unknown else since,
+                    "candidate_since": None if doubtful else since,
                 })
             elif state.state in ("firing", "stale") and advanced:
                 # 発火の時刻も進める。履歴・タイムライン・スナップショットの時刻になるため。``stale`` の間に進んだときも、
@@ -374,7 +444,7 @@ async def _evaluate(
                 **observed, "state": "resolved", "resolved_at": now, "candidate_since": None,
             })
         elif state.state in ("firing", "stale"):
-            # 解消するまでは段を残す（消すと、該当に戻ったときに、段が進んだとみなしてもう一度知らせてしまう）。
+            # 解消するまでは段を変えない（消すと、該当に戻ったときに、段が進んだとみなしてもう一度知らせてしまう）。
             if (state.candidate_since is None or _is_stage_candidate(state)) and not resolved_at_once:
                 await write_state(session, state, {
                     **observed, "stage": state.stage, "candidate_since": seen.observed_at,

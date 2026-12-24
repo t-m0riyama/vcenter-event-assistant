@@ -14,13 +14,14 @@ export const STATE_CONDITION_LABELS: Record<StateCondition, string> = {
   ntp_no_servers: 'NTP サーバーの設定なし',
   ntp_not_running: 'NTP サービスの停止',
   mount_inaccessible: '届かないマウント',
+  sensor: 'センサーの異常',
   host_certificate: 'ホストの証明書の期限',
   vcenter_certificate: 'vCenter の証明書の期限',
   license: 'ライセンスの期限',
 }
 
 const LABELS = new Map<string, string>(Object.entries(STATE_CONDITION_LABELS))
-const STAGE_LABELS = new Map([['expiring', '期限が近い'], ['expired', '期限切れ']])
+const STAGE_LABELS = new Map([['expiring', '期限が近い'], ['expired', '期限切れ'], ['yellow', '黄'], ['red', '赤']])
 
 export function isStateCondition(id: string): id is StateCondition {
   return LABELS.has(id)
@@ -33,7 +34,8 @@ export function stateConditionLabel(id: string): string {
 
 /**
  * アラートの行の `condition` を画面の文にする。名前に直すのは状態と期限のルールだけ（イベントスコアの行では、イベントの種別が
- * 入っている）。期限の段は、同じ対象の「近い」と「切れた」の 2 件を見分けるために添える。回復した行では、
+ * 入っている）。段は、同じ対象の 2 件（期限の「近い」と「切れた」、センサーの「黄」と「赤」）を
+ * 見分けるために添える。回復した行では、
  * 今の状態と読み違えるので添えない（知らない段も出さない）。
  */
 export function alertConditionText(row: {

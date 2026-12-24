@@ -16,7 +16,16 @@
 
 import type { AlertRuleRow } from '../../api/schemas'
 import { durationText, sameDuration } from './alertRuleDurations'
-import { expiryDaysText, hasExpiryCondition, sameExpiryDays, storedConditions, type StateValues } from './alertRuleStates'
+import {
+  expiryDaysText,
+  hasExpiryCondition,
+  hasSensorCondition,
+  sameExpiryDays,
+  sensorLevelOf,
+  storedConditions,
+  type SensorLevel,
+  type StateValues,
+} from './alertRuleStates'
 
 export type AlertLevel = 'critical' | 'error' | 'warning'
 
@@ -44,6 +53,8 @@ export interface EditDraft {
   /** 状態と期限のルールの条件の ID と、期限の日数（Issue #576）。日数は欄の文字のまま持つ（`alertRuleStates.ts`）。 */
   conditions: string[]
   expiry_days: string
+  /** 知らせるセンサーの重さ（Issue #576 の C4）。省略と使えない値は、評価と同じく赤だけ。 */
+  sensor_level: SensorLevel
 }
 
 export interface AlertRuleDraftSource {
@@ -66,6 +77,7 @@ export interface AlertRuleDraftSource {
     resolve_minutes?: unknown
     conditions?: unknown
     expiry_days?: unknown
+    sensor_level?: unknown
   }
 }
 
@@ -124,6 +136,7 @@ export function editValuesFromRule(rule: AlertRuleDraftSource): EditDraft {
     resolve_minutes: durationText(rule.config.resolve_minutes),
     conditions: storedConditions(rule.config.conditions),
     expiry_days: expiryDaysText(rule.config.expiry_days),
+    sensor_level: sensorLevelOf(rule.config.sensor_level),
   }
 }
 
@@ -137,10 +150,11 @@ export function samePatternIds(left: readonly string[], right: readonly string[]
   return ids.size === new Set(right).size && right.every((id) => ids.has(id))
 }
 
-/** 保存すると、状態と期限の条件と日数が同じになるか。日数は、期限の条件があるときだけ比べる（無ければ送らない）。 */
+/** 保存すると、状態と期限の条件・日数・重さが同じになるか。日数と重さは、その条件があるときだけ比べる（無ければ送らない）。 */
 export function sameStateValues(left: StateValues, right: StateValues): boolean {
   return samePatternIds(left.conditions, right.conditions)
     && (!hasExpiryCondition(right.conditions) || sameExpiryDays(left.expiry_days, right.expiry_days))
+    && (!hasSensorCondition(right.conditions) || left.sensor_level === right.sensor_level)
 }
 
 function sameValue(left: EditDraft[keyof EditDraft] | undefined, right: EditDraft[keyof EditDraft]): boolean {
@@ -235,11 +249,13 @@ export function reconcileAlertRuleDrafts(
     const current = editValuesFromRule(rule)
     const edits: Partial<EditDraft> = {}
     let conflict = false
-    // 期限の条件を外した（欄を出していない）間の日数は、利用者の変更ではない。残すと、サーバーで期限の条件が足されたときに
+    // 条件を外した（欄を出していない）間の日数と重さは、利用者の変更ではない。残すと、サーバーでその条件が足されたときに
     // 復活するか、競合になる。
-    const daysHidden = !hasExpiryCondition(draft.edits.conditions ?? draft.base.conditions)
+    const conditions = draft.edits.conditions ?? draft.base.conditions
+    const daysHidden = !hasExpiryCondition(conditions)
+    const levelHidden = !hasSensorCondition(conditions)
     for (const field of fieldsOf(draft.edits)) {
-      if (field === 'expiry_days' && daysHidden) continue
+      if ((field === 'expiry_days' && daysHidden) || (field === 'sensor_level' && levelHidden)) continue
       const mine = draft.edits[field]
       if (sameValue(mine, current[field])) continue
       if (!sameSetting(field, current[field], draft.base[field])) {

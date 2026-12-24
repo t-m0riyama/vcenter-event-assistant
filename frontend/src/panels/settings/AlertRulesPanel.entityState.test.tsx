@@ -11,6 +11,7 @@ import { AlertRulesPanel } from './AlertRulesPanel'
 const revision = '81d535f3-9d2b-4050-a276-284566833a48'
 const nextRevision = '24cc5d8e-b239-4250-80fb-e6478ff2c8bc'
 const DAYS = '期限の何日前から知らせるか（日）'
+const LEVEL = '知らせるセンサーの重さ'
 const EVIDENCE = '発火の時点の材料を保存する'
 const REMOVING = '保存すると、外した条件で発火中のアラートを、次の評価で通知を出さずに解消します。'
 const EXPIRY = ['host_certificate', 'vcenter_certificate', 'license']
@@ -87,7 +88,7 @@ describe('状態と期限のルール: 追加（Issue #576 の C3）', () => {
     expect(form.queryByLabelText(/しきい値|再通知間隔|まとめ方|分け方|までの時間/)).toBeNull()
     const group = form.getByRole('group', { name: '条件' })
     expect(within(group).getAllByRole('checkbox').map((input) => input.closest('label')!.textContent)).toEqual([
-      'ホストの時刻のずれ', 'NTP サーバーの設定なし', 'NTP サービスの停止', '届かないマウント',
+      'ホストの時刻のずれ', 'NTP サーバーの設定なし', 'NTP サービスの停止', '届かないマウント', 'センサーの異常',
       'ホストの証明書の期限', 'vCenter の証明書の期限', 'ライセンスの期限',
     ])
     expect(within(group).queryAllByRole('checkbox', { checked: true })).toHaveLength(0)
@@ -117,6 +118,38 @@ describe('状態と期限のルール: 追加（Issue #576 の C3）', () => {
     add(form)
     await waitFor(() => expect(bodies('POST')).toHaveLength(1))
     expect(bodies('POST')[0].config).toEqual({ conditions: ['license'], capture_evidence: true, ...days })
+  })
+
+  it.each([['red', {}], ['yellow', { sensor_level: 'yellow' }]])('センサーの条件では重さの欄を出し、%s を選んで送る。次のルールは赤だけに戻る', async (level, sent) => {
+    const bodies = serve([])
+    const { form } = await openAdd()
+    expect(form.queryByLabelText(LEVEL)).toBeNull()
+    fireEvent.click(box(form, 'センサーの異常'))
+    const field = form.getByLabelText(LEVEL)
+    expect(field).toHaveValue('red')
+    expect(field).toHaveAccessibleDescription(/センサーの情報を返さないホストは判定できず、知らせません。/)
+    change(field, level)
+    field.focus()
+    add(form)
+    await waitFor(() => expect(bodies('POST')).toHaveLength(1))
+    expect(bodies('POST')[0].config).toEqual({ conditions: ['sensor'], ...sent })
+    // 消える欄にあったフォーカスは、ルール名へ移す。
+    await waitFor(() => expect(form.queryByLabelText(LEVEL)).toBeNull())
+    expect(form.getByLabelText('ルール名')).toHaveFocus()
+    fireEvent.click(box(form, 'センサーの異常'))
+    expect(form.getByLabelText(LEVEL)).toHaveValue('red')
+  })
+
+  it('重さの 422 は欄に出し、選び直すと消す', async () => {
+    serve([], 'entity_state config.sensor_level must be "red" or "yellow"')
+    const { form } = await openAdd()
+    fireEvent.click(box(form, 'センサーの異常'))
+    add(form)
+    const field = form.getByLabelText(LEVEL)
+    await waitFor(() => expect(field).toHaveAttribute('aria-invalid', 'true'))
+    expect(field).toHaveAccessibleDescription(/^サーバーが受け付けない重さです。/)
+    change(field, 'yellow')
+    expect(field).not.toHaveAttribute('aria-invalid')
   })
 
   it('条件が無い・日数が範囲の外なら、送らずに理由を出して欄へ移る。直すと消える', async () => {
@@ -262,6 +295,24 @@ describe('状態と期限のルール: 行の編集（Issue #576 の C3）', () 
     await waitFor(() => expect(bodies('PATCH')).toEqual([{ revision, config: { conditions: ['time_skew'], capture_evidence: true } }]))
   })
 
+  it.each([
+    ['重さを黄にする', {}, (edit: ReturnType<typeof within>) => change(edit.getByLabelText(`State の${LEVEL}`), 'yellow'),
+      { conditions: ['time_skew', 'sensor'], sensor_level: 'yellow' }],
+    ['重さを赤に戻す', { sensor_level: 'yellow' }, (edit: ReturnType<typeof within>) => change(edit.getByLabelText(`State の${LEVEL}`), 'red'),
+      { conditions: ['time_skew', 'sensor'] }],
+    ['センサーの条件を外す', { sensor_level: 'yellow' }, (edit: ReturnType<typeof within>) => fireEvent.click(box(edit, 'センサーの異常')),
+      { conditions: ['time_skew'] }],
+    ['使えない重さが残っていて、ほかを変える', { sensor_level: 'green' }, (edit: ReturnType<typeof within>) => fireEvent.click(box(edit, `State の${EVIDENCE}`)),
+      { conditions: ['time_skew', 'sensor'], capture_evidence: true }],
+  ])('行の重さ: %s', async (_name, stored, act, config) => {
+    const bodies = serve([rule({ conditions: ['time_skew', 'sensor'], ...stored })])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    const { edit } = await openRow()
+    act(edit)
+    fireEvent.click(saveButton(edit))
+    await waitFor(() => expect(bodies('PATCH')).toEqual([{ revision, config }]))
+  })
+
   // 無効の間は評価しないので、解消もしない。
   it('無効のルールで条件を外すと、有効に戻した後に解消すると書く', async () => {
     serve([rule({ conditions: ['time_skew', 'mount_inaccessible'] }, { is_enabled: false })])
@@ -404,7 +455,7 @@ describe('状態と期限のルール: 行の編集（Issue #576 の C3）', () 
     expect(days).toHaveAttribute('readonly')
   })
 
-  it.each([{ conditions: ['x'] }, { expiry_days: 30 }])('ほかの種類に残った %j は、設定を送るときに外す', async (extra) => {
+  it.each([{ conditions: ['x'] }, { expiry_days: 30 }, { sensor_level: 'red' }])('ほかの種類に残った %j は、設定を送るときに外す', async (extra) => {
     const bodies = serve([rule({ threshold: 60, ...extra }, { rule_type: 'event_score' })])
     render(<AlertRulesPanel onError={vi.fn()} />)
     const { edit } = await openRow()
