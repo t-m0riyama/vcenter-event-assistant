@@ -190,7 +190,7 @@ describe('アラートの分け方: 行の編集（Issue #576 の B3）', () => 
     expect(edit.getByLabelText('Score の再通知間隔（分）。同じイベント種別が続く場合でも、メールはおおよそこの間隔で1通まで')).toBeInTheDocument()
     change(edit.getByLabelText(`Score の${LABEL}`), 'entity')
     expect(evidence).not.toHaveAccessibleDescription(/対象で絞らず/)
-    expect(evidence).toHaveAccessibleDescription(/実行中のタスク・対象の状態・影響範囲など.*その対象に絞って保存します。対象の分からないイベントでは vCenter だけで絞り/)
+    expect(evidence).toHaveAccessibleDescription(/実行中のタスク・対象の状態・影響範囲など.*その対象に絞って保存します。対象の分からないイベントでは vCenter だけで絞り.*知らせなかった発火の材料は、保存しません。/)
     expect(edit.getByLabelText('Score の再通知間隔（分）。同じ対象・イベント種別が続く場合でも、メールはおおよそこの間隔で1通まで（解消の後も同じ）')).toBeInTheDocument()
   })
 
