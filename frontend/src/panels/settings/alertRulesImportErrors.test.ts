@@ -49,6 +49,18 @@ describe('通知のまとめ方（grouping）のエラー', () => {
   })
 })
 
+describe('状態のアラートのエラー（Issue #576 の PR C1b）', () => {
+  // 文は tests/test_entity_state_alert_flow.py で固定している。
+  it.each([
+    ['entity_state config.conditions must be a non-empty array of strings', 'conditions には、状態のアラートの条件の ID を 1 つ以上の配列で指定してください。'],
+    ['config.conditions is only for entity_state rules', 'conditions はホストの状態（entity_state）のルールだけに指定できます。ほかの種類のルールからは conditions を消してください。'],
+    ['unknown entity_state conditions: license, sensor', 'このサーバーで使えない状態の条件が指定されています（license, sensor）。'],
+    ['entity_state config does not accept: expiry_days', 'ホストの状態（entity_state）のルールでは使えない設定があります（expiry_days）。'],
+  ])('HTTP 422 の詳細を日本語にする: %s', (detail, message) => {
+    expect(formatAlertRulesImportApiError(new ApiError('m', 422, null, null, detail))).toBe(message)
+  })
+})
+
 describe('アラートの分け方（key_by）のエラー（Issue #576 の PR B2b）', () => {
   // 文は tests/test_event_score_by_entity_flow.py で固定している。
   it.each([

@@ -118,7 +118,7 @@
 
 #### 対象と通知の規則の列
 
-イベントのスコアの対象ごとの鍵・状態のアラート・平常との比較（Issue #576 の ②③④）のために、移行 `a576b1c2d3e4` で足した列。**使うのは、対象ごとの `event_score` のルール（`config.key_by: "entity"`。PR B2b）だけ。** ほかのルールは、`registered_at` のほかは使わない（NULL のまま。`notify_seq` は 0 のまま）。使い方の正本は、計画書 [`2026-12-22-alert-conditions-and-webhook.md`](../plans/2026-12-22-alert-conditions-and-webhook.md) の 2.2 と 2.6。
+イベントのスコアの対象ごとの鍵・状態のアラート・平常との比較（Issue #576 の ②③④）のために、移行 `a576b1c2d3e4` で足した列。**使うのは、対象ごとの `event_score` のルール（`config.key_by: "entity"`。PR B2b）と、[状態のアラート](#状態のアラートentity_state)（`entity_state`。PR C1b）だけ。** ほかのルールは、`registered_at` のほかは使わない（NULL のまま。`notify_seq` は 0 のまま）。使い方の正本は、計画書 [`2026-12-22-alert-conditions-and-webhook.md`](../plans/2026-12-22-alert-conditions-and-webhook.md) の 2.2 と 2.6。
 
 | 表 | 列 | 意味 |
 |---|---|---|
@@ -142,16 +142,30 @@
     - `GET /api/incidents/{id}` の `alerts` と `incident.json` では、値の無い欄をキーごと省く。`alerts.csv` は、条件か段のある写しが 1 件でもあるときだけ、`entity_name` の後に `condition`・`stage` の列を足す。
     - LLM の材料には、どちらも送らない（`TABLE_FIELDS` の `N`）。
   - 自動スナップショット: `operator_note` は「自動スナップショット: ルール名 (表記 / 条件)」。`trigger_evidence` に `target_label`（通知に出した表記。無ければ名前、moid の順）と `condition` を、値のあるものだけ足す。調査資料の「アラートの根拠」の「対象の鍵」は、この 2 つがあれば鍵の代わりに出す。`trigger_id` と `trigger_evidence.context_key` は鍵のまま（重複の判定と、元の行との照合に使う）。障害パターンの共通の対象の鍵は表記を持つが、`vcenter_id` と `condition` の列が NULL なので、メモも根拠も鍵のまま。
-  - `GET /api/entities/alerts` の `enabled_rule_count` は、`metric_threshold`・`event_pattern` と、`key_by` が `entity` の `event_score` を数える。③④ は、その種類を受け付ける PR で足す。
+  - `GET /api/entities/alerts` の `enabled_rule_count` は、`metric_threshold`・`event_pattern` ・`entity_state` と、`key_by` が `entity` の `event_score` を数える。④ は、その種類を受け付ける PR で決める。
   - 知らせなかった行（`notify_reason` のある行）: タイムラインの `detail` の末尾に理由を書く（LLM の材料には `detail` を送らない）。発火なら兆候（`is_signal`）に数える。概要の新着（`latest_fired_history_id`・`new_fired`）からは `cooldown` だけを除く。
   - `GET /api/alerts/history` の `resolves_silently`: 解消できる行のうち、`open_targets` が `[]`（発火をどこにも知らせていない）のときだけ `true` で入る。解消の確認の文が使う。
-- **通知の規則:** `services/alerting/notify_rules.py`（Issue #576 の PR B2a）。呼ぶのは、対象ごとの `event_score` の評価と、対象を列に持つ行の手動の解消、鍵の切り替えで閉じる行だけ。
+- **通知の規則:** `services/alerting/notify_rules.py`（Issue #576 の PR B2a）。呼ぶのは、対象ごとの `event_score` と状態のアラートの評価、対象を列に持つ行の手動の解消、鍵の切り替えで閉じる行だけ。
   - 状態の行は `write_state()` だけで変える。読んだ `notify_seq` のままの行だけを変えて版を 1 進め、負けたら `AlertStateChanged` を出す。評価は、この例外を `session_scope` の外まで出してルールの評価を丸ごと戻す。手動の解消は `retry_if_changed()` で、毎回新しいセッションで読み直す（最初を含めて 3 回まで）。やり直すたびに `AlertEvaluationDeps` も作り直す（使い回すと、戻した通知がキューに残り、次に登録される）。属性への代入は、id だけを条件に flush され、版の比較をすり抜けるので使わない。
   - `register_firings()` は、1 回の評価の発火を 1 度に受ける。順は、再通知の間隔、上限（1 ルール 10 分で 20 件。`registered_at` で数える）。省いた行は `notify_reason` を付けて履歴にだけ残し（`firing` のままの再通知は残さない）、件数を最後に送る 1 通の本文と `extra_context` の `omitted_count` に入れる。`load_details` を渡すと、送ると決まった分の本文だけを読む。
   - `register_closing()` は回復と `stale`、`close_silently()` は通知なしの解消。`opened_targets()`・`closing_targets()`・`silent_close_targets()`・`move_targets()` は `open_targets` の計算だけをする。NULL（分からない）の行は、発火でも解消でも NULL のまま残す。
   - `notify_reason` のある通知は、`enqueue_notification()` が `delivery_status = "skipped"` の履歴だけを作り、送信待ち・スナップショット・材料は作らない。`GET /api/alerts/history` は、値のある行だけに `notify_reason` を返す。
 - **古い状態の行の削除:** 保持期間のジョブの `purge_old_alert_states()`。`vcenter_id` が NULL でなく、`resolved`・`stale`・`pending` で、行の時刻（`fired_at`・`resolved_at`・`last_notified_at`・`last_judged_at`・`candidate_since`）がどれも `ALERT_HISTORY_RETENTION_DAYS` より古いものを消す。評価の窓（`ALERT_EVENT_EVAL_LOOKBACK_HOURS`）のほうが長ければ、窓を使う。0 なら消さない。
 - **`stale` の理由:** テンプレートの変数 `stale_reason`。渡さなければ `metric data is outdated`。メトリクスでない種類は `extra_context` で渡す。
+
+#### 状態のアラート（`entity_state`）
+
+記録したホストの状態で発火するルール（Issue #576 の PR C1b）。設計の正本は [計画書](../plans/2026-12-22-alert-conditions-and-webhook.md) の 2.3。評価は `services/alerting/alert_eval_entity_state.py`、記録の読み取りと判定は `services/entity_state_alert_source.py`。
+
+- **設定:** `config.conditions` に、条件の ID を 1 つ以上並べる（重複は保存のときに除く）。使えるのは `time_skew`（`host.time` の `exceeds`）、`ntp_no_servers`・`ntp_not_running`（`host.ntp`）、`mount_inaccessible`（`storage.mount`）。例: `{"conditions": ["time_skew", "mount_inaccessible"]}`
+- **422 になるもの:** `conditions` が無い・空・文字列の配列でない、評価できない ID（証明書・ライセンス・センサーは、まだ使えない）、`conditions` と `capture_evidence` のほかの項目、ほかの種類のルールに付けた `conditions`。
+- **行:** ホストと条件の組ごとに 1 行。`alert_states.state` に `pending`（1 回目の観測。通知も履歴も無い）が増える。発火中を数える場所は `firing` だけを見るので、出ない。
+- **移り方:** 発火も解消も、2 回続けた観測（同期の読み始めの時刻が進んだもの）で同じ判定になってから行う。1 回目の時刻は `candidate_since` に入れ、判定が戻ったら消す。不明では、消しも進めもしない。`stale` から `firing` へは知らせずに戻す。
+- **不明:** 値を読めない、持ち越した値（`verified_at` が最後の同期の始まりより前）、古い値、vCenter 全体でマウントの行が 0 件のとき。`last_judged_at`（最後に判定できた**観測**の時刻）とアプリの起動の新しいほうから、観測の間隔の 3 倍（間隔が評価の 600 秒より短ければ 600 秒の 3 倍。既定 30 分）続いたら `stale` にして知らせる。
+- **対象から外れた行:** `read_host_conditions()` が返さない組を、知らせずに解消する。vCenter の削除・無効、記録を止める設定（`INVENTORY_SYNC_ENABLED`・`INVENTORY_STATE_ENABLED`・`INVENTORY_STATE_TIME_ENABLED`・`STORAGE_MOUNT_ENABLED`）、条件から外した、ホストが消えた、のどれか。判定より先に行う。
+- **評価の間隔:** ルールごとに 600 秒おき。ルールの版が変わったときと、前の回が失敗したときは、次の評価のジョブで評価する。終わるたびに INFO のログ `entity state alerts evaluated rule_id=… units=… firings=… resolutions=… elapsed_ms=…` を出す。
+- **手動の解消はできない**（`MANUALLY_RESOLVABLE_RULE_TYPES` に入れない）。条件が続くかぎり、また発火するため。
+- **守り:** アラートのモジュールは状態の表を直接読まない。`tests/test_storage_nfs_not_exported.py` の `VETTED_READERS` が、読み取りのモジュールに届いてよい入口を固定する。NTP のサーバー名とデータストア名は、読み取りのモジュールから返さない。
 
 #### まとまりで通知するルール（`grouping`）
 

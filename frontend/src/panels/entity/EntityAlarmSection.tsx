@@ -17,6 +17,7 @@ const RULE_TYPE_LABELS: Record<string, string> = {
   event_pattern: '障害パターン',
   // 対象ごとに発火する設定（Issue #576）の行だけが、対象の画面に出る
   event_score: 'イベントスコア',
+  entity_state: 'ホストの状態',
 }
 
 /** クラスタとネットワークには指標が無い（計画書 4.0）。区画が空でも収集の不具合と読み違えないよう添える */

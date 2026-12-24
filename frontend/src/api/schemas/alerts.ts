@@ -1,11 +1,14 @@
 import { z } from 'zod'
 
+/** ルールの種類。知らない種類が 1 件でもあると一覧の全体が読めないので、サーバーが受け付ける種類（`AlertRuleType`）と揃える。 */
+const alertRuleTypeSchema = z.enum(['event_score', 'metric_threshold', 'event_pattern', 'entity_state'])
+
 export const alertRuleConfigSchema = z.record(z.string(), z.unknown())
 
 export const alertRuleRowSchema = z.object({
   id: z.number(),
   name: z.string(),
-  rule_type: z.enum(['event_score', 'metric_threshold', 'event_pattern']),
+  rule_type: alertRuleTypeSchema,
   is_enabled: z.boolean(),
   alert_level: z.enum(['critical', 'error', 'warning']),
   config: alertRuleConfigSchema,
@@ -21,7 +24,7 @@ export const alertRuleExportEntrySchema = z.object({
     .string()
     .transform((s) => s.trim())
     .pipe(z.string().min(1).max(255)),
-  rule_type: z.enum(['event_score', 'metric_threshold', 'event_pattern']),
+  rule_type: alertRuleTypeSchema,
   is_enabled: z.boolean(),
   alert_level: z.enum(['critical', 'error', 'warning']),
   config: alertRuleConfigSchema,
