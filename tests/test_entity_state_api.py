@@ -1470,6 +1470,47 @@ async def test_attention_hosts_response_is_unchanged_from_before_c1a(state_clien
     assert "\n".join(lines) + "\n" == ATTENTION_HOSTS_BEFORE_C1A.read_text(encoding="utf-8")
 
 
+async def test_attention_hosts_mounts_agree_with_the_judgement(state_client, state_session, state_settings):
+    """一覧は届かない行を SQL の JSON の式で絞る。Python の判定（judge_mount_row）と、全部の値で同じになる。"""
+    from vcenter_event_assistant.services.entity_state_judgement import (
+        StateJudgement,
+        judge_mount_inaccessible,
+        judge_mount_row,
+    )
+
+    vc = await add_center(state_session)
+    values = {}
+    for m_index, mounted in enumerate((True, False, None, "missing")):
+        for a_index, accessible in enumerate((True, False, None, "missing")):
+            fields = {"mounted": mounted, "accessible": accessible}
+            values[f"h-{m_index}{a_index}"] = {k: v for k, v in fields.items() if v != "missing"}
+    state_session.add_all([
+        state_row(vc, moid, "storage.mount", value, entity_type="HostSystem", element="datastore-1")
+        for moid, value in values.items()
+    ])
+    await state_session.flush()
+
+    async def agrees(recording):
+        body = (await get_host_attention(state_client, vc)).json()
+        listed = {item["entity_moid"] for item in body["items"]}
+        rows = {moid: judge_mount_row(value) for moid, value in values.items()}
+        assert listed == {
+            moid for moid, row in rows.items()
+            if judge_mount_inaccessible(
+                recording,
+                inaccessible=int(row is StateJudgement.MET),
+                unknown=int(row is StateJudgement.UNKNOWN),
+            ) is StateJudgement.MET
+        }
+        return listed
+
+    assert await agrees("not_recorded") == {"h-01"}
+    await mount_recorded(state_session, vc)
+    assert await agrees("ok") == {"h-01"}
+    state_settings.storage_mount_enabled = False
+    assert await agrees("disabled") == set()
+
+
 MOUNTS = "/api/inventory/storage/mounts"
 
 
