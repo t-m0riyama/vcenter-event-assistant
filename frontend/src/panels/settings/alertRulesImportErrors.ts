@@ -15,6 +15,12 @@ const CONDITIONS_MESSAGE = 'conditions には、状態のアラートの条件�
 const CONDITIONS_RULE_TYPE_MESSAGE =
   'conditions はホストの状態（entity_state）のルールだけに指定できます。ほかの種類のルールからは conditions を消してください。'
 
+const EXPIRY_DAYS_MESSAGE = 'expiry_days（期限の何日前から知らせるか）は 1〜3650 の整数で指定してください。'
+const EXPIRY_DAYS_RULE_TYPE_MESSAGE =
+  'expiry_days はホストの状態（entity_state）のルールだけに指定できます。ほかの種類のルールからは expiry_days を消してください。'
+const EXPIRY_DAYS_UNUSED_MESSAGE =
+  'expiry_days は、証明書かライセンスの期限の条件（host_certificate・vcenter_certificate・license）があるルールだけに指定できます。'
+
 const unknownConditionsMessage = (ids: string) => `このサーバーで使えない状態の条件が指定されています（${ids}）。`
 
 /** 理由のあるルール（「3 件目のルール「名前」: 」）。名前は、ファイルの検証が添えたときだけ書く。ルールの理由でなければ空。 */
@@ -77,6 +83,10 @@ export function describeAlertRulesZodIssues(issues: readonly ZodIssue[]): string
     }
     return first.message === 'conditions_rule_type' ? CONDITIONS_RULE_TYPE_MESSAGE : CONDITIONS_MESSAGE
   }
+  if (pathArr.includes('expiry_days')) {
+    if (first.message === 'expiry_days_unused') return EXPIRY_DAYS_UNUSED_MESSAGE
+    return first.message === 'expiry_days_rule_type' ? EXPIRY_DAYS_RULE_TYPE_MESSAGE : EXPIRY_DAYS_MESSAGE
+  }
   if (pathArr.includes('cooldown_minutes')) {
     return 'cooldown_minutes は 1 以上の整数で指定してください。'
   }
@@ -106,6 +116,8 @@ export function formatAlertRulesImportApiError(err: unknown): string {
       // 状態のアラート（Issue #576）。文は tests/test_entity_state_alert_flow.py で固定している。
       if (detailText?.includes('config.conditions must be')) return CONDITIONS_MESSAGE
       if (detailText?.includes('config.conditions is only for entity_state')) return CONDITIONS_RULE_TYPE_MESSAGE
+      if (detailText?.includes('config.expiry_days must be')) return EXPIRY_DAYS_MESSAGE
+      if (detailText?.includes('config.expiry_days is only for entity_state')) return EXPIRY_DAYS_RULE_TYPE_MESSAGE
       const unknownCondition = detailText?.match(/unknown entity_state conditions: ([^/]+)/)?.[1]?.trim()
       if (unknownCondition) return unknownConditionsMessage(unknownCondition)
       const extraKey = detailText?.match(/entity_state config does not accept: ([^/]+)/)?.[1]?.trim()

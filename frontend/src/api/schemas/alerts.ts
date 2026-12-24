@@ -4,7 +4,12 @@ import { z } from 'zod'
 const alertRuleTypeSchema = z.enum(['event_score', 'metric_threshold', 'event_pattern', 'entity_state'])
 
 /** 状態のアラート（`entity_state`）の条件。サーバーの `STATE_CONDITIONS`（`entity_state_judgement.py`）と揃える。 */
-export const ENTITY_STATE_CONDITIONS = ['time_skew', 'ntp_no_servers', 'ntp_not_running', 'mount_inaccessible'] as const
+export const ENTITY_STATE_CONDITIONS = [
+  'time_skew', 'ntp_no_servers', 'ntp_not_running', 'mount_inaccessible',
+  'host_certificate', 'vcenter_certificate', 'license',
+] as const
+/** 期限の条件。期限の何日前から知らせるか（`expiry_days`）は、これがあるルールだけに指定できる。 */
+const EXPIRY_CONDITIONS: readonly string[] = ['host_certificate', 'vcenter_certificate', 'license']
 
 export const alertRuleConfigSchema = z.record(z.string(), z.unknown())
 
@@ -95,7 +100,7 @@ const alertRulesFileShape = z
   }))
 
 /**
- * 読み込むファイル。送る前に、アラートの分け方（`key_by`）と状態の条件（`conditions`。どちらも Issue #576）も
+ * 読み込むファイル。送る前に、アラートの分け方（`key_by`）と状態の条件（`conditions`・`expiry_days`。どれも Issue #576）も
  * サーバーと同じ規則で確かめる。
  */
 export const alertRulesFileSchema = alertRulesFileShape.superRefine((file, ctx) => {
@@ -106,7 +111,15 @@ export const alertRulesFileSchema = alertRulesFileShape.superRefine((file, ctx) 
       if (rule_type !== 'event_score') report('key_by', 'key_by_rule_type')
       else if (config.key_by !== 'event_type' && config.key_by !== 'entity') report('key_by', 'key_by')
     }
-    const { conditions } = config
+    const { conditions, expiry_days: days } = config
+    if ('expiry_days' in config) {
+      if (rule_type !== 'entity_state') report('expiry_days', 'expiry_days_rule_type')
+      else if (Array.isArray(conditions) && !conditions.some((id) => EXPIRY_CONDITIONS.includes(id))) {
+        report('expiry_days', 'expiry_days_unused')
+      } else if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > 3650) {
+        report('expiry_days', 'expiry_days')
+      }
+    }
     if (rule_type !== 'entity_state') {
       if ('conditions' in config) report('conditions', 'conditions_rule_type')
     } else if (

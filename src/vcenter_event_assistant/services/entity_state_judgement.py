@@ -6,6 +6,7 @@
 
 - 受け取るのは値だけで、DB も設定も読まない。アラートのモジュールからは状態の表を読むモジュールを import
   できない（``tests/test_storage_nfs_not_exported.py``）ので、判定だけをここに分けた。
+- 期限（``judge_expiry``）は、今の時刻と日数も受け取る。期限の一覧（``GET /api/inventory/attention/expirations``）も同じ関数を使う。
 - 値が古いか（持ち越し、同期の停止）は見ない。一覧は、持ち越した値でも理由を出すためである。アラートで
   古い値を不明とするのは呼ぶ側で、値の代わりに None を渡す（マウントの持ち越した行は、不明の行として
   数える。ジョブそのものが止まっているときは ``judge_mount_inaccessible`` の説明を見る）。
@@ -14,16 +15,28 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from enum import Enum
-from typing import Any, Literal, NoReturn
+from typing import Any, Literal, NoReturn, cast
+
+from vcenter_event_assistant.auth.timeutil import as_utc
 
 RecordingStatus = Literal["disabled", "not_recorded", "ok"]
 StateValue = dict[str, Any] | None
 
-# 状態のアラートの条件の ID。評価できるものだけを並べる（API はここに無い ID を断る。期限とセンサーは後の PR で足す）。
+# 状態のアラートの条件の ID。評価できるものだけを並べる（API はここに無い ID を断る。センサーは後の PR で足す）。
 TIME_CONDITIONS = ("time_skew", "ntp_no_servers", "ntp_not_running")
 MOUNT_CONDITION = "mount_inaccessible"
-STATE_CONDITIONS = (*TIME_CONDITIONS, MOUNT_CONDITION)
+LICENSE_CONDITION = "license"
+EXPIRY_CONDITIONS = ("host_certificate", "vcenter_certificate", LICENSE_CONDITION)
+STATE_CONDITIONS = (*TIME_CONDITIONS, MOUNT_CONDITION, *EXPIRY_CONDITIONS)
+
+# 期限の段。後ろほど進んでいる。
+ExpiryStage = Literal["expiring", "expired"]
+EXPIRY_STAGES: tuple[ExpiryStage, ...] = ("expiring", "expired")
+# 期限の何日前から「近い」とするか。上限は INVENTORY_STATE_EXPIRY_WARN_DAYS と、期限の一覧の days と同じ。
+MAX_EXPIRY_DAYS = 3650
 
 
 class StateJudgement(Enum):
@@ -145,3 +158,72 @@ def judge_mount_inaccessible(
     if recording != "ok" or unknown or not vcenter_rows:
         return StateJudgement.UNKNOWN
     return StateJudgement.NOT_MET
+
+
+def is_expiry_days(value: object) -> bool:
+    return type(value) is int and 1 <= value <= MAX_EXPIRY_DAYS
+
+
+def parse_time(text: str | None) -> datetime | None:
+    if text is None:
+        return None
+    try:
+        return as_utc(datetime.fromisoformat(text))
+    except (ValueError, OverflowError):
+        return None
+
+
+def expiry_state(expires_at: datetime, now: datetime, warn_days: int) -> tuple[int, ExpiryStage | None]:
+    """期限までの日数と段（使うたびに今の時刻で計算する。保存しない）。
+
+    - 日数は ``(expires_at - now)`` を 24 時間で切り捨てる（暦日ではない。時刻帯に依らない）。
+      切れる前の最後の 24 時間は 0、切れた直後から -1。
+    - ``now > expires_at`` なら ``expired``（``notAfter`` の時刻ちょうどまでは有効）。
+    - ``expires_at - now <= warn_days 日`` なら ``expiring``。それより先は None（一覧に出さない）。
+    """
+    left = as_utc(expires_at) - as_utc(now)
+    days_left = left // timedelta(days=1)
+    if left < timedelta(0):
+        return days_left, "expired"
+    if left <= timedelta(days=warn_days):
+        return days_left, "expiring"
+    return days_left, None
+
+
+@dataclass(frozen=True)
+class ExpiryJudgement:
+    judgement: StateJudgement
+    # 該当のときだけ。
+    stage: ExpiryStage | None = None
+    # 期限と残りの日数。該当でも、vCenter の判定だけで決めたときは None。
+    expires_at: datetime | None = None
+    days_left: int | None = None
+
+
+def expiry_date(condition: str, value: StateValue) -> datetime | None:
+    """記録した期限の時刻。期限が無いか、読めなければ None。"""
+    if condition != LICENSE_CONDITION:
+        return parse_time(text_field(value, "not_after"))
+    return parse_time(text_field(value, "expires_at")) if text_field(value, "expiration") == "date" else None
+
+
+def judge_expiry(condition: str, value: StateValue, now: datetime, warn_days: int) -> ExpiryJudgement:
+    """証明書かライセンス（``EXPIRY_CONDITIONS``）の期限が近いか、切れたか。
+
+    期限があれば、期限と日数だけで決める（vCenter の ``status`` は使わない。vCenter の ``expiring`` は既定で 240 日前からで、
+    別の基準のため）。ホストの証明書で期限が無く、vCenter が ``expired``・``expiring`` と判定しているものは、取りこぼさない
+    よう該当にする（このとき ``expires_at`` は None）。期限の無いライセンス（``none``）は非該当、読めないもの
+    （``unreadable``、型違い）は不明。収集は、ライセンスの中身が返らなかった割り当ても ``none`` と記録するので、名前も
+    エディションも無ければ不明にする。
+    """
+    expires_at = expiry_date(condition, value)
+    if expires_at is not None:
+        days_left, stage = expiry_state(expires_at, now, warn_days)
+        return ExpiryJudgement(_judge(stage is not None), stage, expires_at, days_left)
+    if condition == LICENSE_CONDITION and text_field(value, "expiration") == "none":
+        known = text_field(value, "license_name") or text_field(value, "edition_key")
+        return ExpiryJudgement(StateJudgement.NOT_MET if known else StateJudgement.UNKNOWN)
+    status = text_field(value, "status") if condition == "host_certificate" else None
+    if status in EXPIRY_STAGES:
+        return ExpiryJudgement(StateJudgement.MET, cast(ExpiryStage, status))
+    return ExpiryJudgement(StateJudgement.UNKNOWN)

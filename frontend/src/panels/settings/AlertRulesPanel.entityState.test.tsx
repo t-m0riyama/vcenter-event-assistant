@@ -53,6 +53,17 @@ describe('状態のアラートの最小の画面（Issue #576 の PR C1b）', (
     expect(summary).toHaveTextContent('ホストの時刻のずれ、届かないマウント、future_condition')
   })
 
+  it('期限の条件の名前を出し、名前を変えても日数を消さない', async () => {
+    const config = { conditions: ['host_certificate', 'vcenter_certificate', 'license'], expiry_days: 14 }
+    const patches = serve([{ ...STATE, config }])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    const { summary, edit } = await openRow('State')
+    expect(summary).toHaveTextContent('ホストの証明書の期限、vCenter の証明書の期限、ライセンスの期限')
+    fireEvent.change(edit.getByLabelText('State のルール名'), { target: { value: 'State 2' } })
+    fireEvent.click(edit.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(patches()).toEqual([{ revision, name: 'State 2' }]))
+  })
+
   it('追加の選択肢には出さない', async () => {
     serve([STATE])
     render(<AlertRulesPanel onError={vi.fn()} />)
@@ -82,6 +93,15 @@ describe('状態のアラートの最小の画面（Issue #576 の PR C1b）', (
 
   it('ほかの種類に残った conditions は、設定を送るときに外す', async () => {
     const patches = serve([SCORE])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    const { edit } = await openRow('Score')
+    fireEvent.change(edit.getByLabelText('Score のしきい値'), { target: { value: '70' } })
+    fireEvent.click(edit.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(patches()).toEqual([{ revision, config: { threshold: 70 } }]))
+  })
+
+  it('ほかの種類に残った expiry_days も、設定を送るときに外す', async () => {
+    const patches = serve([{ ...SCORE, config: { threshold: 60, expiry_days: 30 } }])
     render(<AlertRulesPanel onError={vi.fn()} />)
     const { edit } = await openRow('Score')
     fireEvent.change(edit.getByLabelText('Score のしきい値'), { target: { value: '70' } })

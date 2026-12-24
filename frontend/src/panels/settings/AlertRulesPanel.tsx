@@ -95,6 +95,9 @@ const STATE_CONDITION_LABELS: Record<(typeof ENTITY_STATE_CONDITIONS)[number], s
   ntp_no_servers: 'NTP サーバーの設定なし',
   ntp_not_running: 'NTP サービスの停止',
   mount_inaccessible: '届かないマウント',
+  host_certificate: 'ホストの証明書の期限',
+  vcenter_certificate: 'vCenter の証明書の期限',
+  license: 'ライセンスの期限',
 }
 
 function stateConditionsText(conditions: unknown): string {
@@ -546,7 +549,10 @@ export function AlertRulesPanel({
     // key_by（Issue #576 の PR B2b）も同じ。前の版で入った使えない値と、イベントスコア以外の種類の key_by を外す。
     if (!hasUsableKeyBy(rule)) delete nextConfig.key_by
     // 状態の条件も、ほかの種類に残っていると 422 になる。
-    if (rule.rule_type !== 'entity_state') delete nextConfig.conditions
+    if (rule.rule_type !== 'entity_state') {
+      delete nextConfig.conditions
+      delete nextConfig.expiry_days
+    }
     // 変えたときだけ送る（上で使えない値を外した後に入れる）。種別ごとに戻したときは、新規作成と同じくキーを消す。
     if (rule.rule_type === 'event_score' && edits.key_by !== undefined) {
       if (edits.key_by === 'entity') nextConfig.key_by = 'entity'

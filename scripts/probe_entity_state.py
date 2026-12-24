@@ -61,7 +61,7 @@ from vcenter_event_assistant.collectors.inventory_config import (
     PropertyRow,
     read_overview,
 )
-from vcenter_event_assistant.services.entity_state_views import expiry_state
+from vcenter_event_assistant.services.entity_state_judgement import expiry_state
 from vcenter_event_assistant.settings import get_settings
 from vcenter_event_assistant.settings_binding import bind_settings
 

@@ -55,6 +55,8 @@ describe('状態のアラートのエラー（Issue #576 の PR C1b）', () => {
     ['entity_state config.conditions must be a non-empty array of strings', 'conditions には、状態のアラートの条件の ID を 1 つ以上の配列で指定してください。'],
     ['config.conditions is only for entity_state rules', 'conditions はホストの状態（entity_state）のルールだけに指定できます。ほかの種類のルールからは conditions を消してください。'],
     ['unknown entity_state conditions: license, sensor', 'このサーバーで使えない状態の条件が指定されています（license, sensor）。'],
+    ['entity_state config.expiry_days must be an integer in 1..3650', 'expiry_days（期限の何日前から知らせるか）は 1〜3650 の整数で指定してください。'],
+    ['config.expiry_days is only for entity_state rules', 'expiry_days はホストの状態（entity_state）のルールだけに指定できます。ほかの種類のルールからは expiry_days を消してください。'],
     ['entity_state config does not accept: expiry_days', 'ホストの状態（entity_state）のルールでは使えない設定があります（expiry_days）。'],
   ])('HTTP 422 の詳細を日本語にする: %s', (detail, message) => {
     expect(formatAlertRulesImportApiError(new ApiError('m', 422, null, null, detail))).toBe(message)
@@ -95,6 +97,9 @@ describe('ファイルの検証のエラーに、どのルールかを書く（I
     [{ config: { conditions: ['time_skew'] } }, '2 件目のルール「Bad」: conditions はホストの状態（entity_state）のルールだけ'],
     [{ rule_type: 'entity_state', config: { conditions: [] } }, '2 件目のルール「Bad」: conditions には、状態のアラートの条件の ID を'],
     [{ rule_type: 'entity_state', config: { conditions: ['time_skew', 'sensor', 'x'] } }, '2 件目のルール「Bad」: このサーバーで使えない状態の条件が指定されています（sensor, x）。'],
+    [{ rule_type: 'entity_state', config: { conditions: ['license'], expiry_days: 0 } }, '2 件目のルール「Bad」: expiry_days（期限の何日前から知らせるか）は 1〜3650'],
+    [{ rule_type: 'entity_state', config: { conditions: ['time_skew'], expiry_days: 30 } }, '2 件目のルール「Bad」: expiry_days は、証明書かライセンスの期限の条件'],
+    [{ config: { expiry_days: 30 } }, '2 件目のルール「Bad」: expiry_days はホストの状態（entity_state）のルールだけ'],
     [{ config: { grouping: 'shared' } }, '2 件目のルール「Bad」: grouping は障害パターン'],
     [{ rule_type: 'event_pattern', config: { cooldown_minutes: 0 } }, '2 件目のルール「Bad」: cooldown_minutes は'],
     [{ name: 'First' }, '2 件目のルール「First」: ファイル内で同じルール名'],

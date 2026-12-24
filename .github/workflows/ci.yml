@@ -325,6 +325,7 @@ jobs:
           tests/services/alerting/test_notify_rules.py
           tests/services/alerting/test_event_score_by_entity.py
           tests/services/alerting/test_entity_state_alerts.py
+          tests/services/alerting/test_entity_state_expiry_alerts.py
           tests/test_inventory_api.py tests/test_entities_api.py tests/test_entity_events_api.py
           tests/test_global_search_api.py
           tests/services/test_inventory_config.py tests/services/test_entity_state.py

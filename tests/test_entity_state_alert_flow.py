@@ -213,9 +213,15 @@ MUST_BE_ARRAY = "entity_state config.conditions must be a non-empty array of str
     ("entity_state", {"conditions": CONDITIONS, "capture_evidence": True}, None),
     *(("entity_state", {"conditions": value}, MUST_BE_ARRAY) for value in ([], None, "time_skew", {}, [1], [["time_skew"]])),
     ("entity_state", {}, MUST_BE_ARRAY),
-    # 後の PR（C2・C4）で足す条件は、評価できるまで受け付けない
-    *(("entity_state", {"conditions": ["time_skew", value]}, f"unknown entity_state conditions: {value}") for value in (
-        "host_certificate", "vcenter_certificate", "license", "sensor",
+    # 後の PR（C4）で足す条件は、評価できるまで受け付けない
+    ("entity_state", {"conditions": ["time_skew", "sensor"]}, "unknown entity_state conditions: sensor"),
+    # 期限の日数（PR C2）。期限の条件が無ければ効かないので、下の「受け付けない項目」と同じに断る
+    ("entity_state", {"conditions": ["host_certificate", "vcenter_certificate", "license"]}, None),
+    *(("entity_state", {"conditions": ["time_skew", "license"], "expiry_days": days}, None) for days in (1, 3650)),
+    *(("entity_state", {"conditions": ["license"], "expiry_days": days}, "entity_state config.expiry_days must be an integer in 1..3650")
+      for days in (0, 3651, -1, 30.0, "30", True, None)),
+    *((kind, {**config, "expiry_days": 30}, "config.expiry_days is only for entity_state rules") for kind, config in (
+        ("event_score", {"threshold": 60}), ("metric_threshold", {"metric_key": "x", "threshold": 1}), ("event_pattern", {}),
     )),
     *(("entity_state", {"conditions": ["time_skew"], key: value}, f"entity_state config does not accept: {key}") for key, value in (
         ("expiry_days", 30), ("sensor_level", "red"), ("threshold", 60), ("cooldown_minutes", 10),
