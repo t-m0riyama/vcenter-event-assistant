@@ -7,6 +7,7 @@ vCenter とイベントの種別の組ごとに 1 行を持つ。今の時間帯
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone, tzinfo
 from time import perf_counter
@@ -34,6 +35,7 @@ from vcenter_event_assistant.services.alerting.notify_rules import (
 from vcenter_event_assistant.services.baseline.compare import (
     UnusualEventType,
     UnusualEventTypes,
+    collectors_of_types,
     read_unusual_event_types,
 )
 from vcenter_event_assistant.services.baseline.hours import HOUR
@@ -50,6 +52,13 @@ _UNKNOWN_LIMIT = timedelta(hours=2)
 _PROCESS_STARTED_AT = datetime.now(timezone.utc)
 # ルールの ID →（版、評価を終えた時刻）。``AlertEvaluator`` は毎回作り直されるので、ここに持つ。
 _last_evaluations: dict[int, tuple[UUID, datetime]] = {}
+# 集計のジョブと重なって値がそろわないときの待ち。0.5 秒から倍にし、合計は、この秒数と評価の間隔の半分の短いほうまで。
+_FIRST_PAUSE_SECONDS = 0.5
+_MAX_WAIT_SECONDS = 30.0
+_sleep = asyncio.sleep
+# ルールの ID → 値がそろわなかった評価が続いた回数。この回数から WARNING にする。
+_unsettled: dict[int, int] = {}
+_UNSETTLED_WARNING = 3
 
 
 def _excluded_types(rule: AlertRule) -> set[str]:
@@ -88,24 +97,36 @@ def _is_own_row(state: AlertState) -> bool:
     )
 
 
-def _is_collecting(collector_id: str) -> bool:
-    """イベントのコレクタが、時間帯ごとに取った記録を付けうるか。無効にした・外したものと、間隔が 1 時間を超えるものは除く。"""
+def _interval_of(collector_id: str) -> timedelta | None:
+    """コレクタの収集の間隔。無効にした・外したものは None。"""
     try:
         registration = get_collector_registry().get(collector_id)
-    except RuntimeError:  # アプリの外（一覧がまだ無い）。取った記録の新しさだけで決める
-        return True
+    except RuntimeError:  # アプリの外（一覧がまだ無い）。短い間隔とみなし、取った記録の新しさだけで決める
+        return timedelta(0)
     if registration is None or registration.status == "disabled":
-        return False
-    return registration.config is None or registration.config.interval_seconds <= HOUR.total_seconds()
+        return None
+    return timedelta(seconds=registration.config.interval_seconds) if registration.config else timedelta(0)
 
 
-async def _judge(deps: AlertEvaluationDeps, session: AsyncSession, now: datetime) -> UnusualEventTypes:
-    """平常との比較の判定。除く種別のほかはどのルールでも同じなので、1 回の評価の中で使い回す。"""
-    if "baseline_unusual" not in deps.shared:
-        deps.shared["baseline_unusual"] = await read_unusual_event_types(
-            session, deps.settings, now=now, is_collecting=_is_collecting,
-        )
-    return deps.shared["baseline_unusual"]
+async def _judge(deps: AlertEvaluationDeps, now: datetime) -> UnusualEventTypes | None:
+    """平常との比較の判定。集計と重なって値がそろわなければ、間をおいて読み直し、それでもだめなら None。
+
+    除く種別のほかはどのルールでも同じなので、1 回の評価の中で使い回す（そろわなかったことも。ルールごとに待たない）。待つ間は、
+    トランザクションを開いたままにしない。
+    """
+    if "baseline_unusual" in deps.shared:
+        return deps.shared["baseline_unusual"]
+    limit = min(_MAX_WAIT_SECONDS, deps.settings.alert_eval_interval_seconds / 2)
+    waited, pause = 0.0, _FIRST_PAUSE_SECONDS
+    while True:
+        async with session_scope(settings=deps.settings) as session:
+            seen = await read_unusual_event_types(session, deps.settings, now=now, interval_of=_interval_of)
+        if seen is not None or waited >= limit:
+            deps.shared["baseline_unusual"] = seen
+            return seen
+        pause = min(pause, limit - waited)
+        await _sleep(pause)
+        waited, pause = waited + pause, pause * 2
 
 
 async def evaluate_baseline_unusual_rule(deps: AlertEvaluationDeps, rule: AlertRule) -> tuple[int, int]:
@@ -116,45 +137,79 @@ async def evaluate_baseline_unusual_rule(deps: AlertEvaluationDeps, rule: AlertR
     if revision == rule.revision and timedelta(0) <= now - evaluated_at < EVALUATION_INTERVAL:
         return 0, 0
     started = perf_counter()
+    enabled = deps.settings.baseline_enabled
+    seen = await _judge(deps, now) if enabled else UnusualEventTypes({}, frozenset())
     async with session_scope(settings=deps.settings) as session:
-        units, firings, resolutions = await _evaluate(deps, session, rule, now)
+        units, firings, resolutions = await _evaluate(deps, session, rule, now, seen)
+    elapsed_ms = (perf_counter() - started) * 1000
+    if seen is None:
+        # 評価の時刻を進めず、次の評価のジョブでやり直す。
+        times = _unsettled[rule.id] = _unsettled.get(rule.id, 0) + 1
+        logger.log(
+            logging.WARNING if times >= _UNSETTLED_WARNING else logging.INFO,
+            "baseline alerts not judged: rollups kept changing rule_id=%s consecutive=%d resolutions=%d elapsed_ms=%d",
+            rule.id, times, resolutions, elapsed_ms,
+        )
+        return firings, resolutions
+    _unsettled.pop(rule.id, None)
     # 確定した後に進める。失敗した回は、次の評価のジョブでやり直す。
     _last_evaluations[rule.id] = (rule.revision, now)
     logger.info(
         "baseline alerts evaluated rule_id=%s unusual=%d firings=%d resolutions=%d elapsed_ms=%d",
-        rule.id, units, firings, resolutions, (perf_counter() - started) * 1000,
+        rule.id, units, firings, resolutions, elapsed_ms,
     )
     return firings, resolutions
 
 
 async def _evaluate(
-    deps: AlertEvaluationDeps, session: AsyncSession, rule: AlertRule, now: datetime,
+    deps: AlertEvaluationDeps, session: AsyncSession, rule: AlertRule, now: datetime, seen: UnusualEventTypes | None,
 ) -> tuple[int, int, int]:
+    """``seen`` が None（値がそろわない）なら、対象から外れた行を閉じるだけにする。"""
     excluded = _excluded_types(rule)
-    seen = UnusualEventTypes({}, frozenset(), now)
     names: dict[UUID, str] = {}
     if deps.settings.baseline_enabled:
-        seen = await _judge(deps, session, now)
         names = dict((await session.execute(
             select(VCenter.id, VCenter.name).where(VCenter.is_enabled.is_(True))
         )).tuples().all())
     units = {
         entity_condition_context_key(vcenter_id, None, event_type): (vcenter_id, event_type, hit)
-        for (vcenter_id, event_type), hit in seen.found.items()
+        for (vcenter_id, event_type), hit in (seen.found if seen else {}).items()
         if vcenter_id in names and event_type not in excluded
     }
     states = await read_rule_states(session, rule, units)
 
+    def judged_at(state: AlertState) -> datetime:
+        return as_utc(state.last_judged_at or state.fired_at)
+
+    def in_scope(state: AlertState) -> bool:
+        return _is_own_row(state) and state.vcenter_id in names and state.condition not in excluded
+
+    # 多くない行と、間があいた行だけ、種別を出したコレクタを調べる。最後に判定できたときの窓（2 つの時間帯）には、必ずある。
+    open_rows = [
+        state for key, state in states.items()
+        if state.state == "firing" and in_scope(state) and (key not in units or now - judged_at(state) >= _UNKNOWN_LIMIT)
+    ] if seen else []
+    collectors = await collectors_of_types(
+        session, {(state.vcenter_id, state.condition) for state in open_rows if state.vcenter_id and state.condition},
+        since=min(judged_at(state) for state in open_rows) - _UNKNOWN_LIMIT,
+    ) if open_rows else {}
+    intervals = {collector: _interval_of(collector) for found in collectors.values() for collector in found}
+    slow = {collector: interval for collector, interval in intervals.items() if interval is not None and interval > HOUR}
+
     def is_over(key: str, state: AlertState) -> bool:
-        if not _is_own_row(state) or state.vcenter_id not in names or state.condition in excluded:
+        if not in_scope(state):
             return True  # 判定の対象から外れた行。まだ多いままでも閉じる
-        last_judged_at = as_utc(state.last_judged_at or state.fired_at)
+        if seen is None or state.vcenter_id is None or state.condition is None:
+            return False
+        sources = collectors.get((state.vcenter_id, state.condition), set())
+        # 間隔の長いコレクタの種別は、次に届くまでの分も待つ。待たないと、続いている異常を取り込みのたびに知らせる。
+        limit = _UNKNOWN_LIMIT + max((slow[name] for name in sources if name in slow), default=timedelta(0))
         if key in units:
             # 間があきすぎた行は閉じて、下で新しい発火として知らせる（止めていた間に終わった異常の続きとみなすと、見逃す）。
-            return now - last_judged_at >= _UNKNOWN_LIMIT
-        if state.vcenter_id in seen.judged and (state.vcenter_id, state.condition) not in seen.undecided:
+            return now - judged_at(state) >= limit
+        if seen.is_usual(state.vcenter_id, state.condition, sources, slow):
             return True
-        return now - max(last_judged_at, _PROCESS_STARTED_AT) >= _UNKNOWN_LIMIT
+        return now - max(judged_at(state), _PROCESS_STARTED_AT) >= limit
 
     # 解消を先にする（「ほかに N 件が発火しています」に、この評価で閉じる行を数えない）。
     resolutions = await close_rows_silently(deps, session, rule, [row for key, row in states.items() if is_over(key, row)])
@@ -166,7 +221,7 @@ async def _evaluate(
         # 解消した行を使い直すときも、対象の列を全部入れ直す。
         observed = {
             "vcenter_id": vcenter_id, "entity_moid": None, "entity_name": None, "condition": event_type, "stage": None,
-            "resource_label": names[vcenter_id], "last_judged_at": seen.judged_at,
+            "resource_label": names[vcenter_id], "last_judged_at": now,
         }
         if state.state == "firing":
             await write_state(session, state, observed)

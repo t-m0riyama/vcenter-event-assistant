@@ -107,6 +107,8 @@ class AlertEvaluator:
             rules = res.scalars().all()
 
         summary.rules_enabled = len(rules)
+        # 平常との比較は、集計のジョブが終わるのを待つことがある。ほかのルールを待たせないよう、最後に評価する。
+        rules = sorted(rules, key=lambda rule: rule.rule_type == "baseline_unusual")
         shared: dict[str, Any] = {}
         for rule in rules:
             deps = AlertEvaluationDeps(
