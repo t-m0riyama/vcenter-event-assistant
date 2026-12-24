@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '../../api'
 import { sameStateValues } from './alertRuleDrafts'
-import { expiryDaysText, sameExpiryDays, setStateConfig, stateErrors, stateServerErrors, stateSummary, storedConditions } from './alertRuleStates'
+import { dropUnusedStateKeys, expiryDaysText, sameExpiryDays, sensorLevelOf, setStateConfig, stateErrors, stateServerErrors, stateSummary, storedConditions } from './alertRuleStates'
 
-const states = (conditions: string[], expiry_days = '') => ({ conditions, expiry_days })
+const states = (conditions: string[], expiry_days = '', sensor_level: 'red' | 'yellow' = 'red') => ({ conditions, expiry_days, sensor_level })
 const RANGE = /^1〜3650 の整数（日）で入力してください。/
 
 describe('状態と期限のルールの条件と日数（Issue #576 の C3）', () => {
@@ -50,7 +50,39 @@ describe('状態と期限のルールの条件と日数（Issue #576 の C3）',
     expect(sameExpiryDays('"30"', '30')).toBe(false)
   })
 
+  it.each([[undefined, 'red'], ['red', 'red'], ['yellow', 'yellow'], ['green', 'red'], [['yellow'], 'red'], [null, 'red']])(
+    '保存されている重さ %j は %s として出す（評価と同じ）', (value, level) => {
+      expect(sensorLevelOf(value)).toBe(level)
+    },
+  )
+
+  it.each([
+    ['黄にする', {}, 'yellow', { sensor_level: 'yellow' }],
+    ['赤だけは送らない', {}, 'red', {}],
+    ['黄から戻すとキーを消す', { sensor_level: 'yellow' }, 'red', {}],
+    ['触っていない赤は残す', { sensor_level: 'red' }, 'red', { sensor_level: 'red' }],
+    ['使えない値は外す', { sensor_level: 'green' }, 'red', {}],
+  ] as const)('重さを設定に入れる: %s', (_name, config, level, sent) => {
+    expect(setStateConfig(config, states(['sensor'], '', level))).toEqual({ conditions: ['sensor'], ...sent })
+    // センサーの条件が無ければ、欄が出ないので送らない。
+    expect(setStateConfig(config, states(['time_skew'], '', level))).toEqual({ conditions: ['time_skew'] })
+  })
+
+  it('効かない日数と重さを外す', () => {
+    const config = { expiry_days: 14, sensor_level: 'yellow' }
+    expect(dropUnusedStateKeys(config, ['sensor', 'license'])).toEqual(config)
+    expect(dropUnusedStateKeys(config, ['license'])).toEqual({ expiry_days: 14 })
+    expect(dropUnusedStateKeys(config, ['sensor'])).toEqual({ sensor_level: 'yellow' })
+  })
+
+  it('重さは、センサーの条件があるときだけ比べる', () => {
+    expect(sameStateValues(states(['sensor']), states(['sensor'], '', 'yellow'))).toBe(false)
+    expect(sameStateValues(states(['time_skew']), states(['time_skew'], '', 'yellow'))).toBe(true)
+  })
+
   it('一覧の文', () => {
+    expect(stateSummary({ conditions: ['sensor', 'time_skew'] })).toBe('センサーの異常、ホストの時刻のずれ')
+    expect(stateSummary({ conditions: ['sensor', 'time_skew'], sensor_level: 'yellow' })).toBe('センサーの異常（黄も）、ホストの時刻のずれ')
     expect(stateSummary({ conditions: ['time_skew', 'x'] })).toBe('ホストの時刻のずれ、x')
     expect(stateSummary({ conditions: ['license'] })).toBe('ライセンスの期限')
     expect(stateSummary({ conditions: ['license'], expiry_days: 14 })).toBe('期限の 14 日前から・ライセンスの期限')
@@ -64,6 +96,7 @@ describe('状態と期限のルールの条件と日数（Issue #576 の C3）',
     [422, 'entity_state config.conditions must be a non-empty array of strings', { conditions: '条件を 1 つ以上選んでください。' }],
     [422, 'entity_state config.expiry_days must be an integer in 1..3650', { expiry_days: expect.stringMatching(RANGE) }],
     [422, 'entity_state config does not accept: sensor_level', { conditions: expect.stringContaining('（sensor_level）') }],
+    [422, 'entity_state config.sensor_level must be "red" or "yellow"', { sensor_level: 'サーバーが受け付けない重さです。選び直してください。' }],
     [422, 'config.key_by is only for event_score rules', null],
     [409, 'unknown entity_state conditions: x', null],
   ])('%i「%s」を欄の理由にする', (status, detail, errors) => {

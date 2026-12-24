@@ -210,6 +210,17 @@ describe('状態の条件（conditions。Issue #576 の PR C1b）', () => {
     expect(alertRulesFileSchema.parse(payload).rules[0].config).toEqual(config)
   })
 
+  it.each([{}, { sensor_level: 'red' }, { sensor_level: 'yellow' }])('センサーの条件と重さを往復させる: %j', (level) => {
+    const config = { conditions: ['sensor'], ...level }
+    const payload = JSON.parse(JSON.stringify(buildAlertRulesExportPayload([row(config)])))
+    expect(alertRulesFileSchema.parse(payload).rules[0].config).toEqual(config)
+  })
+
+  it.each(['green', 'Red', '', 1, null, ['red']])('使えない重さ %j は読み込まない', (sensor_level) => {
+    const result = alertRulesFileSchema.safeParse(file(entry({ conditions: ['sensor'], sensor_level })))
+    expect(result.error?.issues).toMatchObject([{ message: 'sensor_level', path: ['rules', 0, 'config', 'sensor_level'] }])
+  })
+
   it.each([0, 3651, 1.5, '30', true, null])('使えない日数 %j は読み込まない', (expiry_days) => {
     const result = alertRulesFileSchema.safeParse(file(entry({ conditions: ['license'], expiry_days })))
     expect(result.error?.issues).toMatchObject([{ message: 'expiry_days', path: ['rules', 0, 'config', 'expiry_days'] }])
@@ -223,9 +234,9 @@ describe('状態の条件（conditions。Issue #576 の PR C1b）', () => {
   )
 
   it('使えない ID は、重ねずに全部を挙げる', () => {
-    const result = alertRulesFileSchema.safeParse(file(entry({ conditions: ['sensor', 'time_skew', 'x', 'sensor'] })))
+    const result = alertRulesFileSchema.safeParse(file(entry({ conditions: ['future', 'time_skew', 'x', 'future'] })))
     expect(result.error?.issues).toMatchObject([
-      { message: 'conditions_unknown', path: ['rules', 0, 'config', 'conditions'], params: { unknown: 'sensor, x' } },
+      { message: 'conditions_unknown', path: ['rules', 0, 'config', 'conditions'], params: { unknown: 'future, x' } },
     ])
   })
 

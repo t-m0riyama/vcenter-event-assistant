@@ -8,6 +8,8 @@ it.each([
   [{ ...row, stage: 'expiring' }, 'ライセンスの期限（期限が近い）'],
   [{ ...row, stage: 'expired' }, 'ライセンスの期限（期限切れ）'],
   [{ ...row, state: 'stale', stage: 'expired' }, 'ライセンスの期限（期限切れ）'],
+  [{ ...row, condition: 'sensor', stage: 'yellow' }, 'センサーの異常（黄）'],
+  [{ ...row, condition: 'sensor', stage: 'red' }, 'センサーの異常（赤）'],
   // 回復した行の段は、今の状態と読み違える。
   [{ ...row, state: 'resolved', stage: 'expired' }, 'ライセンスの期限'],
   [{ ...row, stage: 'future' }, 'ライセンスの期限'],

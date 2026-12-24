@@ -5,7 +5,7 @@ const alertRuleTypeSchema = z.enum(['event_score', 'metric_threshold', 'event_pa
 
 /** 状態と期限のルール（`entity_state`）の条件。サーバーの `STATE_CONDITIONS`（`entity_state_judgement.py`）と揃える。 */
 export const ENTITY_STATE_CONDITIONS = [
-  'time_skew', 'ntp_no_servers', 'ntp_not_running', 'mount_inaccessible',
+  'time_skew', 'ntp_no_servers', 'ntp_not_running', 'mount_inaccessible', 'sensor',
   'host_certificate', 'vcenter_certificate', 'license',
 ] as const
 /** 期限の条件。期限の何日前から知らせるか（`expiry_days`）は、これがあるルールだけに指定できる。 */
@@ -100,7 +100,7 @@ const alertRulesFileShape = z
   }))
 
 /**
- * 読み込むファイル。送る前に、アラートの分け方（`key_by`）と状態の条件（`conditions`・`expiry_days`。どれも Issue #576）も
+ * 読み込むファイル。送る前に、アラートの分け方（`key_by`）と状態の条件（`conditions`・`expiry_days`・`sensor_level`。どれも Issue #576）も
  * サーバーと同じ規則で確かめる。
  */
 export const alertRulesFileSchema = alertRulesFileShape.superRefine((file, ctx) => {
@@ -111,7 +111,7 @@ export const alertRulesFileSchema = alertRulesFileShape.superRefine((file, ctx) 
       if (rule_type !== 'event_score') report('key_by', 'key_by_rule_type')
       else if (config.key_by !== 'event_type' && config.key_by !== 'entity') report('key_by', 'key_by')
     }
-    const { conditions, expiry_days: days } = config
+    const { conditions, expiry_days: days, sensor_level: level } = config
     if ('expiry_days' in config) {
       if (rule_type !== 'entity_state') report('expiry_days', 'expiry_days_rule_type')
       else if (Array.isArray(conditions) && !conditions.some((id) => EXPIRY_CONDITIONS.includes(id))) {
@@ -119,6 +119,11 @@ export const alertRulesFileSchema = alertRulesFileShape.superRefine((file, ctx) 
       } else if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > 3650) {
         report('expiry_days', 'expiry_days')
       }
+    }
+    if ('sensor_level' in config) {
+      if (rule_type !== 'entity_state') report('sensor_level', 'sensor_level_rule_type')
+      else if (Array.isArray(conditions) && !conditions.includes('sensor')) report('sensor_level', 'sensor_level_unused')
+      else if (level !== 'red' && level !== 'yellow') report('sensor_level', 'sensor_level')
     }
     if (rule_type !== 'entity_state') {
       if ('conditions' in config) report('conditions', 'conditions_rule_type')

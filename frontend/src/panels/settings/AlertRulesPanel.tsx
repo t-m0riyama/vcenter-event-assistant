@@ -68,7 +68,7 @@ import { AlertRuleEvidenceField } from './AlertRuleEvidenceField'
 import { AlertRuleKeyByField } from './AlertRuleKeyByField'
 import { AlertRuleStateFields } from './AlertRuleStateFields'
 import {
-  hasExpiryCondition,
+  dropUnusedStateKeys,
   rejectedConditions,
   setStateConfig,
   STATE_FIELD_LABELS,
@@ -172,7 +172,7 @@ const CONFIG_FIELDS = [...DURATION_FIELDS, ...STATE_FIELDS] as const
 type ConfigField = DurationField | StateField
 type ConfigValues = DurationTexts & StateValues
 const CONFIG_FIELD_LABELS: Record<ConfigField, string> = { ...DURATION_LABELS, ...STATE_FIELD_LABELS }
-const NO_STATE: StateValues = { conditions: [], expiry_days: '' }
+const NO_STATE: StateValues = { conditions: [], expiry_days: '', sensor_level: 'red' }
 
 const ADD_FIELDS = ['name', 'metric_key', 'cooldown', 'threshold', ...CONFIG_FIELDS] as const
 type AddField = (typeof ADD_FIELDS)[number]
@@ -206,7 +206,7 @@ function validateAlertRuleAdd(input: {
 /** サーバーの理由を出してよいか（送った値のままか）。 */
 const sameConfigValues = (left: ConfigValues, right: ConfigValues) => (
   DURATION_FIELDS.every((field) => left[field] === right[field])
-  && left.expiry_days === right.expiry_days && samePatternIds(left.conditions, right.conditions)
+  && left.expiry_days === right.expiry_days && left.sensor_level === right.sensor_level && samePatternIds(left.conditions, right.conditions)
 )
 
 const configServerErrors = (error: unknown, values: ConfigValues): FieldErrors<ConfigField> | null => (
@@ -414,8 +414,9 @@ export function AlertRulesPanel({
         alert_level: newAlertLevel,
         config,
       }, undefined, timeoutSignal(ADD_TIMEOUT_MS))
-      // 条件を戻すと日数の欄が消える。そこにフォーカスがあれば、ルール名へ移す（ほかの場所からは奪わない）。
-      if (unchanged() && document.activeElement?.id === addErrors.fieldId('expiry_days')) {
+      // 条件を戻すと日数と重さの欄が消える。そこにフォーカスがあれば、ルール名へ移す（ほかの場所からは奪わない）。
+      const hidden = [addErrors.fieldId('expiry_days'), addErrors.fieldId('sensor_level')]
+      if (unchanged() && hidden.includes(document.activeElement?.id ?? '')) {
         document.getElementById(addErrors.fieldId('name'))?.focus()
       }
       // 応答を待つ間に打った値（次のルール）は消さない。
@@ -583,12 +584,13 @@ export function AlertRulesPanel({
     if (rule.rule_type !== 'entity_state') {
       delete nextConfig.conditions
       delete nextConfig.expiry_days
+      delete nextConfig.sensor_level
     } else {
       if (!sameStateValues(editValuesFromRule(rule), draft)) {
         nextConfig = setStateConfig(nextConfig, draft)
         configEdited = true
       }
-      if (!hasExpiryCondition(draft.conditions)) delete nextConfig.expiry_days
+      nextConfig = dropUnusedStateKeys(nextConfig, draft.conditions)
     }
     // 変えたときだけ送る（上で使えない値を外した後に入れる）。種別ごとに戻したときは、新規作成と同じくキーを消す。
     if (rule.rule_type === 'event_score' && edits.key_by !== undefined) {

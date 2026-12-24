@@ -54,9 +54,11 @@ describe('状態のアラートのエラー（Issue #576 の PR C1b）', () => {
   it.each([
     ['entity_state config.conditions must be a non-empty array of strings', 'conditions には、状態と期限（entity_state）の条件の ID を 1 つ以上の配列で指定してください。'],
     ['config.conditions is only for entity_state rules', 'conditions は状態と期限（entity_state）のルールだけに指定できます。ほかの種類のルールからは conditions を消してください。'],
-    ['unknown entity_state conditions: license, sensor', 'このサーバーで使えない条件が指定されています（license, sensor）。'],
+    ['unknown entity_state conditions: license, future', 'このサーバーで使えない条件が指定されています（license, future）。'],
     ['entity_state config.expiry_days must be an integer in 1..3650', 'expiry_days（期限の何日前から知らせるか）は 1〜3650 の整数で指定してください。'],
     ['config.expiry_days is only for entity_state rules', 'expiry_days は状態と期限（entity_state）のルールだけに指定できます。ほかの種類のルールからは expiry_days を消してください。'],
+    ['entity_state config.sensor_level must be "red" or "yellow"', 'sensor_level（知らせるセンサーの重さ）は "red"（赤だけ）か "yellow"（黄も）で指定してください。'],
+    ['config.sensor_level is only for entity_state rules', 'sensor_level は状態と期限（entity_state）のルールだけに指定できます。ほかの種類のルールからは sensor_level を消してください。'],
     ['entity_state config does not accept: expiry_days', '状態と期限（entity_state）のルールでは使えない設定があります（expiry_days）。'],
   ])('HTTP 422 の詳細を日本語にする: %s', (detail, message) => {
     expect(formatAlertRulesImportApiError(new ApiError('m', 422, null, null, detail))).toBe(message)
@@ -96,7 +98,10 @@ describe('ファイルの検証のエラーに、どのルールかを書く（I
     [{ config: { key_by: 'host' } }, '2 件目のルール「Bad」: key_by は "event_type"'],
     [{ config: { conditions: ['time_skew'] } }, '2 件目のルール「Bad」: conditions は状態と期限（entity_state）のルールだけ'],
     [{ rule_type: 'entity_state', config: { conditions: [] } }, '2 件目のルール「Bad」: conditions には、状態と期限（entity_state）の条件の ID を'],
-    [{ rule_type: 'entity_state', config: { conditions: ['time_skew', 'sensor', 'x'] } }, '2 件目のルール「Bad」: このサーバーで使えない条件が指定されています（sensor, x）。'],
+    [{ rule_type: 'entity_state', config: { conditions: ['time_skew', 'future', 'x'] } }, '2 件目のルール「Bad」: このサーバーで使えない条件が指定されています（future, x）。'],
+    [{ rule_type: 'entity_state', config: { conditions: ['sensor'], sensor_level: 'green' } }, '2 件目のルール「Bad」: sensor_level（知らせるセンサーの重さ）は'],
+    [{ rule_type: 'entity_state', config: { conditions: ['time_skew'], sensor_level: 'red' } }, '2 件目のルール「Bad」: sensor_level は、センサーの条件（sensor）がある'],
+    [{ config: { sensor_level: 'red' } }, '2 件目のルール「Bad」: sensor_level は状態と期限（entity_state）のルールだけ'],
     [{ rule_type: 'entity_state', config: { conditions: ['license'], expiry_days: 0 } }, '2 件目のルール「Bad」: expiry_days（期限の何日前から知らせるか）は 1〜3650'],
     [{ rule_type: 'entity_state', config: { conditions: ['time_skew'], expiry_days: 30 } }, '2 件目のルール「Bad」: expiry_days は、証明書かライセンスの期限の条件'],
     [{ config: { expiry_days: 30 } }, '2 件目のルール「Bad」: expiry_days は状態と期限（entity_state）のルールだけ'],

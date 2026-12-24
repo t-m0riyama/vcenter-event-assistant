@@ -207,17 +207,20 @@
   color: var(--color-warning-text);
 }
 
-.alert-rule-states__days {
+.alert-rule-states__days,
+.alert-rule-states__level {
   margin-block: var(--spacing-2);
 }
 
-.alert-rule-states__days label {
+.alert-rule-states__days label,
+.alert-rule-states__level label {
   display: flex;
   flex-direction: column;
   gap: var(--spacing-1);
 }
 
-.alert-rule-states__days input {
+.alert-rule-states__days input,
+.alert-rule-states__level select {
   max-inline-size: 240px;
 }
 

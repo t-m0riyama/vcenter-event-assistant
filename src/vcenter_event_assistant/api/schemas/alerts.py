@@ -16,6 +16,8 @@ from vcenter_event_assistant.services.alerting.metric_run import MAX_DURATION_MI
 from vcenter_event_assistant.services.entity_state_judgement import (
     EXPIRY_CONDITIONS,
     MAX_EXPIRY_DAYS,
+    SENSOR_CONDITION,
+    SENSOR_STAGES,
     STATE_CONDITIONS,
     is_expiry_days,
 )
@@ -23,8 +25,8 @@ from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_
 
 
 AlertRuleType = Literal["event_score", "metric_threshold", "event_pattern", "entity_state"]
-# 状態のアラート（Issue #576 の計画書 2.3）の設定。知らない項目は断る（まだ評価しない ``sensor_level`` などを、保存できたのに
-# 効かない設定にしない）。``expiry_days`` は、期限の条件があるときだけ受け付ける。
+# 状態のアラート（Issue #576 の計画書 2.3）の設定。知らない項目は断る（保存できたのに効かない設定にしない）。
+# ``expiry_days`` は期限の条件、``sensor_level`` はセンサーの条件があるときだけ受け付ける。
 _ENTITY_STATE_CONFIG_KEYS = {"conditions", "capture_evidence"}
 
 
@@ -73,6 +75,8 @@ def validate_alert_rule_config(rule_type: str, cfg: dict) -> dict:
         raise ValueError("config.conditions is only for entity_state rules")
     if rule_type != "entity_state" and "expiry_days" in cfg:
         raise ValueError("config.expiry_days is only for entity_state rules")
+    if rule_type != "entity_state" and "sensor_level" in cfg:
+        raise ValueError("config.sensor_level is only for entity_state rules")
     if rule_type == "metric_threshold":
         if "metric_key" not in cfg or not isinstance(cfg.get("metric_key"), str) or not cfg["metric_key"].strip():
             raise ValueError("metric_threshold config requires non-empty string metric_key")
@@ -111,12 +115,18 @@ def validate_alert_rule_config(rule_type: str, cfg: dict) -> dict:
         unknown = sorted(set(conditions) - set(STATE_CONDITIONS))
         if unknown:
             raise ValueError(f"unknown entity_state conditions: {', '.join(unknown)}")
-        expiry_keys = {"expiry_days"} if set(conditions) & set(EXPIRY_CONDITIONS) else set()
-        extra = sorted(set(cfg) - _ENTITY_STATE_CONFIG_KEYS - expiry_keys)
+        allowed = set(_ENTITY_STATE_CONFIG_KEYS)
+        if set(conditions) & set(EXPIRY_CONDITIONS):
+            allowed.add("expiry_days")
+        if SENSOR_CONDITION in conditions:
+            allowed.add("sensor_level")
+        extra = sorted(set(cfg) - allowed)
         if extra:
             raise ValueError(f"entity_state config does not accept: {', '.join(extra)}")
         if "expiry_days" in cfg and not is_expiry_days(cfg["expiry_days"]):
             raise ValueError(f"entity_state config.expiry_days must be an integer in 1..{MAX_EXPIRY_DAYS}")
+        if "sensor_level" in cfg and cfg["sensor_level"] not in SENSOR_STAGES:
+            raise ValueError('entity_state config.sensor_level must be "red" or "yellow"')
         return {**cfg, "conditions": list(dict.fromkeys(conditions))}
     return cfg
 

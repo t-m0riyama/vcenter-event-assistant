@@ -22,6 +22,11 @@ const EXPIRY_DAYS_RULE_TYPE_MESSAGE =
 const EXPIRY_DAYS_UNUSED_MESSAGE =
   'expiry_days は、証明書かライセンスの期限の条件（host_certificate・vcenter_certificate・license）があるルールだけに指定できます。'
 
+const SENSOR_LEVEL_MESSAGE = 'sensor_level（知らせるセンサーの重さ）は "red"（赤だけ）か "yellow"（黄も）で指定してください。'
+const SENSOR_LEVEL_RULE_TYPE_MESSAGE =
+  `sensor_level は${STATE_RULE_TYPE_LABEL}（entity_state）のルールだけに指定できます。ほかの種類のルールからは sensor_level を消してください。`
+const SENSOR_LEVEL_UNUSED_MESSAGE = 'sensor_level は、センサーの条件（sensor）があるルールだけに指定できます。'
+
 const unknownConditionsMessage = (ids: string) => `このサーバーで使えない条件が指定されています（${ids}）。`
 
 /** 理由のあるルール（「3 件目のルール「名前」: 」）。名前は、ファイルの検証が添えたときだけ書く。ルールの理由でなければ空。 */
@@ -88,6 +93,10 @@ export function describeAlertRulesZodIssues(issues: readonly ZodIssue[]): string
     if (first.message === 'expiry_days_unused') return EXPIRY_DAYS_UNUSED_MESSAGE
     return first.message === 'expiry_days_rule_type' ? EXPIRY_DAYS_RULE_TYPE_MESSAGE : EXPIRY_DAYS_MESSAGE
   }
+  if (pathArr.includes('sensor_level')) {
+    if (first.message === 'sensor_level_unused') return SENSOR_LEVEL_UNUSED_MESSAGE
+    return first.message === 'sensor_level_rule_type' ? SENSOR_LEVEL_RULE_TYPE_MESSAGE : SENSOR_LEVEL_MESSAGE
+  }
   if (pathArr.includes('cooldown_minutes')) {
     return 'cooldown_minutes は 1 以上の整数で指定してください。'
   }
@@ -119,6 +128,8 @@ export function formatAlertRulesImportApiError(err: unknown): string {
       if (detailText?.includes('config.conditions is only for entity_state')) return CONDITIONS_RULE_TYPE_MESSAGE
       if (detailText?.includes('config.expiry_days must be')) return EXPIRY_DAYS_MESSAGE
       if (detailText?.includes('config.expiry_days is only for entity_state')) return EXPIRY_DAYS_RULE_TYPE_MESSAGE
+      if (detailText?.includes('config.sensor_level must be')) return SENSOR_LEVEL_MESSAGE
+      if (detailText?.includes('config.sensor_level is only for entity_state')) return SENSOR_LEVEL_RULE_TYPE_MESSAGE
       const unknownCondition = detailText?.match(/unknown entity_state conditions: ([^/]+)/)?.[1]?.trim()
       if (unknownCondition) return unknownConditionsMessage(unknownCondition)
       const extraKey = detailText?.match(/entity_state config does not accept: ([^/]+)/)?.[1]?.trim()

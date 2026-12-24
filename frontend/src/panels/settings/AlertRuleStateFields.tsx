@@ -2,20 +2,28 @@ import { useId } from 'react'
 import { ENTITY_STATE_CONDITIONS } from '../../api/schemas/alerts'
 import { isStateCondition, stateConditionLabel, type StateCondition } from '../../alerts/stateConditions'
 import type { FieldErrors } from '../../hooks/useFieldErrors'
-import { hasExpiryCondition, STATE_FIELD_LABELS, type StateField, type StateValues } from './alertRuleStates'
+import {
+  hasExpiryCondition,
+  hasSensorCondition,
+  STATE_FIELD_LABELS,
+  type SensorLevel,
+  type StateField,
+  type StateValues,
+} from './alertRuleStates'
 
 const HINTS: Record<StateCondition, string> = {
   time_skew: 'vCenter との時刻の差が、サーバーの設定（既定 30 秒）を超えている。',
   ntp_no_servers: 'NTP サーバーが 1 つも設定されていない（PTP のホストは除く）。',
   ntp_not_running: 'NTP サーバーの設定はあるが、サービスが動いていない（PTP のホストは除く）。',
   mount_inaccessible: 'マウントしているのに届かないデータストアがある。',
+  sensor: 'ホストのセンサーかハードウェアの状態が、選んだ重さ以上になっている。',
   host_certificate: '期限が近いか、切れた。読むには Certificate.Manage の権限が要る。',
   vcenter_certificate: 'アプリがつないだ vCenter の証明書の期限が近いか、切れた。',
   license: 'ホスト・クラスタ・vCenter に割り当てたライセンスの期限が近いか、切れた。',
 }
 
 /**
- * 状態と期限のルールの条件と、期限の日数（Issue #576 の C3）。追加のフォームと一覧の行で使う。
+ * 状態と期限のルールの条件と、期限の日数・センサーの重さ（Issue #576 の C3・C4）。追加のフォームと一覧の行で使う。
  * 理由は、条件では集まりと原因の条件のチェックボックス、日数では欄に結び付ける（fieldset にはフォーカスを移せない）。
  */
 export function AlertRuleStateFields({ values, stored, errors, rejected = [], fieldId, ruleName, ruleEnabled = true, disabled, onChange }: {
@@ -90,6 +98,29 @@ export function AlertRuleStateFields({ values, stored, errors, rejected = [], fi
           </p>
         )}
       </div>
+      {hasSensorCondition(conditions) && (
+        <div className="form-grid__field alert-rule-states__level">
+          <label>
+            {STATE_FIELD_LABELS.sensor_level}
+            <select
+              id={fieldId('sensor_level')}
+              value={values.sensor_level}
+              disabled={disabled}
+              aria-label={ruleName ? `${ruleName} の${STATE_FIELD_LABELS.sensor_level}` : undefined}
+              aria-invalid={errors.sensor_level ? 'true' : undefined}
+              aria-describedby={describedBy(errorId('sensor_level'), `${id}-level`)}
+              onChange={(e) => onChange({ sensor_level: e.target.value as SensorLevel })}
+            >
+              <option value="red">赤（異常）だけ</option>
+              <option value="yellow">黄（警告）と赤（異常）</option>
+            </select>
+          </label>
+          {errors.sensor_level && <p id={errorId('sensor_level')} className="field-error">{errors.sensor_level}</p>}
+          <p id={`${id}-level`} className="hint">
+            センサーの情報を返さないホストは判定できず、知らせません。返るかどうかは、対象の詳細の「センサー」で確かめられます。
+          </p>
+        </div>
+      )}
       {hasExpiryCondition(conditions) && (
         <div className="form-grid__field alert-rule-states__days">
           <label>
@@ -117,9 +148,9 @@ export function AlertRuleStateFields({ values, stored, errors, rejected = [], fi
       <details className="hint">
         <summary>知らせ方の説明</summary>
         <ul id={`${id}-more`}>
-          <li>対象と条件の組ごとに、1 件のアラートにします。</li>
+          <li>対象と条件の組ごとに、1 件のアラートにします。センサーは、いくつ悪くてもホストごとに 1 件です。</li>
           <li>期限のほかの条件は、2 回続けて同じ結果を確かめてから、発火と回復を知らせます。既定の間隔では、最大で約 30 分遅れます。</li>
-          <li>期限の条件は、期限が近づいたときと切れたときに、1 通ずつ知らせます。続いている間の再通知は、どの条件にもありません。</li>
+          <li>期限の条件は、期限が近づいたときと切れたときに、1 通ずつ知らせます。センサーの条件は、黄から赤になったときに、もう一度知らせます。ほかに、続いている間の再通知はありません。</li>
           <li>値を読めないときは、回復とみなしません。発火中に 30 分（既定の間隔のとき）続くと、「データ古い」を知らせます。</li>
           <li>発火の通知は、1 つのルールで 10 分に 20 件までです。超えた発火は、送らずに通知履歴に残します。</li>
           <li>手では解消できません。条件から外すと、通知を出さずに解消します（ルールが無効の間は解消しません）。</li>

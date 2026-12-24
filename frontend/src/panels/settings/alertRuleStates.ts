@@ -1,8 +1,9 @@
 /**
- * 状態と期限のルールの条件と、期限の日数（Issue #576 の C3。サーバー側は `entity_state_judgement.py` と `schemas/alerts.py`）。
+ * 状態と期限のルールの条件と、期限の日数・センサーの重さ（Issue #576 の C3・C4。サーバー側は `entity_state_judgement.py` と `schemas/alerts.py`）。
  *
  * 日数は文字のまま持つ（`alertRuleDurations.ts` と同じ理由）。期限の条件が 1 つも無い間は、下書きの日数を、変更の判定・検証・
- * 送信のどれでも無視する（欄が出ていないので）。
+ * 送信のどれでも無視する（欄が出ていないので）。センサーの重さも、センサーの条件が無い間は同じ。重さは 2 択なので、省略と使えない値は、
+ * サーバーの評価と同じく「赤だけ」として持つ（`key_by` と同じ）。
  */
 import { ApiError } from '../../api'
 import { EXPIRY_CONDITIONS } from '../../api/schemas/alerts'
@@ -11,17 +12,21 @@ import type { FieldErrors } from '../../hooks/useFieldErrors'
 import { asciiDigits } from './alertRuleDurations'
 
 /** 画面に並ぶ順。 */
-export const STATE_FIELDS = ['conditions', 'expiry_days'] as const
+export const STATE_FIELDS = ['conditions', 'sensor_level', 'expiry_days'] as const
 export type StateField = (typeof STATE_FIELDS)[number]
+/** 知らせるセンサーの重さ。設定に無ければ赤だけ。 */
+export type SensorLevel = 'red' | 'yellow'
 export interface StateValues {
   conditions: string[]
   expiry_days: string
+  sensor_level: SensorLevel
 }
-type StateConfig = { conditions?: unknown; expiry_days?: unknown }
+type StateConfig = { conditions?: unknown; expiry_days?: unknown; sensor_level?: unknown }
 
 export const STATE_FIELD_LABELS: Record<StateField, string> = {
   conditions: '条件',
   expiry_days: '期限の何日前から知らせるか（日）',
+  sensor_level: '知らせるセンサーの重さ',
 }
 
 const MAX_DAYS = 3650
@@ -61,23 +66,47 @@ export function hasExpiryCondition(conditions: readonly string[]): boolean {
   return conditions.some((id) => EXPIRY_CONDITIONS.includes(id))
 }
 
-/** 設定に条件と日数を入れる。空の日数と、期限の条件が無いときの日数は、キーを消す（残すと 422 になる）。 */
+export function hasSensorCondition(conditions: readonly string[]): boolean {
+  return conditions.includes('sensor')
+}
+
+export function sensorLevelOf(value: unknown): SensorLevel {
+  return value === 'yellow' ? 'yellow' : 'red'
+}
+
+/** 効かない日数・重さ（その条件が無い）と、使えない重さを外す。残すと 422 になる。 */
+export function dropUnusedStateKeys<C extends StateConfig>(config: C, conditions: readonly string[]): C {
+  const next: C = { ...config }
+  if (!hasExpiryCondition(conditions)) delete next.expiry_days
+  if (!hasSensorCondition(conditions) || (next.sensor_level !== 'red' && next.sensor_level !== 'yellow')) delete next.sensor_level
+  return next
+}
+
+/**
+ * 設定に条件と日数と重さを入れる。空の日数はキーを消す。赤だけ（既定）はキーを送らず、保存済みの `"red"` は残す。
+ */
 export function setStateConfig<C extends StateConfig>(config: C, values: StateValues): C {
   const next: C = { ...config, conditions: values.conditions }
   const days = hasExpiryCondition(values.conditions) ? parseExpiryDays(values.expiry_days) : undefined
   if (days) next.expiry_days = days
   else delete next.expiry_days
-  return next
+  if (sensorLevelOf(next.sensor_level) !== values.sensor_level) {
+    if (values.sensor_level === 'yellow') next.sensor_level = 'yellow'
+    else delete next.sensor_level
+  }
+  return dropUnusedStateKeys(next, values.conditions)
 }
 
 /**
- * 一覧に出す条件の文。日数は、保存されているときだけ添える（省略したときの日数は、画面では分からない）。要約は 2 行で切れるので、
+ * 一覧に出す条件の文。日数は、保存されているときだけ添える（省略したときの日数は、画面では分からない）。センサーは、黄も知らせるときだけ添える。要約は 2 行で切れるので、
  * 条件より前に置く。
  */
 export function stateSummary(config: StateConfig): string {
   const conditions = storedConditions(config.conditions)
   if (conditions.length === 0) return '条件なし'
-  const text = conditions.map(stateConditionLabel).join('、')
+  const text = conditions
+    .map((id) => stateConditionLabel(id) + (id === 'sensor' && config.sensor_level === 'yellow' ? '（黄も）' : ''))
+    .join('、')
   const days = config.expiry_days
   if (!hasExpiryCondition(conditions) || days === undefined) return text
   return `${isUsableDays(days) ? `期限の ${days} 日前から` : '日数に使えない値あり'}・${text}`
@@ -124,5 +153,6 @@ export function stateServerErrors(error: unknown): FieldErrors<StateField> | nul
   if (extra) return { conditions: `サーバーが受け付けない設定（${extra}）が残っているため、保存できません。ルールを作り直してください。` }
   if (error.detail.includes('config.conditions must be')) return { conditions: '条件を 1 つ以上選んでください。' }
   if (error.detail.includes('config.expiry_days must be')) return { expiry_days: RANGE_MESSAGE }
+  if (error.detail.includes('config.sensor_level must be')) return { sensor_level: 'サーバーが受け付けない重さです。選び直してください。' }
   return null
 }
