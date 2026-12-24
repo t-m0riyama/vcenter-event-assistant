@@ -99,6 +99,7 @@ describe('平常との比較のルールの最小の画面（Issue #576 の PR D
     expect(edit.getByLabelText('Usual のルール名')).toHaveAttribute('readonly')
     expect(edit.getByLabelText('Usual を有効にする')).toBeDisabled()
     expect(edit.queryByRole('button', { name: '保存' })).toBeNull()
+    expect(edit.queryByText(/この画面ではまだ変更できません/)).toBeNull()
   })
 
   it('ほかの種類に残った exclude_event_types は、設定を送るときに外す', async () => {

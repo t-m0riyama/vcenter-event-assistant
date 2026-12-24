@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from vcenter_event_assistant_plugin_api.collector import FetchedEvents
 
 from vcenter_event_assistant.db import session as db
 from vcenter_event_assistant.db.models import (
@@ -32,16 +33,20 @@ from vcenter_event_assistant.db.models import (
     HourlyCoverage,
     HourlyEventCount,
     HourlyEventCoverage,
+    MetricSample,
     VCenter,
 )
 from vcenter_event_assistant.db.session import session_scope
+from vcenter_event_assistant.plugins.builtin import EventsCollector, TasksCollector
 from vcenter_event_assistant.services.alerting import alert_eval_baseline_unusual, notification_outbox
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.alerting.notify_rules import FIRING_LIMIT
 from vcenter_event_assistant.services.baseline import compare
+from vcenter_event_assistant.services.baseline.dirty import dirty_keys, upsert_dirty_hours
 from vcenter_event_assistant.services.baseline.hours import hour_start
 from vcenter_event_assistant.services.baseline.judge import shift_weeks
-from vcenter_event_assistant.services.baseline.rollup import _delete_all_rollups
+from vcenter_event_assistant.services.baseline.rollup import _delete_all_rollups, run_rollup
+from vcenter_event_assistant.services.baseline.spans import record_event_range
 from vcenter_event_assistant.settings import get_settings
 
 VC, VC_B = UUID(int=1), UUID(int=2)
@@ -331,6 +336,53 @@ async def test_collected_hours_are_judged(world: World) -> None:
     await world.count(world.hour - H, {})
     await _record(world, {world.hour - H: True, world.hour: False})
     assert await world.evaluate() == (0, 1)
+
+
+async def test_quiet_builtin_collectors_reach_a_silent_resolution_through_the_real_rollup(world: World) -> None:
+    """0 件の回だけが続く静かな vCenter でも、期限（2 時間）を待たずに「多くない」と決まる。
+
+    タスクのカーソルは、最後にタスクが完了した時刻のまま進まない。それでも取った範囲の終わりは取得の時刻まで進む。
+    範囲の主張・記録・集計は、取り込みと集計のジョブの本物のコードを通す。
+    """
+    await world.quiet_day()
+    fired_hour = world.hour
+    cursors = {EventsCollector: world.now - timedelta(minutes=5), TasksCollector: world.now - timedelta(days=3)}
+
+    async def poll_and_rollup() -> None:
+        async with session_scope() as session:
+            marks = set()
+            for collector, since in cursors.items():
+                claimed = collector()._event_range(FetchedEvents(()), since, world.now, None)
+                marks |= await record_event_range(
+                    session, world.settings, VC, collector.manifest.id, claimed, now=world.now,
+                )
+            # 集計は、イベントかメトリクスが 1 件でもある時間帯を、収集していたとみなす。静かでもメトリクスは入る
+            session.add(MetricSample(
+                vcenter_id=VC, sampled_at=world.now - timedelta(seconds=1), entity_type="HostSystem", entity_moid="host-1",
+                entity_name="h", metric_key="host.cpu.usage_pct", value=1.0,
+            ))
+            marks |= dirty_keys(world.settings, VC, "metric", [world.now - timedelta(seconds=1)])
+            await upsert_dirty_hours(session, marks)
+        await run_rollup(world.settings, now=world.now)
+
+    async with session_scope() as session:
+        session.add_all([
+            EventRecord(vcenter_id=VC, occurred_at=fired_hour + timedelta(minutes=n), event_type=KIND, message="m", vmware_key=n)
+            for n in range(6)
+        ])
+        await upsert_dirty_hours(session, [(VC, "event", fired_hour)])
+    await poll_and_rollup()
+    assert await world.evaluate() == (1, 0)
+    closed_at = None
+    while closed_at is None and world.now < fired_hour + 4 * H:
+        world.now += timedelta(minutes=10)
+        await poll_and_rollup()
+        if await world.evaluate() == (0, 1):
+            closed_at = world.now
+    # 発火した時間帯が窓を出た、次の評価（14:00 はちょうど正時で、まだ 12 時台を見る）
+    assert closed_at == fired_hour + 2 * H + timedelta(minutes=10)
+    row = await world.state()
+    assert row.last_judged_at.replace(tzinfo=timezone.utc) == closed_at - timedelta(minutes=10)
 
 
 async def test_unknown_for_two_hours_closes_without_a_notification(world: World) -> None:

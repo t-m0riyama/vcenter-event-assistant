@@ -1022,7 +1022,7 @@ export function AlertRulesPanel({
                       onChange={(patch) => updateDraft(r, patch)}
                     />
                   )}
-                  {r.rule_type === 'baseline_unusual' && (
+                  {r.rule_type === 'baseline_unusual' && canEdit && (
                     <p className="hint">
                       除く種別と、発火の時点の材料の保存は、この画面ではまだ変更できません。変えるときは、エクスポートしたファイルを直して読み込みます。
                     </p>
