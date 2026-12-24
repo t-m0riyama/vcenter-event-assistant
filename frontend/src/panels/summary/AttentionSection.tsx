@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import './AttentionSection.css'
 import { beginNewAlertsView, NEW_ALERTS_KNOWN_EVENT, type NewAlertSource } from '../../alerts/newAlertCount'
+import { alertConditionText } from '../../alerts/stateConditions'
 import { apiGet } from '../../api'
 import {
   dashboardDetectedPatternsSchema,
@@ -358,7 +359,7 @@ export function AttentionSection({ active = true, summaryFailed = false, vcenter
                           {text}
                         </TimelineLink>
                       )}
-                      meta={metaText(time(a.fired_at), vcenterOf(a.vcenter_id), a.condition)}
+                      meta={metaText(time(a.fired_at), vcenterOf(a.vcenter_id), alertConditionText(a))}
                     />
                   )
                 })}

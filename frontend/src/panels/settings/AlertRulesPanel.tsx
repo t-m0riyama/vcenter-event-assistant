@@ -2,7 +2,6 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { ApiError, NetworkError, apiGet, apiPost, apiPatch, apiDelete } from '../../api'
 import {
-  type ENTITY_STATE_CONDITIONS,
   alertRuleRowSchema,
   alertRulesFileSchema,
   alertRulesImportResponseSchema,
@@ -44,6 +43,7 @@ import {
   hasUsableKeyBy,
   keyByOf,
   samePatternIds,
+  sameStateValues,
   type AlertLevel,
   type AlertRuleGrouping,
   type AlertRuleKeyBy,
@@ -66,6 +66,20 @@ import {
 } from './alertRuleDurations'
 import { AlertRuleEvidenceField } from './AlertRuleEvidenceField'
 import { AlertRuleKeyByField } from './AlertRuleKeyByField'
+import { AlertRuleStateFields } from './AlertRuleStateFields'
+import {
+  hasExpiryCondition,
+  rejectedConditions,
+  setStateConfig,
+  STATE_FIELD_LABELS,
+  STATE_FIELDS,
+  stateErrors,
+  stateServerErrors,
+  stateSummary,
+  type StateField,
+  type StateValues,
+} from './alertRuleStates'
+import { STATE_RULE_TYPE_LABEL } from '../../alerts/stateConditions'
 import {
   EVIDENCE_STOPPED_TEXT,
   evidenceStopped,
@@ -82,29 +96,10 @@ const RULE_TYPE_LABELS: Record<AlertRuleType, string> = {
   event_score: 'イベントスコア',
   metric_threshold: 'メトリクスしきい値',
   event_pattern: '障害パターン',
-  entity_state: 'ホストの状態',
+  entity_state: STATE_RULE_TYPE_LABEL,
 }
 
-/** 画面で追加できる種類。状態のアラート（Issue #576）の条件の欄はまだ無いので、出さない（名前・レベル・有効だけを変えられる）。 */
-type AddableRuleType = Exclude<AlertRuleType, 'entity_state'>
-const ADDABLE_RULE_TYPES: readonly AddableRuleType[] = ['event_score', 'metric_threshold', 'event_pattern']
-
-/** 状態のアラートの条件。通知の本文（`alert_eval_entity_state.py` の `_LABELS`）と同じ言葉にする。 */
-const STATE_CONDITION_LABELS: Record<(typeof ENTITY_STATE_CONDITIONS)[number], string> = {
-  time_skew: 'ホストの時刻のずれ',
-  ntp_no_servers: 'NTP サーバーの設定なし',
-  ntp_not_running: 'NTP サービスの停止',
-  mount_inaccessible: '届かないマウント',
-  host_certificate: 'ホストの証明書の期限',
-  vcenter_certificate: 'vCenter の証明書の期限',
-  license: 'ライセンスの期限',
-}
-
-function stateConditionsText(conditions: unknown): string {
-  if (!Array.isArray(conditions) || conditions.length === 0) return '条件なし'
-  const labels: Partial<Record<string, string>> = STATE_CONDITION_LABELS
-  return conditions.map((id) => labels[String(id)] ?? String(id)).join('、')
-}
+const RULE_TYPES = Object.keys(RULE_TYPE_LABELS) as AlertRuleType[]
 
 function PatternSelection({ catalog, selected, ruleName, disabled, onChange }: {
   catalog: ReadonlyMap<string, string>
@@ -172,7 +167,14 @@ function GroupingSelect({ value, ruleName, disabled, onChange }: {
   )
 }
 
-const ADD_FIELDS = ['name', 'metric_key', 'cooldown', 'threshold', ...DURATION_FIELDS] as const
+/** サーバーの 422 の理由を結び付ける欄（続いた時間の条件と、状態と期限の条件）。 */
+const CONFIG_FIELDS = [...DURATION_FIELDS, ...STATE_FIELDS] as const
+type ConfigField = DurationField | StateField
+type ConfigValues = DurationTexts & StateValues
+const CONFIG_FIELD_LABELS: Record<ConfigField, string> = { ...DURATION_LABELS, ...STATE_FIELD_LABELS }
+const NO_STATE: StateValues = { conditions: [], expiry_days: '' }
+
+const ADD_FIELDS = ['name', 'metric_key', 'cooldown', 'threshold', ...CONFIG_FIELDS] as const
 type AddField = (typeof ADD_FIELDS)[number]
 
 /** 追加の入力の理由（欄の直下に出す）。サーバーの AlertRuleCreate と同じ規則 */
@@ -183,11 +185,13 @@ function validateAlertRuleAdd(input: {
   threshold: number
   cooldown: number
   durations: DurationTexts
+  states: StateValues
 }): FieldErrors<AddField> {
   const errors: FieldErrors<AddField> = {}
   if (input.name.trim() === '') errors.name = 'ルール名を入力してください。'
   else if (input.name.trim().length > 255) errors.name = 'ルール名は 255 文字以内で入力してください。'
   if (input.type === 'metric_threshold' && input.metricKey.trim() === '') errors.metric_key = 'メトリクスキーを入力してください。'
+  if (input.type === 'entity_state') return Object.assign(errors, stateErrors(input.states))
   if (input.type === 'event_pattern') {
     if (!Number.isInteger(input.cooldown) || input.cooldown < 1) errors.cooldown = '再通知間隔は 1 以上の整数（分）で入力してください。'
   } else if (!Number.isFinite(input.threshold)) {
@@ -199,7 +203,15 @@ function validateAlertRuleAdd(input: {
   return errors
 }
 
-const sameDurations = (left: DurationTexts, right: DurationTexts) => DURATION_FIELDS.every((field) => left[field] === right[field])
+/** サーバーの理由を出してよいか（送った値のままか）。 */
+const sameConfigValues = (left: ConfigValues, right: ConfigValues) => (
+  DURATION_FIELDS.every((field) => left[field] === right[field])
+  && left.expiry_days === right.expiry_days && samePatternIds(left.conditions, right.conditions)
+)
+
+const configServerErrors = (error: unknown, values: ConfigValues): FieldErrors<ConfigField> | null => (
+  durationServerErrors(error, values) ?? stateServerErrors(error)
+)
 
 /** 再通知間隔の補足（`title` と読み上げ）。間隔を数える単位は、種類と分け方で違う。 */
 const COOLDOWN_NOTES: Record<AlertRuleKeyBy, string> = {
@@ -216,7 +228,7 @@ function mayMoveFocus(container: Element | null | undefined): boolean {
   return !focused || focused === document.body || !!container?.contains(focused)
 }
 
-const rowDurationId = (key: string, field: DurationField) => `alert-rule-${key}-${field}`
+const rowFieldId = (key: string, field: ConfigField) => `alert-rule-${key}-${field}`
 
 /** レベルのバッジの色（通知履歴と同じ。クリティカルは赤、エラーは黄、警告は無彩色）。 */
 const ALERT_LEVEL_BADGE_CLASS: Record<AlertLevel, string> = {
@@ -258,7 +270,7 @@ export function AlertRulesPanel({
   })
 
   const [newName, setNewName] = useState('')
-  const [newType, setNewType] = useState<AddableRuleType>('event_score')
+  const [newType, setNewType] = useState<AlertRuleType>('event_score')
   const [newAlertLevel, setNewAlertLevel] = useState<AlertLevel>('warning')
   const [newThreshold, setNewThreshold] = useState(60)
   const [newPatternIds, setNewPatternIds] = useState<string[]>([])
@@ -267,15 +279,18 @@ export function AlertRulesPanel({
   const [newKeyBy, setNewKeyBy] = useState<AlertRuleKeyBy>('event_type')
   const [newCaptureEvidence, setNewCaptureEvidence] = useState(false)
   const [newDurations, setNewDurations] = useState<DurationTexts>({ for_minutes: '', resolve_minutes: '' })
+  const [newStates, setNewStates] = useState<StateValues>(NO_STATE)
+  /** 追加でサーバーが断った条件（`addErrors` の理由を付ける条件）。 */
+  const [addRejected, setAddRejected] = useState<string[]>([])
   /** 今の追加の欄の値（応答を待つ間に変わったかを確かめる）。 */
-  const latestAdd = useRef({ type: newType, durations: newDurations })
+  const latestAdd = useRef({ type: newType, values: { ...newDurations, ...newStates } })
   useEffect(() => {
-    latestAdd.current = { type: newType, durations: newDurations }
-  }, [newType, newDurations])
+    latestAdd.current = { type: newType, values: { ...newDurations, ...newStates } }
+  }, [newType, newDurations, newStates])
   const [adding, setAdding] = useState(false)
   const addForm = useRef<HTMLFormElement>(null)
-  /** 行の保存で受けた時間の条件の 422。送った値のままの間だけ出す（直せば消える）。 */
-  const [rowServerErrors, setRowServerErrors] = useState<Record<string, { sent: DurationTexts; errors: FieldErrors<DurationField> } | null>>({})
+  /** 行の保存で受けた、欄の理由にできる 422。送った値のままの間だけ出す（直せば消える）。 */
+  const [rowServerErrors, setRowServerErrors] = useState<Record<string, { sent: ConfigValues; errors: FieldErrors<ConfigField>; rejected: string[] } | null>>({})
   /** 読み込みで材料の保存が切り替わったルールの数の文（次のファイルを選んだときに消す）。 */
   const [importNote, setImportNote] = useState<string | null>(null)
   const stopped = evidenceStopped(evidenceSettings)
@@ -347,10 +362,10 @@ export function AlertRulesPanel({
 
   const addErrors = useFieldErrors(ADD_FIELDS)
 
-  /** 欄に結び付けられない（値が変わった・ほかの欄を操作している）ときに、時間の条件の理由を上の帯に出す。 */
-  const reportDurationErrors = (prefix: string, errors: FieldErrors<DurationField>) => {
-    const field = DURATION_FIELDS.find((name) => errors[name])
-    if (field) onError(`${prefix}${DURATION_LABELS[field]}: ${errors[field]}`)
+  /** 欄に結び付けられない（値が変わった・ほかの欄を操作している）ときに、理由を上の帯に出す。 */
+  const reportConfigErrors = (prefix: string, errors: FieldErrors<ConfigField>) => {
+    const field = CONFIG_FIELDS.find((name) => errors[name])
+    if (field) onError(`${prefix}${CONFIG_FIELD_LABELS[field]}: ${errors[field]}`)
   }
 
   const handleAdd = async (e: React.FormEvent) => {
@@ -363,9 +378,12 @@ export function AlertRulesPanel({
       threshold: newThreshold,
       cooldown: newCooldown,
       durations: newDurations,
+      states: newStates,
     })
     if (addErrors.show(errors)) return
     setAdding(true)
+    const sent: ConfigValues = { ...newDurations, ...newStates }
+    const unchanged = () => latestAdd.current.type === newType && sameConfigValues(latestAdd.current.values, sent)
     try {
       let config: AlertRuleDraftSource['config']
       switch (newType) {
@@ -383,6 +401,9 @@ export function AlertRulesPanel({
           // ホストごと（既定）のときは送らない（今までのルールと同じ設定にする）。
           if (newGrouping === 'shared') config.grouping = 'shared'
           break
+        case 'entity_state':
+          config = setStateConfig({}, newStates)
+          break
       }
       // 入れたときだけ送る（既定はオフ。送らなければ今までのルールと同じ設定）。
       if (newCaptureEvidence) config.capture_evidence = true
@@ -393,22 +414,29 @@ export function AlertRulesPanel({
         alert_level: newAlertLevel,
         config,
       }, undefined, timeoutSignal(ADD_TIMEOUT_MS))
+      // 条件を戻すと日数の欄が消える。そこにフォーカスがあれば、ルール名へ移す（ほかの場所からは奪わない）。
+      if (unchanged() && document.activeElement?.id === addErrors.fieldId('expiry_days')) {
+        document.getElementById(addErrors.fieldId('name'))?.focus()
+      }
       // 応答を待つ間に打った値（次のルール）は消さない。
       setNewName((current) => (current === newName ? '' : current))
       setNewKeyBy((current) => (current === newKeyBy ? 'event_type' : current))
       setNewCaptureEvidence((current) => (current === newCaptureEvidence ? false : current))
       setNewDurations((current) => (current === newDurations ? { for_minutes: '', resolve_minutes: '' } : current))
+      setNewStates((current) => (current === newStates ? NO_STATE : current))
       fetchRules()
     } catch (e) {
-      const durations = durationServerErrors(e, newDurations)
+      const errors = configServerErrors(e, sent)
       if (e instanceof DOMException && e.name === 'TimeoutError') onError(new NetworkError(e, true).message)
-      else if (!durations) onError(toErrorMessage(e))
-      else if (latestAdd.current.type === newType && sameDurations(latestAdd.current.durations, newDurations)) {
-        addErrors.show(durations, { focus: mayMoveFocus(addForm.current) })
+      else if (!errors) onError(toErrorMessage(e))
+      else if (unchanged()) {
+        // 移る先の id は断られた条件に付くので、先に描く。
+        flushSync(() => setAddRejected(rejectedConditions(e)))
+        addErrors.show(errors, { focus: mayMoveFocus(addForm.current) })
         // 移らなかったとき（ほかの場所を操作している、サブタブが隠れている）は、上の帯でも知らせる。
-        const first = DURATION_FIELDS.find((field) => durations[field])
-        if (first && document.activeElement?.id !== addErrors.fieldId(first)) reportDurationErrors('', durations)
-      } else reportDurationErrors('', durations)
+        const first = CONFIG_FIELDS.find((field) => errors[field])
+        if (first && document.activeElement?.id !== addErrors.fieldId(first)) reportConfigErrors('', errors)
+      } else reportConfigErrors('', errors)
     } finally {
       setAdding(false)
     }
@@ -474,12 +502,11 @@ export function AlertRulesPanel({
     if (draft.name.trim() !== rule.name) return true
     if (draft.alert_level !== rule.alert_level) return true
     if (draft.is_enabled !== rule.is_enabled) return true
-    // 設定の欄を出さない種類（設定は送らない）。
-    if (rule.rule_type === 'entity_state') return false
     if (rule.rule_type === 'event_pattern' && !samePatternIds(rule.config.pattern_ids ?? [], draft.pattern_ids)) return true
     if (rule.rule_type === 'event_pattern' && groupingOf(rule.config) !== draft.grouping) return true
     if (rule.rule_type === 'event_score' && keyByOf(rule) !== draft.key_by) return true
     if (capturesEvidence(rule.config) !== draft.capture_evidence) return true
+    if (rule.rule_type === 'entity_state') return !sameStateValues(editValuesFromRule(rule), draft)
     if (rule.rule_type !== 'event_pattern' && Number(rule.config.threshold ?? 0) !== draft.threshold) return true
     if (rule.rule_type === 'metric_threshold') {
       const stored = editValuesFromRule(rule)
@@ -489,13 +516,17 @@ export function AlertRulesPanel({
   }
 
   /** 行の欄に理由を出して移る。ほかの場所を操作しているか、行が閉じて移れないときは、上の帯でも知らせる。 */
-  const showRowDurationErrors = (rule: AlertRule, sent: DurationTexts, errors: FieldErrors<DurationField>) => {
+  const showRowConfigErrors = (rule: AlertRule, sent: ConfigValues, errors: FieldErrors<ConfigField>, rejected: string[]) => {
     const key = draftKey(rule)
-    flushSync(() => setRowServerErrors((prev) => ({ ...prev, [key]: { sent, errors } })))
-    const first = DURATION_FIELDS.find((field) => errors[field])
-    const target = first && document.getElementById(rowDurationId(key, first))
+    flushSync(() => {
+      setRowServerErrors((prev) => ({ ...prev, [key]: { sent, errors, rejected } }))
+      // 保存の間は条件の欄が無効で、フォーカスを移せない。
+      setRuleBusy(key, false)
+    })
+    const first = CONFIG_FIELDS.find((field) => errors[field])
+    const target = first && document.getElementById(rowFieldId(key, first))
     if (target && mayMoveFocus(target.closest('li'))) target.focus()
-    if (!target || document.activeElement !== target) reportDurationErrors(`${rule.name} の`, errors)
+    if (!target || document.activeElement !== target) reportConfigErrors(`${rule.name} の`, errors)
   }
 
   const handleSaveEdit = async (rule: AlertRule) => {
@@ -552,6 +583,12 @@ export function AlertRulesPanel({
     if (rule.rule_type !== 'entity_state') {
       delete nextConfig.conditions
       delete nextConfig.expiry_days
+    } else {
+      if (!sameStateValues(editValuesFromRule(rule), draft)) {
+        nextConfig = setStateConfig(nextConfig, draft)
+        configEdited = true
+      }
+      if (!hasExpiryCondition(draft.conditions)) delete nextConfig.expiry_days
     }
     // 変えたときだけ送る（上で使えない値を外した後に入れる）。種別ごとに戻したときは、新規作成と同じくキーを消す。
     if (rule.rule_type === 'event_score' && edits.key_by !== undefined) {
@@ -584,10 +621,12 @@ export function AlertRulesPanel({
       delete nextConfig.capture_evidence
     }
     if (configEdited) {
-      // 設定を送ると、触っていない時間も確かめられて 422 になる。名前などだけの変更では送らないので、止めない。
-      const invalid = rule.rule_type === 'metric_threshold' && DURATION_FIELDS.find((field) => durationErrors(draft)[field])
+      // 設定を送ると、触っていない時間・条件・日数も確かめられて 422 になる。名前などだけの変更では送らないので、止めない。
+      const errors: FieldErrors<ConfigField> = rule.rule_type === 'metric_threshold' ? durationErrors(draft)
+        : rule.rule_type === 'entity_state' ? stateErrors(draft) : {}
+      const invalid = CONFIG_FIELDS.find((field) => errors[field])
       if (invalid) {
-        document.getElementById(rowDurationId(key, invalid))?.focus()
+        document.getElementById(rowFieldId(key, invalid))?.focus()
         return
       }
       body.config = nextConfig
@@ -607,8 +646,8 @@ export function AlertRulesPanel({
       if (e instanceof ApiError && (e.status === 404 || (e.status === 409 && e.errorCode === 'alert_rule_stale'))) {
         setDrafts((prev) => markAlertRuleDraftConflict(prev, rule))
       } else {
-        const errors = durationServerErrors(e, draft)
-        if (errors) showRowDurationErrors(rule, draft, errors)
+        const errors = configServerErrors(e, draft)
+        if (errors) showRowConfigErrors(rule, draft, errors, rejectedConditions(e))
         else onError(toErrorMessage(e))
       }
     } finally {
@@ -621,7 +660,7 @@ export function AlertRulesPanel({
   return (
     <div className="panel alert-rules-panel">
       <p className="hint">
-        イベントのスコア・メトリクス・障害パターンに基づくアラートの判定ルールをサーバーに保存します。判定の対象となるのは、有効にしたルールのみです。
+        イベントのスコア・メトリクス・障害パターン・状態と期限に基づくアラートの判定ルールをサーバーに保存します。有効にしたルールだけを判定します。
       </p>
       {canExport && (
         <>
@@ -718,15 +757,15 @@ export function AlertRulesPanel({
                 <select
                   value={newType}
                   onChange={(e) => {
-                    setNewType(e.target.value as AddableRuleType)
+                    setNewType(e.target.value as AlertRuleType)
                     // 種別で出し入れされる欄の理由だけを消す（ルール名の理由は残す）
                     addErrors.clear('metric_key')
                     addErrors.clear('cooldown')
                     addErrors.clear('threshold')
-                    for (const field of DURATION_FIELDS) addErrors.clear(field)
+                    for (const field of CONFIG_FIELDS) addErrors.clear(field)
                   }}
                 >
-                  {ADDABLE_RULE_TYPES.map((type) => (
+                  {RULE_TYPES.map((type) => (
                     <option key={type} value={type}>{RULE_TYPE_LABELS[type]}</option>
                   ))}
                 </select>
@@ -788,6 +827,17 @@ export function AlertRulesPanel({
                   <GroupingSelect value={newGrouping} onChange={setNewGrouping} />
                   <PatternSelection catalog={patternTitles} selected={newPatternIds} onChange={setNewPatternIds} />
                 </>
+              ) : newType === 'entity_state' ? (
+                <AlertRuleStateFields
+                  values={newStates}
+                  errors={addErrors.errors}
+                  rejected={addRejected}
+                  fieldId={addErrors.fieldId}
+                  onChange={(patch) => {
+                    setNewStates((prev) => ({ ...prev, ...patch }))
+                    for (const field of STATE_FIELDS) if (field in patch) addErrors.clear(field)
+                  }}
+                />
               ) : (
                 <div className="form-grid__field">
                   <label>
@@ -865,6 +915,7 @@ export function AlertRulesPanel({
             const conflict = entry?.conflict ?? false
             const busy = busyRows.has(key)
             const serverError = rowServerErrors[key]
+            const shownServerErrors = serverError && sameConfigValues(serverError.sent, draft) ? serverError.errors : {}
             const editable = canEdit && !busy
             const changed = isDraftChanged(r, draft)
             const level = r.alert_level as AlertLevel
@@ -885,7 +936,7 @@ export function AlertRulesPanel({
                 if (groupingOf(r.config) === 'shared') condition += '・まとめて通知'
                 break
               case 'entity_state':
-                condition = stateConditionsText(r.config.conditions)
+                condition = stateSummary(r.config)
                 break
             }
             return (
@@ -942,7 +993,17 @@ export function AlertRulesPanel({
                     有効（判定の対象にする）
                   </label>
                   {r.rule_type === 'entity_state' && (
-                    <p className="hint">条件と、発火の時点の材料の保存は、この画面ではまだ変更できません。</p>
+                    <AlertRuleStateFields
+                      values={draft}
+                      stored={editValuesFromRule(r).conditions}
+                      errors={{ ...shownServerErrors, ...stateErrors(draft, editValuesFromRule(r), canEdit) }}
+                      rejected={serverError?.rejected}
+                      fieldId={(field) => rowFieldId(key, field)}
+                      ruleName={r.name}
+                      ruleEnabled={draft.is_enabled}
+                      disabled={!editable}
+                      onChange={(patch) => updateDraft(r, patch)}
+                    />
                   )}
                   {r.rule_type !== 'event_pattern' && r.rule_type !== 'entity_state' && (
                     <label>
@@ -1004,26 +1065,24 @@ export function AlertRulesPanel({
                     <AlertRuleDurationFields
                       values={draft}
                       errors={{
-                        ...(serverError && sameDurations(serverError.sent, draft) ? serverError.errors : {}),
+                        ...shownServerErrors,
                         ...durationErrors(draft, editValuesFromRule(r), canEdit),
                       }}
-                      fieldId={(field) => rowDurationId(key, field)}
+                      fieldId={(field) => rowFieldId(key, field)}
                       ruleName={r.name}
                       readOnly={!editable}
                       onChange={(field, text) => updateDraft(r, { [field]: text })}
                     />
                   )}
-                  {r.rule_type !== 'entity_state' && (
-                    <AlertRuleEvidenceField
-                      checked={draft.capture_evidence}
-                      ruleType={r.rule_type}
-                      byEntity={draft.key_by === 'entity'}
-                      ruleName={r.name}
-                      settings={evidenceSettings}
-                      disabled={!editable}
-                      onChange={(capture_evidence) => updateDraft(r, { capture_evidence })}
-                    />
-                  )}
+                  <AlertRuleEvidenceField
+                    checked={draft.capture_evidence}
+                    ruleType={r.rule_type}
+                    byEntity={draft.key_by === 'entity'}
+                    ruleName={r.name}
+                    settings={evidenceSettings}
+                    disabled={!editable}
+                    onChange={(capture_evidence) => updateDraft(r, { capture_evidence })}
+                  />
                   {r.rule_type === 'event_pattern' && (
                     <PatternSelection
                       catalog={patternTitles}

@@ -7,6 +7,7 @@ import type { IncidentLinkSource } from '../../api/incidents'
 import { IncidentLinkButton, IncidentLinkDialogProvider } from '../incidents/IncidentLinkDialog'
 import { useAuth } from '../../auth/useAuth'
 import { alertStateLabel } from '../../alerts/alertStateLabel'
+import { alertConditionText } from '../../alerts/stateConditions'
 import { ListState } from '../../components/ListState'
 import { Pagination } from '../../components/Pagination'
 import { TimelineLink } from '../../components/TimelineLink'
@@ -80,7 +81,7 @@ function targetName(h: AlertHistory): string | null | undefined {
 
 /** 行を指す文。対象を列に持つ行の鍵は UUID を含む（ハッシュのこともある）ので、対象と条件で書く。 */
 function keyText(h: AlertHistory): string {
-  return h.condition ? [targetName(h), h.condition].filter(Boolean).join(' / ') : h.context_key
+  return h.condition ? [targetName(h), alertConditionText(h)].filter(Boolean).join(' / ') : h.context_key
 }
 
 /** ボタンの名前などに使う、行の対象。 */
@@ -451,10 +452,10 @@ export function AlertHistoryPanel({ onError, active = true, onOpenEvidence, evid
                     {targetName(h) ? (
                       <>
                         <div className="entity-name">{targetName(h)}</div>
-                        <div className="context-key-note">{h.condition || h.context_key}</div>
+                        <div className="context-key-note">{alertConditionText(h) || h.context_key}</div>
                       </>
                     ) : (
-                      <span className="context-key">{h.condition || h.context_key}</span>
+                      <span className="context-key">{alertConditionText(h) || h.context_key}</span>
                     )}
                   </td>
                   <td className="col-status">

@@ -28,7 +28,7 @@ from vcenter_event_assistant.db.models import (
     VCenter,
 )
 from vcenter_event_assistant.db.session import session_scope
-from vcenter_event_assistant.services.alerting import notification_outbox
+from vcenter_event_assistant.services.alerting import alert_eval_entity_state, notification_outbox
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.entity_state_judgement import STATE_CONDITIONS
 from vcenter_event_assistant.settings import get_settings
@@ -264,6 +264,14 @@ def test_frontend_knows_the_same_conditions() -> None:
     listed = re.search(r"ENTITY_STATE_CONDITIONS = \[([^\]]*)\] as const", source)
     assert listed is not None
     assert re.findall(r"'([^']+)'", listed[1]) == list(STATE_CONDITIONS)
+
+
+def test_frontend_uses_the_same_condition_names_as_the_mail() -> None:
+    """設定の画面・通知履歴と、通知の本文の条件の名前を揃える（``stateConditions.ts``）。"""
+    source = (Path(__file__).resolve().parents[1] / "frontend/src/alerts/stateConditions.ts").read_text(encoding="utf-8")
+    block = re.search(r"STATE_CONDITION_LABELS: [^{]*\{([^}]*)\}", source)
+    assert block is not None
+    assert dict(re.findall(r"(\w+): '([^']+)'", block[1])) == alert_eval_entity_state._LABELS
 
 
 async def test_recorded_mock_states_fire_through_the_real_sync(client: AsyncClient, monkeypatch) -> None:

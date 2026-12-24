@@ -3,13 +3,13 @@ import { z } from 'zod'
 /** ルールの種類。知らない種類が 1 件でもあると一覧の全体が読めないので、サーバーが受け付ける種類（`AlertRuleType`）と揃える。 */
 const alertRuleTypeSchema = z.enum(['event_score', 'metric_threshold', 'event_pattern', 'entity_state'])
 
-/** 状態のアラート（`entity_state`）の条件。サーバーの `STATE_CONDITIONS`（`entity_state_judgement.py`）と揃える。 */
+/** 状態と期限のルール（`entity_state`）の条件。サーバーの `STATE_CONDITIONS`（`entity_state_judgement.py`）と揃える。 */
 export const ENTITY_STATE_CONDITIONS = [
   'time_skew', 'ntp_no_servers', 'ntp_not_running', 'mount_inaccessible',
   'host_certificate', 'vcenter_certificate', 'license',
 ] as const
 /** 期限の条件。期限の何日前から知らせるか（`expiry_days`）は、これがあるルールだけに指定できる。 */
-const EXPIRY_CONDITIONS: readonly string[] = ['host_certificate', 'vcenter_certificate', 'license']
+export const EXPIRY_CONDITIONS: readonly string[] = ['host_certificate', 'vcenter_certificate', 'license']
 
 export const alertRuleConfigSchema = z.record(z.string(), z.unknown())
 

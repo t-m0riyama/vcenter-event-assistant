@@ -16,6 +16,7 @@
 
 import type { AlertRuleRow } from '../../api/schemas'
 import { durationText, sameDuration } from './alertRuleDurations'
+import { expiryDaysText, hasExpiryCondition, sameExpiryDays, storedConditions, type StateValues } from './alertRuleStates'
 
 export type AlertLevel = 'critical' | 'error' | 'warning'
 
@@ -40,6 +41,9 @@ export interface EditDraft {
   /** 続いた時間の条件（Issue #576）。欄の文字のまま持つ（`alertRuleDurations.ts`）。 */
   for_minutes: string
   resolve_minutes: string
+  /** 状態と期限のルールの条件の ID と、期限の日数（Issue #576）。日数は欄の文字のまま持つ（`alertRuleStates.ts`）。 */
+  conditions: string[]
+  expiry_days: string
 }
 
 export interface AlertRuleDraftSource {
@@ -60,8 +64,8 @@ export interface AlertRuleDraftSource {
     key_by?: unknown
     for_minutes?: unknown
     resolve_minutes?: unknown
-    /** 状態のアラートの条件の ID（Issue #576）。画面では、まだ変えられない。 */
     conditions?: unknown
+    expiry_days?: unknown
   }
 }
 
@@ -118,6 +122,8 @@ export function editValuesFromRule(rule: AlertRuleDraftSource): EditDraft {
     capture_evidence: capturesEvidence(rule.config),
     for_minutes: durationText(rule.config.for_minutes),
     resolve_minutes: durationText(rule.config.resolve_minutes),
+    conditions: storedConditions(rule.config.conditions),
+    expiry_days: expiryDaysText(rule.config.expiry_days),
   }
 }
 
@@ -125,19 +131,26 @@ function fieldsOf(values: Partial<EditDraft>): (keyof EditDraft)[] {
   return Object.keys(values) as (keyof EditDraft)[]
 }
 
-/** パターンの選択は順序に関係なく比べる。 */
+/** パターンと条件の選択は順序に関係なく比べる。 */
 export function samePatternIds(left: readonly string[], right: readonly string[]): boolean {
   const ids = new Set(left)
   return ids.size === new Set(right).size && right.every((id) => ids.has(id))
+}
+
+/** 保存すると、状態と期限の条件と日数が同じになるか。日数は、期限の条件があるときだけ比べる（無ければ送らない）。 */
+export function sameStateValues(left: StateValues, right: StateValues): boolean {
+  return samePatternIds(left.conditions, right.conditions)
+    && (!hasExpiryCondition(right.conditions) || sameExpiryDays(left.expiry_days, right.expiry_days))
 }
 
 function sameValue(left: EditDraft[keyof EditDraft] | undefined, right: EditDraft[keyof EditDraft]): boolean {
   return Array.isArray(left) && Array.isArray(right) ? samePatternIds(left, right) : left === right
 }
 
-/** 照合のときの比べ方。続いた時間は、書き方が違っても同じ時間なら同じとみなす（`１０` と 10、0 と空）。 */
+/** 照合のときの比べ方。続いた時間と期限の日数は、書き方が違っても同じ値なら同じとみなす（`１０` と 10、時間の 0 と空）。 */
 function sameSetting(field: keyof EditDraft, left: EditDraft[keyof EditDraft] | undefined, right: EditDraft[keyof EditDraft]): boolean {
   if (field === 'for_minutes' || field === 'resolve_minutes') return sameDuration(String(left), String(right))
+  if (field === 'expiry_days') return sameExpiryDays(String(left), String(right))
   return sameValue(left, right)
 }
 
@@ -222,7 +235,11 @@ export function reconcileAlertRuleDrafts(
     const current = editValuesFromRule(rule)
     const edits: Partial<EditDraft> = {}
     let conflict = false
+    // 期限の条件を外した（欄を出していない）間の日数は、利用者の変更ではない。残すと、サーバーで期限の条件が足されたときに
+    // 復活するか、競合になる。
+    const daysHidden = !hasExpiryCondition(draft.edits.conditions ?? draft.base.conditions)
     for (const field of fieldsOf(draft.edits)) {
+      if (field === 'expiry_days' && daysHidden) continue
       const mine = draft.edits[field]
       if (sameValue(mine, current[field])) continue
       if (!sameSetting(field, current[field], draft.base[field])) {

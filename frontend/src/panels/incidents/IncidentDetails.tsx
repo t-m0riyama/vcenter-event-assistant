@@ -5,6 +5,7 @@ import { INCIDENT_LLM_READ_TIMEOUT_MS, incidentLlmReadErrorMessage } from '../..
 import { addIncidentEntry, deleteIncident, getIncident, patchIncident } from '../../api/incidents'
 import { INCIDENT_SUMMARY_MAX_LENGTH, incidentLevelSchema, type IncidentDetail, type IncidentLevel, type IncidentPatch, type IncidentStatus } from '../../api/schemas/incidents'
 import { alertStateLabel } from '../../alerts/alertStateLabel'
+import { alertConditionText } from '../../alerts/stateConditions'
 import { useAuth } from '../../auth/useAuth'
 import { ScoreBadge, SeverityBadge } from '../../components/badges'
 import type { ConfirmOptions } from '../../components/ConfirmDialog'
@@ -583,7 +584,7 @@ function IncidentFields({ incident, format }: { incident: IncidentDetail; format
 /** 通知の対象。条件のある写し（Issue #576）は「対象 / 条件」で書き、UUID を含む鍵を出さない。 */
 function alertTarget(alert: IncidentDetail['alerts'][number]): string {
   if (!alert.condition) return alert.entity_name || alert.context_key
-  return [alert.entity_name || alert.entity_moid, alert.condition].filter(Boolean).join(' / ')
+  return [alert.entity_name || alert.entity_moid, alertConditionText(alert)].filter(Boolean).join(' / ')
 }
 
 function Records({ empty, children }: { empty: string; children: ReactNode[] }) {

@@ -33,10 +33,14 @@ export function durationText(value: unknown): string {
   return value === undefined ? '' : isUsable(value) ? String(value) : JSON.stringify(value)
 }
 
+/** 全角の数字だけを半角にする（NFKC では「10²」が 102、「⑩」が 10 になる）。 */
+export function asciiDigits(text: string): string {
+  return text.replace(/[０-９]/g, (digit) => String.fromCharCode(digit.charCodeAt(0) - 0xfee0))
+}
+
 /** 欄の文字を分にする。空は 0（条件なし）、全角の数字は半角と同じ。使えなければ null。 */
 export function parseDurationMinutes(text: string): number | null {
-  // 全角の数字だけを置き換える（NFKC では「10²」が 102、「⑩」が 10 になる）。
-  const normalized = text.replace(/[０-９]/g, (digit) => String.fromCharCode(digit.charCodeAt(0) - 0xfee0)).trim()
+  const normalized = asciiDigits(text).trim()
   if (normalized === '') return 0
   if (!/^[0-9]+$/.test(normalized)) return null
   const minutes = Number(normalized)

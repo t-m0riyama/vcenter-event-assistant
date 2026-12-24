@@ -147,7 +147,7 @@ it('moid の無い通知の表記はタイムラインの絞り込みに使わ�
   }
 })
 
-it('条件のある通知は「対象 / 条件」を出し、鍵と段を出さない。条件の無い通知は今までどおり（Issue #576 の PR B1c）', () => {
+it('条件のある通知は「対象 / 条件」を出し、鍵を出さない。状態と期限の条件は名前と段で出す。条件の無い通知は今までどおり（Issue #576 の PR B1c）', () => {
   vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('[]', { headers: { 'Content-Type': 'application/json' } }))))
   try {
     const vcenterId = INCIDENT_DETAIL.events[0].vcenter_id
@@ -158,7 +158,7 @@ it('条件のある通知は「対象 / 条件」を出し、鍵と段を出さ�
       { ...alert, id: 1, rule_name: '名前', entity_name: 'esx01', entity_moid: 'host-1', context_key: key('host-1:Lost'), condition: 'Lost' },
       { ...alert, id: 2, rule_name: '別の種別', entity_name: 'esx01', entity_moid: 'host-1', context_key: key('host-1:Down'), condition: 'Down' },
       { ...alert, id: 3, rule_name: 'moid だけ', entity_moid: 'host-2', context_key: key('host-2:Lost'), condition: 'Lost' },
-      { ...alert, id: 4, rule_name: '期限', rule_type: 'entity_state', entity_name: 'vc01 の証明書', context_key: key(':cert'), condition: 'cert', stage: 'near' },
+      { ...alert, id: 4, rule_name: '期限', rule_type: 'entity_state', entity_name: 'vc01 の証明書', context_key: key(':cert'), state: 'firing', condition: 'host_certificate', stage: 'expiring' },
       { ...alert, id: 5, rule_name: '条件だけ', context_key: key(':Lost'), condition: 'Lost' },
       { ...alert, id: 6, rule_name: '指標', rule_type: 'metric_threshold', entity_moid: 'host-3', context_key: key('host-3') },
       { ...alert, id: 7, rule_name: '指標の名前', rule_type: 'metric_threshold', entity_name: 'esx03', entity_moid: 'host-3', context_key: key('host-3') },
@@ -169,7 +169,7 @@ it('条件のある通知は「対象 / 条件」を出し、鍵と段を出さ�
       return row.querySelector('.hint')!.textContent!.split(' ・ ').slice(1)
     })
     expect(shown).toEqual([
-      ['vc01', 'esx01 / Lost'], ['vc01', 'esx01 / Down'], ['vc01', 'host-2 / Lost'], ['vc01', 'vc01 の証明書 / cert'],
+      ['vc01', 'esx01 / Lost'], ['vc01', 'esx01 / Down'], ['vc01', 'host-2 / Lost'], ['vc01', 'vc01 の証明書 / ホストの証明書の期限（期限が近い）'],
       ['vc01', 'Lost'], ['vc01', key('host-3')], ['vc01', 'esx03'],
     ])
   } finally {

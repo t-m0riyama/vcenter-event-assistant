@@ -194,3 +194,27 @@ describe('続いた時間の条件の下書き（Issue #576 の A2）', () => {
     expect(reconcileAlertRuleDrafts(drafts, [metric({ threshold: 2 }, recentRevision)])[key].edits).toEqual({ for_minutes: '0' })
   })
 })
+
+describe('状態と期限のルールの、出していない日数の下書き（Issue #576 の C3）', () => {
+  const state = (config: AlertRuleDraftSource['config'], patch: Partial<AlertRuleDraftSource> = {}) => rule({ rule_type: 'entity_state', config, ...patch })
+  const withdrawn = () => {
+    let drafts = applyAlertRuleEdit({}, state({ conditions: ['time_skew'] }), { conditions: ['time_skew', 'license'] })
+    drafts = applyAlertRuleEdit(drafts, state({ conditions: ['time_skew'] }), { expiry_days: '60', name: 'Renamed' })
+    return applyAlertRuleEdit(drafts, state({ conditions: ['time_skew'] }), { conditions: ['time_skew'] })
+  }
+
+  it.each([[{}], [{ expiry_days: 30 }]])('期限の条件を外した後に、サーバーで期限の条件と %j が足されても、復活も競合もしない', (days) => {
+    const reloaded = state({ conditions: ['time_skew', 'license'], ...days }, { revision: recentRevision })
+    const drafts = reconcileAlertRuleDrafts(withdrawn(), [reloaded])
+    expect(drafts[key]).toMatchObject({ conflict: false, edits: { name: 'Renamed' } })
+    expect(drafts[key].edits).not.toHaveProperty('expiry_days')
+  })
+
+  it('期限の条件を選んでいる間の日数は残し、サーバーでも変われば競合にする', () => {
+    const drafts = applyAlertRuleEdit({}, state({ conditions: ['license'] }), { expiry_days: '60' })
+    const same = state({ conditions: ['license'] }, { revision: recentRevision })
+    expect(reconcileAlertRuleDrafts(drafts, [same])[key]).toMatchObject({ conflict: false, edits: { expiry_days: '60' } })
+    const changed = state({ conditions: ['license'], expiry_days: 30 }, { revision: recentRevision })
+    expect(reconcileAlertRuleDrafts(drafts, [changed])[key].conflict).toBe(true)
+  })
+})

@@ -355,7 +355,7 @@ it('対象を列に持つ行は表記と条件を出し、UUID を含む鍵を�
     { ...target, id: 1, rule_name: '切断', rule_type: 'event_score', context_key: key, entity_name: 'esx01', entity_moid: 'host-1',
       target_label: 'esx01（vc01）', condition: 'HostConnectionLostEvent', can_resolve: true },
     { ...target, id: 2, rule_name: '期限', rule_type: 'entity_state', context_key: `${vcenter}::vcenter_certificate`,
-      entity_name: null, entity_moid: null, target_label: 'vc01 の証明書', condition: 'vcenter_certificate', stage: 'near' },
+      entity_name: null, entity_moid: null, target_label: 'vc01 の証明書', condition: 'vcenter_certificate', stage: 'expired' },
     { ...target, id: 3, rule_name: '表記なし', rule_type: 'entity_state', context_key: `${vcenter}::license`,
       entity_name: null, entity_moid: null, condition: 'license' },
   ] })
@@ -365,13 +365,15 @@ it('対象を列に持つ行は表記と条件を出し、UUID を含む鍵を�
   expect(within(cells[0]).getByText('esx01（vc01）')).toHaveClass('entity-name')
   expect(within(cells[0]).getByText('HostConnectionLostEvent')).toHaveClass('context-key-note')
   expect(within(cells[1]).getByText('vc01 の証明書')).toHaveClass('entity-name')
-  expect(within(cells[2]).getByText('license')).toHaveClass('context-key')
+  // 状態と期限の条件は、名前と段で出す（イベントスコアの条件は、イベントの種別のまま）
+  expect(within(cells[1]).getByText('vCenter の証明書の期限（期限切れ）')).toHaveClass('context-key-note')
+  expect(within(cells[2]).getByText('ライセンスの期限')).toHaveClass('context-key')
   expect(container.textContent).not.toContain(vcenter)
   const params = (name: RegExp) => new URLSearchParams(screen.getByRole('link', { name }).getAttribute('href')!.split('?')[1])
   // リンクは表記ではなく、対象の名前と moid で絞る
   const named = params(/^切断・esx01（vc01） \/ HostConnectionLostEvent.*をタイムラインで見る/)
   expect([named.get('entity'), named.get('entity_moid'), named.get('vcenter_id')]).toEqual(['esx01', 'host-1', vcenter])
-  const nameless = params(/^期限・vc01 の証明書 \/ vcenter_certificate.*をタイムラインで見る/)
+  const nameless = params(/^期限・vc01 の証明書 \/ vCenter の証明書の期限（期限切れ）.*をタイムラインで見る/)
   expect([nameless.get('entity'), nameless.get('entity_moid'), nameless.get('vcenter_id')]).toEqual([null, null, vcenter])
 
   fireEvent.click(screen.getByRole('button', { name: '解消' }))
