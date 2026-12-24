@@ -136,7 +136,12 @@
   - 対象の絞り込み（`GET /api/entities/alerts` とタイムラインの moid の指定）: `entity_alert_keys.entity_alert_row_condition()`。列の完全一致か、`vcenter_id` が NULL の行の鍵の完全一致。
   - タイムラインの vCenter の絞り込み: 列の一致か、`vcenter_id` が NULL の行の今の規則（種別だけの `event_score` は残す）。行の `detail` は「イベント種別: … / 対象: …」（`event_score` 以外は「条件: …」）。`ref.event_type` は LLM の材料にそのまま渡るので、`event_score` の `condition` だけを入れ、鍵と条件の ID は入れない。`entity_type` は列に無いので、moid が `host-` で始まる行だけ `HostSystem` にし、ほかは null。
   - 発火時の材料: 列の vCenter と moid でタイムラインを絞る（moid が無ければ vCenter だけ）。状態と影響範囲も同じ対象で集める。
-  - インシデントへの写し: 列の値を写す。moid も名前も無い通知だけ、`entity_name` に表記を写す（1,024 文字まで。画面はこれをタイムラインの絞り込みに使わない）。`incident_alerts` に条件と段の列は無い。
+  - インシデントへの写し: 列の値を写す。moid も名前も無い通知だけ、`entity_name` に表記を写す（1,024 文字まで。画面はこれをタイムラインの絞り込みに使わない）。`condition`・`stage` は、同じ名前の列（移行 `a576c1d2e3f4`、NULL 可。過去の写しは埋めない）に写す。
+    - 今の種類の写しも、鍵から取り出した `vcenter_id` を持つ。写しでは `vcenter_id` ではなく `condition` の有無で見分ける。
+    - `condition` のある写しは、インシデントの詳細と調査資料の報告書で「対象 / 条件」と出す（対象は `entity_name`、無ければ `entity_moid`。報告書は 2 つを別々に 200 文字で切る）。`stage` は画面にも報告書にも出さない。
+    - `GET /api/incidents/{id}` の `alerts` と `incident.json` では、値の無い欄をキーごと省く。`alerts.csv` は、条件か段のある写しが 1 件でもあるときだけ、`entity_name` の後に `condition`・`stage` の列を足す。
+    - LLM の材料には、どちらも送らない（`TABLE_FIELDS` の `N`）。
+  - 自動スナップショット: `operator_note` は「自動スナップショット: ルール名 (表記 / 条件)」。`trigger_evidence` に `target_label`（通知に出した表記。無ければ名前、moid の順）と `condition` を、値のあるものだけ足す。調査資料の「アラートの根拠」の「対象の鍵」は、この 2 つがあれば鍵の代わりに出す。`trigger_id` と `trigger_evidence.context_key` は鍵のまま（重複の判定と、元の行との照合に使う）。障害パターンの共通の対象の鍵は表記を持つが、`vcenter_id` の列が NULL なので、メモも根拠も鍵のまま。
   - `GET /api/entities/alerts` の `enabled_rule_count` は、まだ `metric_threshold` と `event_pattern` だけを数える。対象を列に持つルールは、その設定か種類を受け付ける PR で足す。
 - **`stale` の理由:** テンプレートの変数 `stale_reason`。渡さなければ `metric data is outdated`。メトリクスでない種類は `extra_context` で渡す。
 
@@ -547,7 +552,7 @@ Issue #577 の PR D で、表 `alert_evidence_captures`（`AlertEvidenceCapture`
   - **重複の判定:** 材料の行がある自動の行は、期間で比べない（2 段目で期間が変わるため）。
   - **LLM:** 材料の行のある自動のスナップショットは、インシデントに紐付いていても、インシデントの LLM の材料に入れない（`services/incident_llm_preview.py` の `read_copies`）。結果のあったものの数だけを、プレビューの応答の `excluded_alert_evidence_results` に返す。
   - **出力（PR E2）:** 書式は `services/alert_evidence_report.py`。状態の表を読むモジュール（`services/alert_evidence` など）を import しない（`tests/test_storage_nfs_not_exported.py` の守る側の入口。LLM・チャット・ダイジェスト・通知から届かないことも固定する）。材料の行はルートで読み（`read_evidence_sources`）、値に移してから出力のスレッドに渡す。権限は今の出力と同じ viewer 以上。
-    - **タイムラインの出力:** 自動の行も結果があれば出力する。結果の無い行は、材料があっても今までどおり 409（材料はインシデントの出力で出す）。報告書の「条件」の下に「アラートの根拠」（`trigger_evidence` のルール名・鍵・状態・発火の時刻・詳細。200 文字でコードスパン）と「発火時の材料」を書き、ZIP に `evidence.json`（行の状態・理由・時刻・求めた期間と集めた期間・`narrowed`・`evidence_payload` そのまま）を入れる。材料の行の無い自動の行は、根拠だけを書く。`evidence_payload` は保存の時点で 8 MiB までなので、ここでは切らない。
+    - **タイムラインの出力:** 自動の行も結果があれば出力する。結果の無い行は、材料があっても今までどおり 409（材料はインシデントの出力で出す）。報告書の「条件」の下に「アラートの根拠」（`trigger_evidence` のルール名・鍵〔対象を列に持つ通知では表記と条件〕・状態・発火の時刻・詳細。200 文字でコードスパン）と「発火時の材料」を書き、ZIP に `evidence.json`（行の状態・理由・時刻・求めた期間と集めた期間・`narrowed`・`evidence_payload` そのまま）を入れる。材料の行の無い自動の行は、根拠だけを書く。`evidence_payload` は保存の時点で 8 MiB までなので、ここでは切らない。
     - **インシデントの出力:** 紐付けた自動の行ごとに、報告書の「紐付けたスナップショット」の下に根拠と材料を書き、ZIP の `evidence/<スナップショットの ID>.json` に入れる。ファイルの合計は 8 MiB（`EVIDENCE_LIMIT`）までで、新しい発火から順に入れ、入れなかった ID を報告書と `incident.json` の `alert_evidence`（ID・状態・入れたか・バイト数）に書く。タイムラインの結果は今までどおり入れない。
     - **報告書の文:** 件数と時刻と状態だけを書く。行の状態ごとに文を分ける（`pending` は「まだ材料はありません」、`partial` は「タイムラインはまだ集めています」、`failed` は理由と材料の有無、`skipped` は理由）。`evidence_payload` が NULL（保持期間の掃除）・大きすぎた印・外した節（`omitted`）・節の `not_collected`（理由）・`failed`・`transient`・`late` の遅れ・上限で切った件数（状態の変化は新しい順）・0 件のときの観測や収集の状態・検知の記録の注記を、どれも「何も無かった」と読ませない文にする。実行中のタスクと今の状態は、集めた時点（`as_of`）の値として、発火の時刻と並べて書く。期間は `requested_from` とスナップショットの `from_time` を UTC で比べ、狭めたときは求めた期間と集めた期間の両方を書く。`requested_from` が無い行は「狭めたかは分かりません」と書く。
   - **画面の API（PR F2a）:** どれも viewer 以上で、材料そのもの（`evidence_payload`）は材料を読む API だけが返す。

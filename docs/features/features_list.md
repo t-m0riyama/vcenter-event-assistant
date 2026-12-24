@@ -201,7 +201,7 @@ vCenter Event Assistant のフロントエンドは、以下のタブなどで�
 | **incidents** | 障害ごとの対応状況と要約 | id, title, status, level, assignee, summary, resolved_at, revision | 解決から `INCIDENT_RETENTION_DAYS`（既定 90 日）。未解決は自動削除しない |
 | **incident_entries** | 経過のメモと操作の記録 | id, incident_id, kind, body, author, deleted_at | インシデントの削除に連動。個別削除では本文を空にする |
 | **incident_events** | 紐付けたイベントの写し | id, incident_id, event_id, vcenter_id, collector_id, vmware_key, occurred_at | 解除またはインシデントの削除まで保持 |
-| **incident_alerts** | 紐付けた通知履歴の写し | id, incident_id, alert_history_id, rule_id, occurred_at, context_key | 解除またはインシデントの削除まで保持 |
+| **incident_alerts** | 紐付けた通知履歴の写し | id, incident_id, alert_history_id, rule_id, occurred_at, context_key, condition, stage | 解除またはインシデントの削除まで保持 |
 | **incident_logs** | 紐付けたログの写し（本文は 2,000 文字まで） | id, incident_id, log_id, vcenter_id, source_id, log_kind, file_generation, byte_offset, effective_at | 解除またはインシデントの削除まで保持 |
 | **incident_snapshots** | 保存済みスナップショットとの紐付け | id, incident_id, snapshot_id, added_by, added_at | 解除または参照先の削除まで保持。紐付けがある間はスナップショットの行と保存結果を自動削除しない |
 | **incident_llm_texts** | インシデントに紐付けて生成した LLM の文（Issue #555。1 インシデント 200 件まで） | id, incident_id, kind, target_scope, body, period_from/to, evidence, provider, model, input_sha256, generated_by, generated_at | インシデントの削除に連動 |
