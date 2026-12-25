@@ -340,30 +340,29 @@ def _write_history(history: AlertHistory, deliveries: Sequence[AlertDelivery]) -
 
 
 async def _update_history(session: AsyncSession, history: AlertHistory) -> None:
-    """変えた配送を書いてから、同じ履歴の配送を全部読み直し、まとめを書く。先に ``_load_delivery()`` で錠を取ること。"""
+    """変えた配送を書いてから、同じ履歴の配送を全部読み直し、まとめを書く。先に ``_load_delivery()`` で錠を取ること。
+
+    ほかの配送は、ここで初めて読む（自分の配送も、錠を取った後に読んでいる）ので、古い値は混ざらない。履歴の行は、
+    確定のときの 1 回だけ UPDATE する。この後に flush や問い合わせを挟まない（理由は ``_claim_snapshot()``）。
+    """
     await session.flush()
     deliveries = await session.scalars(
-        select(AlertDelivery)
-        .where(AlertDelivery.history_id == history.id)
-        .order_by(AlertDelivery.id)
-        .execution_options(populate_existing=True)
+        select(AlertDelivery).where(AlertDelivery.history_id == history.id).order_by(AlertDelivery.id)
     )
     _write_history(history, deliveries.all())
 
 
-async def _claim_snapshot(session: AsyncSession, history_id: int, now: datetime) -> bool:
-    """スナップショットと材料を作る番を取る。履歴 1 行につき 1 回だけ真。知らせなかった履歴では取らない。"""
-    claimed = await session.execute(
-        update(AlertHistory)
-        .where(
-            AlertHistory.id == history_id,
-            AlertHistory.snapshot_claimed_at.is_(None),
-            AlertHistory.notify_reason.is_(None),
-        )
-        .values(snapshot_claimed_at=now)
-        .execution_options(synchronize_session=False)
-    )
-    return claimed.rowcount == 1
+def _claim_snapshot(history: AlertHistory, now: datetime) -> bool:
+    """スナップショットと材料を作る番を取る。履歴 1 行につき 1 回だけ真。知らせなかった履歴では取らない。
+
+    ``_load_delivery()`` で錠を取った後に読んだ行を渡すこと（錠より前に読んだ値では、2 つの開始が両方とも取る）。
+    別の UPDATE にはしない。PostgreSQL では、同じトランザクションで履歴の行を 2 回 UPDATE すると、外部キーの確認が
+    ルールの行の錠を取り、ルールの削除（ルール → CASCADE で履歴）とデッドロックする。
+    """
+    if history.snapshot_claimed_at is not None or history.notify_reason is not None:
+        return False
+    history.snapshot_claimed_at = now
+    return True
 
 
 def _finish(delivery: AlertDelivery, status: str, error_message: str | None) -> None:
@@ -617,7 +616,7 @@ async def _deliver_one(delivery_id: int, settings: Settings) -> str | None:
         history.notified_at = history.last_attempt_at
         history_id = history.id
         # 印は、試行の開始と一緒に確定する。作るのに失敗しても、次の試行では作らない。
-        claimed = await _claim_snapshot(session, history_id, now)
+        claimed = _claim_snapshot(history, now)
         attempt = delivery.attempt_count
         is_mock = delivery.is_mock
 

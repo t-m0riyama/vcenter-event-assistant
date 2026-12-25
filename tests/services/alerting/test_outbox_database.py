@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import sqlite3
 import uuid
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, patch
@@ -1118,10 +1119,13 @@ async def _wait_for_a_blocked_transaction(settings) -> None:
             await asyncio.sleep(0.02)
 
 
-@pytest.mark.parametrize("deletion", ["bulk", "single"])
+@pytest.mark.parametrize("deletion", ["bulk", "single", "rule", "import"])
 @pytest.mark.parametrize("stage", ["start", "expired", "result"])
 async def test_history_deletion_during_a_delivery_write_does_not_deadlock(database, caplog, stage, deletion):
-    """配送を書くトランザクションの最初の UPDATE の直後に、履歴の削除を重ねる。削除が錠を待ってから続ける。"""
+    """配送を書くトランザクションの最初の UPDATE の直後に、履歴の削除を重ねる。削除が錠を待ってから続ける。
+
+    ``rule``・``import`` は、ルールの錠を持って履歴を待つ（CASCADE）。配送の側がその後にルールの錠を取ると、輪になる。
+    """
     settings, _ = database
     rule_id = await _new_rule(settings)
     await _enqueue(settings, _pending(rule_id))
@@ -1147,8 +1151,15 @@ async def test_history_deletion_during_a_delivery_write_does_not_deadlock(databa
         async with session_scope(settings=settings) as session:
             if deletion == "bulk":
                 await bulk_delete_alert_history(AlertHistoryBulkDeleteRequest(ids=[history.id]), session)
-            else:
+            elif deletion == "single":
                 await delete_alert_history(history.id, session)
+            elif deletion == "rule":
+                await session.execute(text("DELETE FROM alert_rules"))
+            else:
+                await import_alert_rules(AlertRulesImportRequest.model_validate({
+                    "rules": [{"name": "other", "rule_type": "event_score", "alert_level": "warning"}],
+                    "delete_rules_not_in_import": True,
+                }), session)
 
     engine = get_engine(settings=settings).sync_engine
     event.listen(engine, "after_cursor_execute", pause)
@@ -1503,6 +1514,23 @@ async def _collect_evidence(settings) -> None:
         (await session.scalars(select(AlertRule))).one().config = {"capture_evidence": True}
 
 
+async def test_overlapping_first_starts_claim_the_snapshot_once(database):
+    """先の開始が確定する前に、もう片方の開始が重なる。錠より前に読んだ印で決めると、両方が番を取る。"""
+    settings, _ = database
+    ids = await _two_deliveries(settings, state="firing")
+    overlap, snapshot = _Overlap(settings), AsyncMock()
+    overlap.armed = True
+    with (
+        overlap,
+        patch.object(outbox, "save_snapshot", new=snapshot),
+        patch.object(EmailChannel, "notify", new=AsyncMock(return_value=_SENT)),
+    ):
+        async with asyncio.timeout(60):
+            results = await asyncio.gather(*(overlap.other(outbox._deliver_one(i, settings)) for i in ids))
+    assert overlap.paused.is_set() and results == ["succeeded", "succeeded"]
+    assert snapshot.await_count == 1
+
+
 async def test_two_first_attempts_make_one_snapshot(database, caplog):
     """2 つの初回が重なっても、スナップショットと材料は 1 件だけ。もう片方の配送が先に進んでも、失わない。"""
     settings, _ = database
@@ -1553,6 +1581,18 @@ async def test_two_first_attempts_make_one_snapshot(database, caplog):
     assert history.snapshot_claimed_at is not None and captures[0].alert_history_id == history.id
 
 
+def _sqlite_write_locked(path: str) -> bool:
+    connection = sqlite3.connect(path, timeout=0, isolation_level=None)
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute("ROLLBACK")
+    except sqlite3.OperationalError:
+        return True
+    finally:
+        connection.close()
+    return False
+
+
 async def test_snapshot_survives_a_write_between_its_reads_and_writes(database, caplog):
     """スナップショットを作る途中に、ほかの処理が書いて確定しても、作れる（SQLite は、読んだ後の書き込みを断る）。"""
     settings, _ = database
@@ -1577,7 +1617,13 @@ async def test_snapshot_survives_a_write_between_its_reads_and_writes(database, 
         try:
             writers.append(asyncio.create_task(write()))
             await issued.wait()
-            await asyncio.wait(writers, timeout=0.2)  # 書けるなら、確定（か、その待ち）まで進める。
+            if engine.dialect.name == "sqlite":
+                # 誰かが書き込みの錠を持つまで待つ。作る側が先に取っていれば、すぐに抜ける。取っていなければ、
+                # 相手が取った後になり、作る側の書き込みは必ず断られる。
+                while not _sqlite_write_locked(engine.url.database):
+                    await asyncio.sleep(0.01)
+            else:
+                await asyncio.wait(writers)
         finally:
             event.remove(engine, "before_cursor_execute", before)
         return snapshot
@@ -1690,8 +1736,21 @@ async def test_retention_keeps_a_history_with_a_waiting_delivery(database):
     assert await purge() == 0  # メールがまだ残っている。
     async with session_scope(settings=settings) as session:
         await session.delete((await session.scalars(select(AlertNotificationOutbox))).one())
-    assert await purge() == 1
+    statements = []
+
+    def record(_conn, _cursor, statement, *_args) -> None:
+        statements.append(statement)
+
+    sync_engine = get_engine(settings=settings).sync_engine
+    event.listen(sync_engine, "before_cursor_execute", record)
+    try:
+        assert await purge() == 1
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", record)
     assert await _history_and_deliveries(settings) == ([], [])
+    # 消した行の ID を読まない（保持期間の削除は、一度に多くの行を消す）。
+    (deletion,) = [statement for statement in statements if statement.startswith("DELETE FROM alert_history")]
+    assert "RETURNING" not in deletion
 
 
 async def test_claim_migration_marks_tried_and_finished_histories(database, monkeypatch):

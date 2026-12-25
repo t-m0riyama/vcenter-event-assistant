@@ -350,13 +350,15 @@ async def purge_old_alert_history(session: AsyncSession, *, settings: Settings) 
     if days <= 0:
         return 0
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    res = await session.execute(delete(AlertHistory).where(
+    statement = delete(AlertHistory).where(
         AlertHistory.notified_at < cutoff,
         AlertHistory.delivery_status.notin_(["pending", "retrying"]),
         ~exists().where(
             AlertDelivery.history_id == AlertHistory.id, AlertNotificationOutbox.delivery_id == AlertDelivery.id,
         ),
-    ))
+    )
+    # 既定では、EXISTS のある条件だと RETURNING で消した ID を全部読み、読み込んだ行と合わせる。ここでは要らない。
+    res = await session.execute(statement.execution_options(synchronize_session=False))
     return res.rowcount or 0
 
 

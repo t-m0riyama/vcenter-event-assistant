@@ -159,7 +159,8 @@
   - `is_mock` は登録したときのモードで決め、後で変えない。モックかどうかは、履歴の `channel` ではなくこの列で判定する。
   - 再送・期限切れ・結果は配送の行に書き、履歴の列には、同じ履歴の配送の全部から計算したまとめを入れる（PR E1b。`_write_history()`）。配送が 1 つならその値のまま、2 つ以上なら `channel` は `multiple` で、計算は計画書 2.5 の表のとおり。履歴の `delivery_status`・`attempt_count` などを直接書かない。
   - 配送を書くトランザクションは、`_load_delivery()`（履歴の行の錠を取ってから読む）→ 配送の行を変える → `_update_history()`（配送を全部読み直して、まとめを書く）の順にする。錠より前に履歴や配送を読まない。履歴の削除も履歴から先に錠を取るので、逆の順にするとデッドロックする。
-  - 自動のスナップショットと発火時の材料は、`_claim_snapshot()` が `alert_history.snapshot_claimed_at` を NULL から変えた処理だけが作る。
+  - 自動のスナップショットと発火時の材料は、`_claim_snapshot()` が真を返した処理（`alert_history.snapshot_claimed_at` を NULL から変えた処理）だけが作る。錠を取った後に読んだ値で決め、まとめと同じ 1 回の UPDATE で書く。
+  - 配送を書くトランザクションの中で、履歴の行を 2 回 UPDATE しない。PostgreSQL では 2 回目に外部キーの確認が走ってルールの行の錠を取り、ルールの削除とデッドロックする。
   - 保持期間の削除（`purge_old_alert_history()`）は、まとめが終わった値でも、送信待ちの行が残る履歴を消さない。
   - `alert_uid`・`sequence` は、登録したときの `alert_states` の `alert_uid` と `notify_seq`。API には出さない。
 - **古い状態の行の削除:** 保持期間のジョブの `purge_old_alert_states()`。`vcenter_id` が NULL でなく、`resolved`・`stale`・`pending` で、行の時刻（`fired_at`・`resolved_at`・`last_notified_at`・`last_judged_at`・`candidate_since`）がどれも `ALERT_HISTORY_RETENTION_DAYS` より古いものを消す。評価の窓（`ALERT_EVENT_EVAL_LOOKBACK_HOURS`）のほうが長ければ、窓を使う。0 なら消さない。
