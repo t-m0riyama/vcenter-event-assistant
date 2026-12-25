@@ -100,6 +100,7 @@ vCenter の接続情報を登録・編集・管理します。
 - **読み込みと書き出しで、検証を分ける**（`api/schemas/alerts.ts`）。前の版の API が断らなかったキーの検証を、書き出しにも使う `alertRulesFileShape` に足すと、使えない値のルール 1 件で全体を書き出せなくなる。読み込み専用の `alertRulesFileSchema` に足す。
 - **出していない欄の下書きは、変更の判定・検証・送信のどれでも無視する。** 状態と期限のルールの日数は、期限の条件を選んでいる間だけ出る。下書きには残し（選び直すと戻る）、送るときに外す（`alertRuleStates.ts` の `setStateConfig`、`alertRuleDrafts.ts` の `sameStateValues`）。
 - **除く種別は、欄の文字のまま下書きに持つ**（`alertRuleBaseline.ts`）。配列で持つと、改行を打った直後の空の行が消えて、次の行を書けない。下書きに残すかは文字で、変更の判定・読み直しとの照合・送信は、空白・空の行・重複・順序を除いた種別で比べる。
+- **加える前の候補の欄の文字も、パネルが持つ**（`AlertRulesPanel.tsx` の `newCandidate`・`rowCandidates`）。部品の中だけに持つと、残したまま保存したことに気づけない。残っていたら保存を止める。
 - **状態と期限の条件の名前**は `src/alerts/stateConditions.ts` が正本。通知の本文の `_LABELS`（`alert_eval_entity_state.py`）と揃える（Python のテストで比べる）。アラートの行の `condition` は `alertConditionText()` で出す（イベントスコアの行ではイベントの種別なので、そのまま返る）。
 - `.hint` の余白と色は `App.css` が後から読まれて勝つ。パネルの CSS で変えるときは、包みのクラスを添える（`.alert-rule-key-by .hint`）。
 
