@@ -62,8 +62,8 @@ ALLOWED_VALUES: dict[str, frozenset[str]] = {
     "entity_type": ENTITY_TYPES,
     "metric_key": METRIC_KEYS,
     # 状態と期限のルールの種類（``entity_state``）も送る（2026-12-25 の利用者の決定）。条件の ID と段は送らない。
-    # 平常との比較（``baseline_unusual``。PR D1）は、送るかを決めるまで送らない。種類の欄は省かれる。
-    "alert_rule_type": frozenset(get_args(AlertRuleType)) - {"baseline_unusual"},
+    # 平常との比較（``baseline_unusual``）も、種類の欄でだけ送る（2026-12-25 の利用者の決定）。種別・件数・平常の幅は送らない。
+    "alert_rule_type": frozenset(get_args(AlertRuleType)),
     "alert_state": ALERT_STATES,
     "config_change_kind": frozenset(CONFIG_CHANGE_LABELS),
     "pattern_id": frozenset(PATTERN_TITLES),

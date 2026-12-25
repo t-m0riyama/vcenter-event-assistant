@@ -178,7 +178,7 @@ async def test_evaluated_row_reaches_every_reader_without_the_key(client: AsyncC
     shown.append(report.split("## 紐付けた通知\n", 1)[1].split("\n## ", 1)[0])
     assert not [text for text in shown if str(vid) in text]
 
-    # 外部の LLM に送る材料。種別・件数・平常の幅・除く種別のほか、種類の値も、決まるまでは送らない
+    # 外部の LLM に送る材料。種別・件数・平常の幅・除く種別は送らない。種類の値は、種類の欄でだけ送る（2026-12-25 の決定）
     preview = await client.post(f"/api/incidents/{incident['id']}/llm-texts/preview", json={
         "kind": "investigation_summary", "target_scope": "all",
     })
@@ -190,11 +190,24 @@ async def test_evaluated_row_reaches_every_reader_without_the_key(client: AsyncC
     sent = json.dumps(payload, ensure_ascii=False)
     assert not [text for text in (
         str(vid), "vc01", KIND, "CanaryExcluded", "exclude_event_types", "いつもより多い", "47 件", "平常:",
-        "baseline_unusual", row["context_key"],
+        row["context_key"],
     ) if text in sent]
     [alert] = payload["alerts"]
-    assert "rule_type" not in alert and alert["state"] == "firing"
+    assert alert["rule_type"] == "baseline_unusual" and alert["state"] == "firing"
+    places = _where(payload, "baseline_unusual")
+    assert len(places) >= 2 and "$.alerts[0].rule_type" in places
+    assert not [place for place in places if not place.endswith((".rule_type", ".ref.alert_rule_type"))]
     assert len([item for timeline in payload["timelines"] for item in timeline["items"] if item["kind"] == "alert"]) == 1
+
+
+def _where(node, text: str, path: str = "$") -> list[str]:
+    """材料の中で、文字列 ``text`` を含む値と鍵の場所を全部挙げる。"""
+    if isinstance(node, dict):
+        found = [f"{path}.{key}" for key in node if text in key]
+        return found + [place for key, value in node.items() for place in _where(value, text, f"{path}.{key}")]
+    if isinstance(node, list):
+        return [place for index, value in enumerate(node) for place in _where(value, text, f"{path}[{index}]")]
+    return [path] if isinstance(node, str) and text in node else []
 
 
 async def test_manual_resolve_is_refused(client: AsyncClient, fired) -> None:

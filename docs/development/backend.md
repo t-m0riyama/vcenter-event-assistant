@@ -195,7 +195,7 @@
 - **移り方:** 該当で発火して知らせ、続く間は `last_judged_at` だけを進める。非該当では `close_silently()` で知らせずに解消する。判定できない間は変えず、`last_judged_at` とアプリの起動の新しいほうから 2 時間続いたら、知らせずに解消する。該当でも、`last_judged_at` から 2 時間以上あいていれば、知らせずに閉じて、新しい発火として知らせる。間隔が 1 時間を超えるコレクタの種別では、どちらの 2 時間にも、その間隔を足す。`pending` と `stale` は使わない。
 - **対象から外れた行**は、判定より先に知らせずに閉じる。vCenter の削除・無効、`BASELINE_ENABLED=false`、除いた種別、種類を変えたルールに残った行。自分の行かどうかは、鍵を作り直して比べ、`last_judged_at` があることも見る（moid の無い、対象ごとの `event_score` の行は、鍵が同じ文字列になる）。
 - **評価の間隔:** ルールごとに 600 秒おき（集計の間隔と同じ）。版が変わったときと失敗したときの扱いは、状態のアラートと同じ。判定は `AlertEvaluationDeps.shared` に置き、1 回の `evaluate_all()` の中でルールの間で使い回す。終わるたびに INFO のログ `baseline alerts evaluated rule_id=… unusual=… firings=… resolutions=… elapsed_ms=…` を出す。
-- **LLM に送らないもの:** 種別（`condition`）、件数、平常の幅、本文と、種類の値 `baseline_unusual`（送るかを決めるまで。`incident_llm_values.py` で除き、種類の欄は省かれる）。
+- **LLM に送るもの・送らないもの:** 種類の値 `baseline_unusual` は、ほかの種類と同じく、種類の欄（`rule_type`・`ref.alert_rule_type`）でだけ送る（2026-12-25 の利用者の決定）。種別（`condition`）、件数、平常の幅、本文は送らない。
 - **手動の解消はできない。**
 
 #### まとまりで通知するルール（`grouping`）
