@@ -81,6 +81,7 @@ class World:
         self.rule_id = 0
         self.events = 1000
         self.waits: list[float] = []
+        self.clock = 0.0  # 待ちの上限を測る時計（秒）
         self.configure()
 
     def configure(self, **values) -> None:
@@ -93,6 +94,7 @@ class World:
     async def sleep(self, seconds: float) -> None:
         """読み直しの待ち。本物の時間は待たない。"""
         self.waits.append(seconds)
+        self.clock += seconds
 
     @property
     def hour(self) -> datetime:
@@ -220,6 +222,7 @@ async def world(request, tmp_path, monkeypatch):
     monkeypatch.setattr(alert_eval_baseline_unusual, "_last_evaluations", {})
     monkeypatch.setattr(alert_eval_baseline_unusual, "_unsettled", {})
     monkeypatch.setattr(alert_eval_baseline_unusual, "_sleep", world.sleep)
+    monkeypatch.setattr(alert_eval_baseline_unusual, "_clock", lambda: world.clock)
     monkeypatch.setattr(runtime, "utcnow", lambda: world.now)
     monkeypatch.setattr(registry, "_registry", None)  # 前のテストが残した一覧で、コレクタを「外したもの」にしない
     try:
@@ -601,6 +604,25 @@ async def test_collector_that_was_just_disabled_or_removed_does_not_hide_the_nex
     assert results == [(0, 0), (0, 1), (1, 0)]
 
 
+@pytest.mark.parametrize("hours", [6, 15])
+async def test_unrelated_old_row_does_not_hide_the_next_burst(world: World, monkeypatch, hours: int) -> None:
+    """長く判定できていない別の種別の行があっても、ほかの種別を出したコレクタを、その行の古い時刻から数えない。"""
+    daily = CollectorRegistration("example.daily", None, "external", CollectorConfig(True, 86400), "enabled")
+    use_registry(monkeypatch, registered(EventsCollector), registered(TasksCollector), daily)  # Tasks は有効だが、止まっている
+    old = NOW - 20 * H
+    async with session_scope() as session:
+        session.add(AlertState(
+            rule_id=world.rule_id, context_key=f"{VC}::vim.event.Old", state="firing", fired_at=old, last_judged_at=old,
+            vcenter_id=VC, condition="vim.event.Old", resource_label="vc01", open_targets=["email"], notify_seq=1,
+        ))
+        session.add(EventRecord(
+            vcenter_id=VC, collector_id="example.daily", occurred_at=old, event_type="vim.event.Old", message="m", vmware_key=1,
+        ))
+    results = await _quiet_hours_with_a_stopped_collector(world, NOW - hours * H, same_type=True)
+    assert results == [(0, 0), (0, 1), (1, 0)]
+    assert (await world.states())[f"{VC}::vim.event.Old"].state == "firing"
+
+
 def test_interval_of_a_collector(monkeypatch) -> None:
     use_registry(monkeypatch, registered(EventsCollector, 7200), registered(TasksCollector, status="disabled"))
     interval_of = alert_eval_baseline_unusual._interval_of
@@ -645,11 +667,52 @@ async def test_hours_without_any_working_collector_are_unknown(world: World) -> 
     assert await world.evaluate() == (0, 0)
 
 
-@pytest.mark.parametrize(("slow", "fast"), [(TasksCollector, EventsCollector), (EventsCollector, TasksCollector)],
-                         ids=["slow_tasks", "slow_events"])
-async def test_ongoing_burst_from_a_slow_collector_is_one_firing(world: World, monkeypatch, slow, fast) -> None:
-    """2 時間ごとに取るコレクタの種別が、12 時間ずっと多い。まだ届いていない時間帯を 0 件と読んで、解消と発火を繰り返さない。"""
-    use_registry(monkeypatch, registered(slow, 7200), registered(fast))
+@pytest.mark.parametrize("seconds", [600, 1200, 1800, 3600])
+@pytest.mark.parametrize("phase", [5, 20])
+@pytest.mark.parametrize("rate", [6, 9])
+async def test_ongoing_burst_from_a_collector_without_ranges_is_one_firing(
+    world: World, monkeypatch, seconds: int, phase: int, rate: int,
+) -> None:
+    """取った範囲を伝えないプラグインの種別が、ずっと多い（いつもは毎時 1 件）。1 つ前の時間帯の残りが届く前に、少ないと読まない。"""
+    use_registry(monkeypatch, CollectorRegistration("example.plain", None, "external", CollectorConfig(True, seconds), "enabled"))
+    world.now = start = NOW.replace(minute=0)
+    for step in range(-1, 7):
+        await world.past(start + step * H, {KIND: 1})
+    await world.count(start - H, {KIND: 1})
+    events = [start + n * H / rate + timedelta(minutes=1) for n in range(6 * rate)]
+    total = 0
+    for minutes in range(5, 6 * 60, 5):
+        world.now = start + timedelta(minutes=minutes)
+        async with session_scope() as session:
+            if (minutes - phase) % (seconds // 60) == 0:
+                arrived = [at for at in events if at <= world.now]
+                events = events[len(arrived):]
+                for at in arrived:
+                    world.events += 1
+                    session.add(EventRecord(
+                        vcenter_id=VC, collector_id="example.plain", occurred_at=at, event_type=KIND, message="m",
+                        vmware_key=world.events,
+                    ))
+                await upsert_dirty_hours(session, dirty_keys(world.settings, VC, "event", arrived))
+            if minutes % 10 == 0:
+                session.add(MetricSample(
+                    vcenter_id=VC, sampled_at=world.now, entity_type="HostSystem", entity_moid="host-1", entity_name="h",
+                    metric_key="host.cpu.usage_pct", value=1.0,
+                ))
+                await upsert_dirty_hours(session, dirty_keys(world.settings, VC, "metric", [world.now]))
+        if minutes % 10 == 0:
+            await run_rollup(world.settings, now=world.now)
+            total += (await world.evaluate())[0]
+    assert total == 1
+
+
+@pytest.mark.parametrize(("slow", "fast", "hours"), [
+    (TasksCollector, EventsCollector, 2), (EventsCollector, TasksCollector, 2),
+    (TasksCollector, EventsCollector, 3), (TasksCollector, EventsCollector, 6),
+], ids=["slow_tasks", "slow_events", "3h", "6h"])
+async def test_ongoing_burst_from_a_slow_collector_is_one_firing(world: World, monkeypatch, slow, fast, hours: int) -> None:
+    """``hours`` 時間ごとに取るコレクタの種別が、12 時間ずっと多い。まだ届いていない時間帯を 0 件と読んで、解消と発火を繰り返さない。"""
+    use_registry(monkeypatch, registered(slow, hours * 3600), registered(fast))
     world.now = start = NOW.replace(minute=0, second=30)
     for step in range(-2, 22):
         await world.past(world.hour + step * H, {})
@@ -661,17 +724,17 @@ async def test_ongoing_burst_from_a_slow_collector_is_one_firing(world: World, m
         world.now = start + step * timedelta(minutes=10)
         if step:
             await world.ingest(fast, world.now - timedelta(minutes=11))
-        if step % 12 == 0:
-            since = world.now - 2 * H - timedelta(seconds=1)
-            burst = [(KIND, since + n * timedelta(minutes=3)) for n in range(1, 40)] if step <= 72 else []
+        if step % (6 * hours) == 0:
+            since = world.now - hours * H - timedelta(seconds=1)
+            burst = [(KIND, since + n * timedelta(minutes=3)) for n in range(1, 20 * hours)] if step <= 72 else []
             await world.ingest(slow, since, burst)
         await run_rollup(world.settings, now=world.now)
         firings, resolutions = await world.evaluate()
         fired += [world.now - start] * firings
         closed += [world.now - start] * resolutions
     assert len(fired) == 1 and fired[0] < H, (fired, closed)
-    # 12:00 の回までが多い。次の 14:00 の回で、多くないと分かってから閉じる
-    assert len(closed) == 1 and closed[0] >= 14 * H, closed
+    # 12 時間後の回までが多い。その次の回で、多くないと分かってから閉じる
+    assert len(closed) == 1 and closed[0] >= (12 + hours) * H, closed
     assert await world.history() == ["firing"]
 
 
@@ -904,6 +967,7 @@ async def test_evaluation_that_always_starts_with_the_rollup_still_fires(world: 
 
     async def wait(seconds: float) -> None:
         """待ちの代わり。長く待てば集計は終わっている。"""
+        await world.sleep(seconds)
         waits.append(seconds)
         if sum(waits) > 3 and running is not None:
             await running
@@ -963,6 +1027,17 @@ async def test_values_that_never_settle_are_retried_by_the_next_job(world: World
     assert not alert_eval_baseline_unusual._unsettled
 
 
+async def test_slow_reads_count_toward_the_wait_limit(world: World, monkeypatch) -> None:
+    async def slow(*args, **kwargs):
+        world.clock += 9  # 読み取りに 9 秒かかる
+        return None
+
+    monkeypatch.setattr(alert_eval_baseline_unusual, "read_unusual_event_types", slow)
+    await world.evaluate()
+    # 9 + 0.5 + 9 + 1 + 9 で 28.5 秒。残りの 1.5 秒だけ待って、最後の 1 回を読む
+    assert (world.waits, world.clock) == ([0.5, 1, 1.5], 39)
+
+
 async def test_waiting_does_not_hold_up_other_rules_or_a_transaction(world: World, monkeypatch) -> None:
     async with session_scope() as session:
         session.add(AlertRule(name="スコア", rule_type="event_score", config={"threshold": 60}))
@@ -988,6 +1063,7 @@ async def test_waiting_does_not_hold_up_other_rules_or_a_transaction(world: Worl
         return None
 
     async def wait(seconds: float) -> None:
+        await world.sleep(seconds)
         seen.append((open_sessions, await world.history()))
 
     monkeypatch.setattr(alert_eval_baseline_unusual, "session_scope", counted)

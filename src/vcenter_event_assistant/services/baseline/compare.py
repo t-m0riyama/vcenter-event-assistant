@@ -26,7 +26,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -645,20 +645,22 @@ class UnusualEventTypes:
     # 取った記録を付けている (vCenter, コレクタ) のうち、2 つの時間帯を取っているものと、記録のあるもの全部。
     covering: frozenset[tuple[UUID, str]] = frozenset()
     recorded: frozenset[tuple[UUID, str]] = frozenset()
+    # 今の時間帯の始まりからの経過。
+    elapsed: timedelta = timedelta(0)
 
-    def is_usual(self, vcenter_id: UUID, event_type: str, collectors: Collection[str], slow: Collection[str]) -> bool:
+    def is_usual(self, vcenter_id: UUID, event_type: str, collectors: Mapping[str, timedelta]) -> bool:
         """``found`` に無い種別を「多くない」と言えるか。
 
         集計（``hourly_coverage``）はメトリクスだけでも付くので、イベントの収集だけが止まった・まだ届いていない時間帯は
-        0 件に見える。その種別を出したコレクタ（``collectors``。無効にした・外したものは除いて渡す）の全部が、今の時間帯を
+        0 件に見える。その種別を出したコレクタ（``collectors`` は収集の間隔。無効にした・外したものは除いて渡す）の全部が、今の時間帯を
         取り始めていて、1 つ前の時間帯を取りきっていることを確かめる。無ければ言えない。取った範囲を伝えないコレクタは
-        確かめられないので、間隔が長いもの（``slow``）なら言わない。
+        確かめられないので、今の時間帯の始まりから間隔の分が過ぎて、1 つ前の時間帯の残りが届くはずの時刻までは言わない。
         """
         if vcenter_id not in self.comparable or (vcenter_id, event_type) in self.undecided:
             return False
         return bool(collectors) and all(
-            (vcenter_id, name) in self.covering if (vcenter_id, name) in self.recorded else name not in slow
-            for name in collectors
+            (vcenter_id, name) in self.covering if (vcenter_id, name) in self.recorded else self.elapsed >= interval
+            for name, interval in collectors.items()
         )
 
 
@@ -690,17 +692,17 @@ async def _covering_now(
 
 async def collectors_of_types(
     session: AsyncSession, types: Collection[tuple[UUID, str]], *, since: datetime,
-) -> dict[tuple[UUID, str], set[str]]:
-    """``since`` から後に、その種別を出したコレクタ。集計の行はコレクタを持たないので、イベントから読む。"""
-    collectors: dict[tuple[UUID, str], set[str]] = {}
+) -> dict[tuple[UUID, str], dict[str, datetime]]:
+    """``since`` から後に、その種別を出したコレクタと、最後のイベントの時刻。集計の行はコレクタを持たないので、イベントから読む。"""
+    collectors: dict[tuple[UUID, str], dict[str, datetime]] = {}
     for batch in chunks(sorted({event_type for _, event_type in types}), _SERIES_BATCH_SIZE):
         rows = await session.execute(
-            select(EventRecord.vcenter_id, EventRecord.event_type, EventRecord.collector_id)
+            select(EventRecord.vcenter_id, EventRecord.event_type, EventRecord.collector_id, func.max(EventRecord.occurred_at))
             .where(EventRecord.event_type.in_(batch), EventRecord.occurred_at >= since)
-            .distinct()
+            .group_by(EventRecord.vcenter_id, EventRecord.event_type, EventRecord.collector_id)
         )
-        for vc, event_type, collector in rows.tuples():
-            collectors.setdefault((vc, event_type), set()).add(collector)
+        for vc, event_type, collector, latest in rows.tuples():
+            collectors.setdefault((vc, event_type), {})[collector] = as_utc(latest)
     return collectors
 
 
@@ -726,9 +728,10 @@ async def _read_once(
         band = make_band([float(count) for count in past.values()])
         if band is not None and count_is_unusual(value, band):
             candidates.append((vc, event_type, slot, value, past))
-    collectors = await collectors_of_types(
+    # 最後のイベントの時刻は収集のたびに進むので、2 回の読み取りの比較に入れない。
+    collectors = {key: set(found) for key, found in (await collectors_of_types(
         session, {(vc, kind) for vc, kind, _, _, past in candidates if 0 in past.values()}, since=hours[0],
-    )
+    )).items()}
 
     def counted(vc: UUID, event_type: str, slot: int, k: int) -> bool:
         """0 件の週が、本当に 0 件だったと言えるか。その種別を出したコレクタの全部が、その時間帯を取りきっていること。"""
@@ -747,7 +750,7 @@ async def _read_once(
     result = UnusualEventTypes(
         {key: UnusualEventType(int(hit.value), hit.band, hours[hit.slot]) for key, hit in found.items()},
         _comparable_vcenters(usable, len(hours)), frozenset(undecided - set(found)),
-        covering, frozenset(comparison.recorded_since),
+        covering, frozenset(comparison.recorded_since), now - current,
     )
     return result, (usable, comparison.collected, counts, collectors)
 

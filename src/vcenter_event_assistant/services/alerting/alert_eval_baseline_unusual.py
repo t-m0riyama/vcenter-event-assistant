@@ -56,6 +56,7 @@ _last_evaluations: dict[int, tuple[UUID, datetime]] = {}
 _FIRST_PAUSE_SECONDS = 0.5
 _MAX_WAIT_SECONDS = 30.0
 _sleep = asyncio.sleep
+_clock = perf_counter
 # ルールの ID → 値がそろわなかった評価が続いた回数。この回数から WARNING にする。
 _unsettled: dict[int, int] = {}
 _UNSETTLED_WARNING = 3
@@ -117,16 +118,16 @@ async def _judge(deps: AlertEvaluationDeps, now: datetime) -> UnusualEventTypes 
     if "baseline_unusual" in deps.shared:
         return deps.shared["baseline_unusual"]
     limit = min(_MAX_WAIT_SECONDS, deps.settings.alert_eval_interval_seconds / 2)
-    waited, pause = 0.0, _FIRST_PAUSE_SECONDS
+    started, pause = _clock(), _FIRST_PAUSE_SECONDS
     while True:
         async with session_scope(settings=deps.settings) as session:
             seen = await read_unusual_event_types(session, deps.settings, now=now)
-        if seen is not None or waited >= limit:
+        remaining = limit - (_clock() - started)  # 読み取りの時間も数える
+        if seen is not None or remaining <= 0:
             deps.shared["baseline_unusual"] = seen
             return seen
-        pause = min(pause, limit - waited)
-        await _sleep(pause)
-        waited, pause = waited + pause, pause * 2
+        await _sleep(min(pause, remaining))
+        pause *= 2
 
 
 async def evaluate_baseline_unusual_rule(deps: AlertEvaluationDeps, rule: AlertRule) -> tuple[int, int]:
@@ -195,22 +196,25 @@ async def _evaluate(
     ) if open_rows else {}
     # 無効にした・外したコレクタは、待っても届かないので除く。
     intervals = {
-        name: interval for name in set().union(*collectors.values()) if (interval := _interval_of(name)) is not None
+        name: interval for name in {name for found in collectors.values() for name in found} if (interval := _interval_of(name)) is not None
     }
-    slow = {name: interval for name, interval in intervals.items() if interval > HOUR}
 
     def is_over(key: str, state: AlertState) -> bool:
         if not in_scope(state):
             return True  # 判定の対象から外れた行。まだ多いままでも閉じる
         if seen is None or state.vcenter_id is None or state.condition is None:
             return False
-        sources = collectors.get((state.vcenter_id, state.condition), set()) & intervals.keys()
+        # ほかの行のために古い時刻から読んでいるので、この行の時刻で絞り直す。
+        sources = {
+            name: intervals[name] for name, latest in collectors.get((state.vcenter_id, state.condition), {}).items()
+            if name in intervals and latest >= judged_at(state) - _UNKNOWN_LIMIT
+        }
         # 間隔の長いコレクタの種別は、次に届くまでの分も待つ。待たないと、続いている異常を取り込みのたびに知らせる。
-        limit = _UNKNOWN_LIMIT + max((slow[name] for name in sources if name in slow), default=timedelta(0))
+        limit = _UNKNOWN_LIMIT + max((interval for interval in sources.values() if interval > HOUR), default=timedelta(0))
         if key in units:
             # 間があきすぎた行は閉じて、下で新しい発火として知らせる（止めていた間に終わった異常の続きとみなすと、見逃す）。
             return now - judged_at(state) >= limit
-        if seen.is_usual(state.vcenter_id, state.condition, sources, slow):
+        if seen.is_usual(state.vcenter_id, state.condition, sources):
             return True
         return now - max(judged_at(state), _PROCESS_STARTED_AT) >= limit
 
