@@ -493,7 +493,7 @@ APP_PUBLIC_URL=https://vea.example.com
       return hmac.compare_digest(f"v1={expected}", signature)
   ```
 
-**起動の誤りの文には、設定した値が出ない。** 秘密の値がログに残らないよう、どの設定の誤りでも、pydantic の文から `input_value=…` と `input_type=…` を除いた。項目の名前と理由は今までどおり出る（例: `smtp_port` と `Input should be a valid integer`）。値は `.env` で確かめる。
+**起動の誤りの文に、`input_value=…` と `input_type=…` は出ない。** 秘密の値がログに残らないよう、どの設定の誤りでも pydantic の文から除いた。項目の名前と理由は今までどおり出る（例: `smtp_port` と `Input should be a valid integer`）ので、値は `.env` で確かめる。アプリ自身の文が書く値（`LOG_LEVEL` の誤りの値、CA のファイルのパス）は、今までどおり出る。
 
 ### 2.7 ログの型の集計
 

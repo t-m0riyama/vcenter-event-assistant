@@ -48,7 +48,7 @@ def build_webhook_body(
         "fired_at": as_utc(pending.fired_at).isoformat(),
         "resolved_at": as_utc(pending.resolved_at).isoformat() if pending.resolved_at else None,
         "omitted_count": pending.extra_context.get("omitted_count", 0),
-        "subject": f"[{pending.state.upper()}][{pending.alert_level}] {pending.rule_name}",
+        "subject": f"[{pending.state.upper()}] {pending.rule_name}",
     }
     if link is not None:
         body["link"] = link

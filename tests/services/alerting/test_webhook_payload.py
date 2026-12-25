@@ -55,7 +55,7 @@ def test_default_body_has_no_target() -> None:
         "resolved_at": None,
         "omitted_count": 3,
         "link": "https://vea.example.test/#/alerts",
-        "subject": "[FIRING][critical] CPU 高負荷",
+        "subject": "[FIRING] CPU 高負荷",
     }
     assert "TARGET" not in body and str(VCENTER) not in body
 
