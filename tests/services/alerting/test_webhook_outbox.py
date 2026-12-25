@@ -288,6 +288,27 @@ async def test_retries_stop_after_the_deadline(database, clock):
 
 
 @sqlite_only
+@pytest.mark.parametrize("ending", ["deadline", "deleted"])
+async def test_stopped_target_is_left_even_if_the_row_has_ended(database, clock, ending):
+    """再送になる失敗なら、その行が期限か削除で終わっていても、その回は残りを送らない。"""
+    settings, _ = database
+    await _queue(settings, await _new_rule(settings), count=2)
+
+    async def reply(writer) -> None:
+        if ending == "deadline":
+            clock[0] += timedelta(hours=24)  # 応答を待つ間に、期限が来た。
+        else:
+            async with session_scope(settings=settings) as session:
+                await session.execute(text("DELETE FROM alert_history WHERE id = 1"))
+        writer.write(BUSY)
+
+    async with serve(reply) as server:
+        _configure(settings, ops=server.port)
+        assert _counts(await deliver_webhooks(settings)) == ((0, 0, 1, 0) if ending == "deadline" else (0, 0, 0, 0))
+    assert len(server.requests) == 1
+
+
+@sqlite_only
 async def test_name_removed_from_the_settings_is_skipped(database, clock):
     """つながずに終わらせ、理由に名前を書く。発火なら、メールが未設定のときと同じくスナップショットは作る。"""
     settings, _ = database

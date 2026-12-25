@@ -100,13 +100,13 @@ class _Job:
             if time.monotonic() - started >= COLUMN_SECONDS:
                 return
             try:
-                status = await self._deliver(delivery_id)
+                status, stopped = await self._deliver(delivery_id)
             except Exception:
                 logger.exception("Webhook delivery failed delivery_id=%s; continuing", delivery_id)
                 continue
             if status is not None:
                 setattr(self.summary, status, getattr(self.summary, status) + 1)
-            if status == "retrying":
+            if stopped:
                 return  # 止まった送り先に、1 回のジョブで 2 件以上を試みない。
 
     async def _due(self, name: str) -> list[int]:
@@ -121,11 +121,12 @@ class _Job:
             )
             return [*expired, *due]
 
-    async def _deliver(self, delivery_id: int) -> str | None:
+    async def _deliver(self, delivery_id: int) -> tuple[str | None, bool]:
+        """配送の状態と、送り先が止まっているか（再送になる失敗。行が期限や削除で終わっていても真）。"""
         async with self._database:
             attempt = await outbox.start_attempt(delivery_id, self._settings, _overtaken)
         if not isinstance(attempt, outbox.DeliveryAttempt):
-            return attempt
+            return attempt, False
         try:
             result, message = await self._send(attempt)
         except Exception as exc:  # 例外の文には、URL などが入りうる。
@@ -133,7 +134,7 @@ class _Job:
         # 送信は停止のときに取り消してよいが、応答を受けた後は、結果を書き終えてから止まる（二重の投稿を減らす）。
         recording = asyncio.create_task(self._record(attempt, result, message))
         try:
-            return await asyncio.shield(recording)
+            return await asyncio.shield(recording), result == "retry"
         except asyncio.CancelledError:
             await asyncio.wait([recording])
             if not recording.cancelled() and (failure := recording.exception()) is not None:
