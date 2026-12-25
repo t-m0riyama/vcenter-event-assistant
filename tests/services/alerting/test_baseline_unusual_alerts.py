@@ -12,6 +12,7 @@ import logging
 import os
 from collections.abc import Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -63,6 +64,13 @@ H, W = timedelta(hours=1), timedelta(weeks=1)
 NOW = datetime(2026, 11, 24, 3, 30, tzinfo=timezone.utc)
 COLLECTOR = "builtin.vcenter.events"
 TASKS = "builtin.vcenter.tasks"
+
+
+class PlainCollector(EventsCollector):
+    """取った範囲を伝えないプラグイン。"""
+
+    manifest = replace(EventsCollector.manifest, id="example.plain")
+    claims_event_range = False
 
 
 def registered(collector: type[EventCollector], seconds: int = 120, status: str = "enabled") -> CollectorRegistration:
@@ -145,7 +153,8 @@ class World:
         for kind, at in events:
             self.events += 1
             inputs.append(EventInput(vmware_key=self.events, event_type=kind, occurred_at=at, message="m"))
-        batch = CollectionBatch(events=tuple(inputs), event_range=CollectedRange(since, self.now))
+        event_range = CollectedRange(since, self.now) if collector.claims_event_range else None
+        batch = CollectionBatch(events=tuple(inputs), event_range=event_range)
         await runtime._persist_batch(self.settings, vc, registered(collector), batch)
         # 集計は、イベントかメトリクスが 1 件でもある時間帯を、収集していたとみなす。静かでもメトリクスは入る
         async with session_scope() as session:
@@ -633,7 +642,7 @@ def test_interval_of_a_collector(monkeypatch) -> None:
     assert interval_of("removed") == timedelta(0)
 
 
-@pytest.mark.parametrize(("seconds", "closed_after"), [(120, timedelta(minutes=100)), (7200, timedelta(minutes=330))])
+@pytest.mark.parametrize(("seconds", "closed_after"), [(120, timedelta(minutes=110)), (7200, timedelta(minutes=330))])
 async def test_collector_that_does_not_report_its_range(world: World, monkeypatch, seconds: int, closed_after: timedelta) -> None:
     """取った範囲を伝えないプラグイン。間隔が短ければ 0 件を信じ、長ければ、届いていないのと分けられないので期限まで待つ。"""
     plugin = CollectorRegistration("example.plain", None, "external", CollectorConfig(True, seconds), "enabled")
@@ -649,7 +658,7 @@ async def test_collector_that_does_not_report_its_range(world: World, monkeypatc
                 await world.past(hour, {KIND: 1})
                 await world.count(hour, {})
         await world.evaluate()
-    # 12 時台が窓を出る 14:00（正時は 1 つ前を見る）の次の評価か、最後に判定できた 14:00 から 2 時間 + 間隔
+    # 12 時台が窓を出た後、残りが届いて（2 分）数え終わる（10 分）14:12 の次の評価か、最後に判定できた 14:00 から 2 時間 + 間隔
     assert world.now - start == closed_after
 
 
@@ -704,6 +713,46 @@ async def test_ongoing_burst_from_a_collector_without_ranges_is_one_firing(
             await run_rollup(world.settings, now=world.now)
             total += (await world.evaluate())[0]
     assert total == 1
+
+
+@pytest.mark.parametrize("collector", [PlainCollector, EventsCollector], ids=["plain", "builtin"])
+@pytest.mark.parametrize("rollup_at", [0, 1])
+async def test_last_events_of_an_hour_that_are_not_counted_yet_do_not_split_a_burst(
+    world: World, monkeypatch, collector, rollup_at: int,
+) -> None:
+    """毎時 6 件（いつもは 1 件）の最後の 1 件が、正時の直後の集計の後に届く。次の集計までは 5 件に見えるが、続きとみなす。
+
+    2 分おきに取り（14:01 など）、評価は 14:05・14:15。集計が 14:00 なら、14 時台の行がまだ無いので判定しない。14:01 なら、
+    14:00 のメトリクスで行ができている。保存と集計は本物のコードを通す。
+    """
+    use_registry(monkeypatch, registered(collector))
+    start = NOW.replace(minute=0)  # 12:00
+    for step in range(-1, 5):
+        await world.past(start + step * H, {KIND: 1})
+    await world.count(start - H, {KIND: 1})
+    events = [start + n * timedelta(minutes=10) + timedelta(minutes=9, seconds=30) for n in range(18)]  # 15:00 まで
+    fired: list[timedelta] = []
+    closed: list[timedelta] = []
+    for minute in range(1, 4 * 60 + 30):
+        world.now = start + timedelta(minutes=minute)
+        if minute % 10 == rollup_at:
+            await run_rollup(world.settings, now=world.now)
+        if minute % 10 == 0:
+            async with session_scope() as session:
+                session.add(MetricSample(
+                    vcenter_id=VC, sampled_at=world.now, entity_type="HostSystem", entity_moid="host-1", entity_name="h",
+                    metric_key="host.cpu.usage_pct", value=1.0,
+                ))
+                await upsert_dirty_hours(session, dirty_keys(world.settings, VC, "metric", [world.now]))
+        if minute % 2:
+            since = world.now - timedelta(minutes=2, seconds=1)
+            await world.ingest(collector, since, [(KIND, at) for at in events if world.now - timedelta(minutes=2) < at <= world.now])
+        if minute % 10 == 5:
+            firings, resolutions = await world.evaluate()
+            fired += [world.now - start] * firings
+            closed += [world.now - start] * resolutions
+    # 13:15 に発火。15 時台が静かだったと数え終わる 16:10 か 16:11 の後に閉じる
+    assert (fired, closed) == ([timedelta(minutes=75)], [timedelta(minutes=255)])
 
 
 @pytest.mark.parametrize(("slow", "fast", "hours"), [

@@ -654,12 +654,14 @@ class UnusualEventTypes:
         集計（``hourly_coverage``）はメトリクスだけでも付くので、イベントの収集だけが止まった・まだ届いていない時間帯は
         0 件に見える。その種別を出したコレクタ（``collectors`` は収集の間隔。無効にした・外したものは除いて渡す）の全部が、今の時間帯を
         取り始めていて、1 つ前の時間帯を取りきっていることを確かめる。無ければ言えない。取った範囲を伝えないコレクタは
-        確かめられないので、今の時間帯の始まりから間隔の分が過ぎて、1 つ前の時間帯の残りが届くはずの時刻までは言わない。
+        確かめられないので、今の時間帯の始まりから、間隔（1 つ前の時間帯の残りが届くまで）と集計の間隔（それを数えるまで）の
+        分が過ぎるまでは言わない。
         """
         if vcenter_id not in self.comparable or (vcenter_id, event_type) in self.undecided:
             return False
         return bool(collectors) and all(
-            (vcenter_id, name) in self.covering if (vcenter_id, name) in self.recorded else self.elapsed >= interval
+            (vcenter_id, name) in self.covering if (vcenter_id, name) in self.recorded
+            else self.elapsed >= interval + timedelta(seconds=ROLLUP_INTERVAL_SECONDS)
             for name, interval in collectors.items()
         )
 
