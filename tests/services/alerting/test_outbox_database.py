@@ -835,8 +835,8 @@ async def test_delivery_migration_downgrade_returns_mail_and_closes_the_rest(dat
             "VALUES (7, 1, 'warning', 'firing', 'event', :now, :now, 'webhook', 'pending', 0, :now)"
         ).bindparams(now=now))
         await connection.execute(text(
-            "UPDATE alert_history SET channel = 'multiple', delivery_status = 'retrying', attempt_count = 7 "
-            "WHERE id IN (2, 3, 4)"
+            "UPDATE alert_history SET channel = 'multiple', delivery_status = 'retrying', attempt_count = 7, "
+            "success = (id = 2) WHERE id IN (2, 3, 4)"
         ))
         for history_id in (2, 3, 4, 7):
             await connection.execute(text(
@@ -860,6 +860,8 @@ async def test_delivery_migration_downgrade_returns_mail_and_closes_the_rest(dat
         (1, "email", "pending", 0), (2, "email", "retrying", 3), (3, "mock", "pending", 0), (4, "multiple", "failed", 7),
         (5, "email", "failed", 9), (6, "none", "skipped", 0), (7, "webhook", "failed", 0),
     ]
+    # まとめの成否ではなく、メールの成否に戻す（再送待ちは偽、未試行は NULL）。
+    assert [None if row["success"] is None else bool(row["success"]) for row in restored[1:3]] == [False, None]
     for row in (restored[3], restored[6]):
         assert (bool(row["success"]), row["success"] is None, row["next_attempt_at"]) == (False, False, None)
         assert row["error_message"] == "版を戻したため"

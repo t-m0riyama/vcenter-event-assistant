@@ -139,6 +139,7 @@ def downgrade() -> None:
             UPDATE alert_history SET
                 channel = (SELECT CASE WHEN d.is_mock THEN 'mock' ELSE 'email' END {mail}),
                 delivery_status = (SELECT d.status {mail}),
+                success = (SELECT CASE WHEN d.status = 'retrying' THEN false END {mail}),
                 attempt_count = (SELECT d.attempt_count {mail}),
                 last_attempt_at = (SELECT d.last_attempt_at {mail}),
                 next_attempt_at = (SELECT d.next_attempt_at {mail}),
