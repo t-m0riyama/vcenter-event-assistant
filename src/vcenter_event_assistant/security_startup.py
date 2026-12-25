@@ -10,6 +10,13 @@ from sqlalchemy import Integer, cast, select
 
 from vcenter_event_assistant.db.models import VCenter
 from vcenter_event_assistant.db.session import session_scope
+from vcenter_event_assistant.services.alerting.notification.webhook_channel import webhook_ssl_context
+from vcenter_event_assistant.services.alerting.notification.webhook_config import (
+    WebhookConfigurationError,
+    alerts_page_url,
+    is_development_only_url,
+    load_webhook_targets,
+)
 from vcenter_event_assistant.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -93,6 +100,7 @@ def validate_startup_settings(settings: Settings) -> None:
                     "plugins will be fetched from a package index at runtime."
                 )
     _validate_smtp_tls(settings)
+    _validate_webhooks(settings)
     if not settings.auth_enabled:
         logger.warning(
             "VEA_AUTH_ENABLED=false: authentication is disabled and every request is treated as admin. "
@@ -120,6 +128,34 @@ def _validate_smtp_tls(settings: Settings) -> None:
             "so SMTP credentials and alert contents are exposed to man-in-the-middle attacks. "
             "Set SMTP_CA_BUNDLE instead where possible."
         )
+
+
+def _validate_webhooks(settings: Settings) -> None:
+    """Webhook の設定（Issue #576 の PR E2a）。文には、送り先の名前だけを出す（URL と鍵は出さない）。"""
+    if settings.is_production and settings.alert_webhook_allow_loopback:
+        raise SecurityConfigurationError(
+            "ALERT_WEBHOOK_ALLOW_LOOPBACK must not be enabled when APP_ENV=production"
+        )
+    try:
+        targets = load_webhook_targets(settings)
+        alerts_page_url(settings)
+    except WebhookConfigurationError as exc:
+        raise SecurityConfigurationError(str(exc)) from None
+    # APP_ENV を書き忘れた本番では、どちらも黙って通ってしまう。
+    unsafe = [target.name for target in targets if is_development_only_url(target)]
+    if unsafe or settings.alert_webhook_allow_loopback:
+        logger.warning(
+            "Webhook settings that APP_ENV=production rejects are in use: "
+            "ALERT_WEBHOOKS with http://=[%s] ALERT_WEBHOOK_ALLOW_LOOPBACK=%s. Set APP_ENV=production in production.",
+            ", ".join(unsafe), settings.alert_webhook_allow_loopback,
+        )
+    if settings.alert_webhook_ca_bundle:
+        try:
+            webhook_ssl_context(settings)
+        except OSError as exc:  # ssl.SSLError を含む。
+            raise SecurityConfigurationError(
+                f"ALERT_WEBHOOK_CA_BUNDLE could not be loaded: {settings.alert_webhook_ca_bundle}"
+            ) from exc
 
 
 def _validate_production_database_url(database_url: str) -> None:

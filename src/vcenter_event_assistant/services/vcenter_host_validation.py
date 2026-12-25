@@ -7,13 +7,7 @@ import re
 import socket
 from urllib.parse import urlparse
 
-# クラウドメタデータ等の既知危険アドレス
-_BLOCKED_IP_LITERALS = frozenset(
-    {
-        "169.254.169.254",  # AWS / Azure / GCP metadata
-        "fd00:ec2::254",
-    }
-)
+from vcenter_event_assistant.services.address_checks import METADATA_IP_LITERALS, is_special_address
 
 _BLOCKED_HOSTNAMES = frozenset(
     {
@@ -45,16 +39,7 @@ def _normalize_host(raw: str) -> str:
 
 
 def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    if str(ip) in _BLOCKED_IP_LITERALS:
-        return True
-    return bool(
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
-    )
+    return str(ip) in METADATA_IP_LITERALS or ip.is_private or ip.is_loopback or is_special_address(ip)
 
 
 def _hostname_allowed_by_suffix(host: str, allowed_suffixes: list[str]) -> bool:
@@ -158,12 +143,9 @@ def _validated_target(
     for resolved_ip in resolved_ips:
         if suffixes:
             if (
-                str(resolved_ip) in _BLOCKED_IP_LITERALS
+                str(resolved_ip) in METADATA_IP_LITERALS
                 or resolved_ip.is_loopback
-                or resolved_ip.is_link_local
-                or resolved_ip.is_multicast
-                or resolved_ip.is_reserved
-                or resolved_ip.is_unspecified
+                or is_special_address(resolved_ip)
             ):
                 raise ValueError(
                     "ホスト名の名前解決の結果が、接続先に登録できない IP アドレスです"

@@ -163,6 +163,11 @@
   - 配送を書くトランザクションの中で、履歴の行を 2 回 UPDATE しない。PostgreSQL では 2 回目に外部キーの確認が走ってルールの行の錠を取り、ルールの削除とデッドロックする。
   - 保持期間の削除（`purge_old_alert_history()`）は、まとめが終わった値でも、送信待ちの行が残る履歴を消さない。
   - `alert_uid`・`sequence` は、登録したときの `alert_states` の `alert_uid` と `notify_seq`。API には出さない。
+- **Webhook の部品**（Issue #576 の PR E2a。計画書 2.5 の「E2a で決めたこと」。設定は [運用ガイドの F)](../operations/backend-operations.md#f-webhook準備中今の版では送られない)）: `services/alerting/notification/` の `webhook_*.py`。**まだどこからも呼ばない**（起動のときの設定の検証だけが動く）。
+  - 設定の読み取りは `load_webhook_targets()`、本文は `build_webhook_body()`、送信は `WebhookChannel.send()`。送信は例外を出さず、`succeeded`・`retry`・`failed` を返す。
+  - URL・`secret`・`authorization` は `SecretStr` で持つ。例外の文・ログ・画面には、送り先の名前、応答の番号、例外の型、固定の文だけを書く。値を持つ例外を連鎖させない。
+  - 秘密の値を含む URL へ httpx で送るときは、クライアントを作る前から閉じた後までを `http_client_logs_hidden()` で囲む。`httpx`・`httpcore` の記録を捨てるフィルターは、`logging_config.py` の全部のハンドラに付ける（ロガーに付けると、子のロガーの記録に効かない）。
+  - vCenter への接続と共通のアドレスの判定は `services/address_checks.py`。プライベートのアドレスを許すかなどの条件は、使う側に置く。
 - **古い状態の行の削除:** 保持期間のジョブの `purge_old_alert_states()`。`vcenter_id` が NULL でなく、`resolved`・`stale`・`pending` で、行の時刻（`fired_at`・`resolved_at`・`last_notified_at`・`last_judged_at`・`candidate_since`）がどれも `ALERT_HISTORY_RETENTION_DAYS` より古いものを消す。評価の窓（`ALERT_EVENT_EVAL_LOOKBACK_HOURS`）のほうが長ければ、窓を使う。0 なら消さない。
 - **`stale` の理由:** テンプレートの変数 `stale_reason`。渡さなければ `metric data is outdated`。メトリクスでない種類は `extra_context` で渡す。
 
@@ -478,6 +483,7 @@
 - ジョブ:
   - `SCHEDULER_ENABLED`
   - `ALERT_EVAL_INTERVAL_SECONDS`
+  - Webhook（Issue #576。今の版では送られない）: `ALERT_WEBHOOKS`, `ALERT_WEBHOOK_CA_BUNDLE`, `ALERT_WEBHOOK_ALLOW_LOOPBACK`, `APP_PUBLIC_URL`
   - 発火時の材料（Issue #577。6.3）: `ALERT_EVIDENCE_MAX_PER_KEY_PER_DAY`（既定 3、1〜100）、`ALERT_EVIDENCE_MAX_PER_DAY`（既定 50、1〜1000）、`ALERT_EVIDENCE_AFTER_MINUTES`（既定 30、1〜360）、`ALERT_EVIDENCE_DEADLINE_HOURS`（既定 6、1〜48）。`AFTER_MINUTES` × 60 秒に 2 段目の余裕（`EVENT_POLL_INTERVAL_SECONDS` と `PERF_SAMPLE_INTERVAL_SECONDS` の大きいほう + 60 秒）を足した値が、`DEADLINE_HOURS` × 3600 秒より短くないと起動で断る
   - `DIGEST_DAILY_*`, `DIGEST_WEEKLY_*`, `DIGEST_MONTHLY_*`
   - **非推奨（v0.3.0 削除予定）**: `DIGEST_SCHEDULER_ENABLED`, `DIGEST_CRON` — 日次ダイジェスト向けレガシー名。実効値は `effective_digest_daily_*` で新設定と合成される。移行先は `DIGEST_DAILY_ENABLED` / `DIGEST_DAILY_CRON`。レガシーが有効なとき起動ログに WARNING が出る。

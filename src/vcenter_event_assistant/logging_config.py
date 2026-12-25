@@ -11,6 +11,7 @@ from vcenter_event_assistant_plugin_api.logs import (
     PLUGIN_LOGGER_NAMESPACE as _PLUGIN_LOGGER_NAMESPACE,
 )
 
+from vcenter_event_assistant.http_client_log_guard import HttpClientLogFilter
 from vcenter_event_assistant.settings import Settings
 
 _LOG_FORMAT_CONSOLE = "%(levelname)s [%(name)s] %(message)s"
@@ -120,9 +121,15 @@ def build_logging_dict(settings: Settings) -> dict[str, Any]:
         for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
             loggers[name]["handlers"].append("uvicorn_file")
 
+    # Webhook の送信中の httpx・httpcore の行を捨てる。ロガーに付けたフィルターは子のロガーの記録に効かないので、
+    # 全部のハンドラに付ける。
+    for handler in handlers.values():
+        handler["filters"] = ["http_client_guard"]
+
     return {
         "version": 1,
         "disable_existing_loggers": False,
+        "filters": {"http_client_guard": {"()": HttpClientLogFilter}},
         "formatters": {
             "console": {
                 "format": _LOG_FORMAT_CONSOLE,
