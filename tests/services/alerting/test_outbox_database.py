@@ -31,11 +31,13 @@ from vcenter_event_assistant.db.alembic_runner import (
 )
 from vcenter_event_assistant.db.models import (
     AlertDelivery,
+    AlertEvidenceCapture,
     AlertHistory,
     AlertNotificationOutbox,
     AlertRule,
     AlertState,
     EventRecord,
+    IncidentTimelineManualSnapshot,
     VCenter,
 )
 from vcenter_event_assistant.db.session import get_engine, init_db, reset_db, session_scope
@@ -1292,3 +1294,495 @@ async def test_retention_deletes_deliveries_with_their_history(database):
     async with session_scope(settings=settings) as session:
         assert not list(await session.scalars(select(AlertDelivery.id)))
         assert not list(await session.scalars(select(AlertNotificationOutbox.delivery_id)))
+
+
+# --- 履歴のまとめと、スナップショットの印（Issue #576 の PR E1b） ---
+
+_SUMMARY = "a576e2b3c4d5"
+_SENT = NotificationDeliveryOutcome("email", True)
+
+
+async def _add_webhook(settings, name: str = "ops", *, history_id: int | None = None) -> int:
+    """メールの配送と同じ履歴に、Webhook の配送と送信待ちを足す（今の本体は作らない。PR E3 から）。"""
+    async with session_scope(settings=settings) as session:
+        mail = (await session.scalars(
+            select(AlertDelivery).where(AlertDelivery.history_id == history_id) if history_id
+            else select(AlertDelivery)
+        )).first()
+        row = await session.get(AlertNotificationOutbox, mail.id)
+        webhook = AlertDelivery(
+            history_id=mail.history_id, channel="webhook", destination=name, status="pending",
+            next_attempt_at=row.next_attempt_at,
+        )
+        session.add(webhook)
+        await session.flush()
+        session.add(AlertNotificationOutbox(
+            delivery_id=webhook.id, subject=name, body="b", notification=row.notification, created_at=row.created_at,
+            expires_at=row.expires_at, next_attempt_at=row.next_attempt_at,
+        ))
+        return webhook.id
+
+
+async def _two_deliveries(settings, **pending) -> tuple[int, int]:
+    """1 件の履歴に、メールと Webhook の配送。ID を返す。"""
+    await _enqueue(settings, _pending(await _new_rule(settings), **pending))
+    _, (mail,) = await _history_and_deliveries(settings)
+    return mail.id, await _add_webhook(settings)
+
+
+class _Overlap:
+    """履歴の行を最初に書いたトランザクションを、ほかの処理（``other()`` で包む）が書き込みを待つか、終わるまで止める。
+
+    錠を外すと、ほかの処理が待たずに終わることがある。PostgreSQL では、錠を待つ接続の数を見る。SQLite では錠の待ちが外から見えないので、ほかの接続が書き込みの文を
+    出したことを見る（書き手は 1 つなので、その文は、止めた側が確定するまで進まない）。
+    """
+
+    def __init__(self, settings, waiting: int = 1) -> None:
+        self.armed, self.paused = False, asyncio.Event()
+        self._settings, self._waiting = settings, waiting
+        self._first, self._others, self._enough, self._finished = None, set(), asyncio.Event(), 0
+        self._engine = get_engine(settings=settings).sync_engine
+
+    def _before(self, conn, _cursor, statement, *_args) -> None:
+        if self._first not in (None, conn) and statement.startswith(("UPDATE", "DELETE", "INSERT")):
+            self._others.add(conn)
+            if len(self._others) >= self._waiting:
+                self._enough.set()
+
+    def _after(self, conn, _cursor, statement, *_args) -> None:
+        if self.armed and self._first is None and statement.startswith("UPDATE alert_history"):
+            self._first = conn
+            self.paused.set()
+            await_only(self._wait())
+
+    async def _wait(self) -> None:
+        async with asyncio.timeout(10):
+            if not self._settings.database_url.startswith("postgresql"):
+                await self._enough.wait()
+                return
+            while True:
+                async with session_scope(settings=self._settings) as session:
+                    blocked = await session.scalar(text(
+                        "SELECT count(*) FROM pg_stat_activity "
+                        "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                    ))
+                if blocked + self._finished >= self._waiting:
+                    return
+                await asyncio.sleep(0.02)
+
+    async def other(self, work):
+        try:
+            return await work
+        finally:
+            self._finished += 1
+
+    def __enter__(self):
+        event.listen(self._engine, "before_cursor_execute", self._before)
+        event.listen(self._engine, "after_cursor_execute", self._after)
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        event.remove(self._engine, "before_cursor_execute", self._before)
+        event.remove(self._engine, "after_cursor_execute", self._after)
+
+
+async def _finish_together(settings, mail_id: int, webhook_id: int, overlap: _Overlap, webhook_result, *others) -> list:
+    """2 つの送信が終わってから、メールの結果 → Webhook の結果の順に書き、重ねる。``others`` もメールの後に始める。"""
+    webhook_sending = asyncio.Event()
+
+    async def send(_rule, _state, subject, *_args, **_kwargs):
+        if subject != "ops":
+            await webhook_sending.wait()  # どちらの開始も確定している。
+            overlap.armed = True
+            return _SENT
+        webhook_sending.set()
+        await overlap.paused.wait()
+        if isinstance(webhook_result, Exception):
+            raise webhook_result
+        return webhook_result
+
+    async def after_mail(other):
+        await overlap.paused.wait()
+        return await overlap.other(other())
+
+    with overlap, patch.object(EmailChannel, "notify", new=AsyncMock(side_effect=send)):
+        async with asyncio.timeout(60):
+            return await asyncio.gather(
+                outbox._deliver_one(mail_id, settings), overlap.other(outbox._deliver_one(webhook_id, settings)),
+                *(after_mail(other) for other in others), return_exceptions=True,
+            )
+
+
+async def test_two_deliveries_finishing_together_leave_a_finished_summary(database):
+    """どちらも、もう片方を未完了と読んで ``retrying`` を書かない（書くと、保持期間の削除でも消えない）。"""
+    settings, _ = database
+    ids = await _two_deliveries(settings)
+    assert await _finish_together(settings, *ids, _Overlap(settings), _SENT) == ["succeeded", "succeeded"]
+    (history,), deliveries = await _history_and_deliveries(settings)
+    assert [d.status for d in deliveries] == ["succeeded", "succeeded"]
+    assert (history.delivery_status, history.success, history.channel) == ("succeeded", True, "multiple")
+    assert (history.attempt_count, history.next_attempt_at, history.error_message) == (1, None, None)
+
+
+async def test_summary_is_not_compared_with_values_read_before_the_lock(database, monkeypatch):
+    """錠より前に履歴を読むと、変わっていないとみなした列を書かず、先に終わった配送の途中の値が残る。"""
+    settings, _ = database
+    clock = [utc_now()]
+    monkeypatch.setattr(outbox, "utc_now", lambda: clock[0])
+    ids = await _two_deliveries(settings)
+    with patch.object(EmailChannel, "notify", new=AsyncMock(side_effect=TimeoutError("smtp down"))):
+        assert await outbox._deliver_one(ids[0], settings) == "retrying"
+    (history,), _ = await _history_and_deliveries(settings)
+    assert (history.delivery_status, history.success, history.error_message) == ("retrying", False, "email: smtp down")
+    clock[0] += timedelta(seconds=60)
+    results = await _finish_together(settings, *ids, _Overlap(settings), TimeoutError("HTTP 500"))
+    assert results == ["succeeded", "retrying"]
+    (history,), (_, webhook) = await _history_and_deliveries(settings)
+    assert (history.delivery_status, history.success, history.error_message) == ("retrying", False, "ops: HTTP 500")
+    assert (history.attempt_count, history.next_attempt_at) == (2, webhook.next_attempt_at)
+
+
+async def test_expiry_and_result_together_leave_a_finished_summary(database):
+    settings, _ = database
+    mail_id, webhook_id = await _two_deliveries(settings)
+    async with session_scope(settings=settings) as session:
+        (await session.get(AlertNotificationOutbox, webhook_id)).expires_at = utc_now() - timedelta(seconds=1)
+    overlap, sending = _Overlap(settings), asyncio.Event()
+
+    async def send(*_args, **_kwargs):
+        overlap.armed = True
+        sending.set()
+        await overlap.paused.wait()  # 期限切れが先に書き、メールの結果が重なる。
+        return _SENT
+
+    async def expire():
+        await sending.wait()
+        return await outbox._deliver_one(webhook_id, settings)
+
+    with overlap, patch.object(EmailChannel, "notify", new=AsyncMock(side_effect=send)):
+        async with asyncio.timeout(60):
+            assert await asyncio.gather(overlap.other(outbox._deliver_one(mail_id, settings)), expire()) == ["succeeded", "failed"]
+    (history,), _ = await _history_and_deliveries(settings)
+    assert (history.delivery_status, history.success) == ("failed", False)
+    assert history.error_message == "ops: retry deadline exceeded: delivery not completed"
+
+
+@pytest.mark.parametrize("deletion", ["bulk", "single", "rule"])
+async def test_deletion_while_two_deliveries_finish_does_not_deadlock(database, deletion):
+    settings, _ = database
+    ids = await _two_deliveries(settings)
+    (history,), _ = await _history_and_deliveries(settings)
+
+    async def delete_history() -> None:
+        async with session_scope(settings=settings) as session:
+            if deletion == "bulk":
+                await bulk_delete_alert_history(AlertHistoryBulkDeleteRequest(ids=[history.id]), session)
+            elif deletion == "single":
+                await delete_alert_history(history.id, session)
+            else:
+                await session.execute(text("DELETE FROM alert_rules"))
+
+    mail, webhook, deleted = await _finish_together(
+        settings, *ids, _Overlap(settings, waiting=2), _SENT, delete_history
+    )
+    # Webhook の結果は、削除より先なら書き、後なら取り消し。例外にはならない。
+    assert (mail, deleted) == ("succeeded", None) and webhook in ("succeeded", None), (mail, webhook, deleted)
+    assert await _history_and_deliveries(settings) == ([], [])
+
+
+async def _snapshots_and_captures(settings) -> tuple[list, list]:
+    async with session_scope(settings=settings) as session:
+        return (
+            list(await session.scalars(select(IncidentTimelineManualSnapshot))),
+            list(await session.scalars(select(AlertEvidenceCapture))),
+        )
+
+
+async def _collect_evidence(settings) -> None:
+    async with session_scope(settings=settings) as session:
+        (await session.scalars(select(AlertRule))).one().config = {"capture_evidence": True}
+
+
+async def test_two_first_attempts_make_one_snapshot(database, caplog):
+    """2 つの初回が重なっても、スナップショットと材料は 1 件だけ。もう片方の配送が先に進んでも、失わない。"""
+    settings, _ = database
+    mail_id, webhook_id = await _two_deliveries(settings, state="firing")
+    await _collect_evidence(settings)
+    original, readers, go_on = outbox.persist_alert_rule_firing_snapshot, [], asyncio.Event()
+
+    locks = []
+
+    def count_locks(_conn, _cursor, statement, *_args) -> None:
+        # SQLite では、作る側が書き込みの錠を持つので、もう片方は進めない。開始とスナップショットともう片方の開始で 3 つ。
+        if "SET attempt_count=alert_history.attempt_count" in statement:
+            locks.append(statement)
+            if len(locks) == 3:
+                go_on.set()
+
+    async def persist(**kwargs):
+        # 同じスナップショットが無いことを読んだ後、書く前に、もう片方が同じ所か送信まで進むか、錠を待つまで待つ。
+        snapshot = await original(**kwargs)
+        readers.append(snapshot)
+        if len(readers) == 2:
+            go_on.set()
+        await go_on.wait()
+        return snapshot
+
+    async def send(*_args, **_kwargs):
+        go_on.set()
+        return _SENT
+
+    engine = get_engine(settings=settings).sync_engine
+    event.listen(engine, "before_cursor_execute", count_locks)
+    try:
+        with (
+            patch.object(outbox, "persist_alert_rule_firing_snapshot", new=persist),
+            patch.object(EmailChannel, "notify", new=AsyncMock(side_effect=send)),
+        ):
+            async with asyncio.timeout(60):
+                results = await asyncio.gather(
+                    outbox._deliver_one(mail_id, settings), outbox._deliver_one(webhook_id, settings),
+                    return_exceptions=True,
+                )
+    finally:
+        event.remove(engine, "before_cursor_execute", count_locks)
+    snapshots, captures = await _snapshots_and_captures(settings)
+    assert (results, len(snapshots), len(captures)) == (["succeeded", "succeeded"], 1, 1)
+    assert len(readers) == 1 and "Alert snapshot failed" not in caplog.text
+    (history,), _ = await _history_and_deliveries(settings)
+    assert history.snapshot_claimed_at is not None and captures[0].alert_history_id == history.id
+
+
+async def test_snapshot_survives_a_write_between_its_reads_and_writes(database, caplog):
+    """スナップショットを作る途中に、ほかの処理が書いて確定しても、作れる（SQLite は、読んだ後の書き込みを断る）。"""
+    settings, _ = database
+    mail_id, webhook_id = await _two_deliveries(settings, state="firing")
+    await _collect_evidence(settings)
+    original, writers = outbox.persist_alert_rule_firing_snapshot, []
+
+    async def write() -> None:
+        async with session_scope(settings=settings) as session:
+            session.add(VCenter(name="other", host="other.test", username="u", password="p"))
+
+    async def persist(**kwargs):
+        snapshot = await original(**kwargs)
+        issued = asyncio.Event()
+
+        def before(_conn, _cursor, statement, *_args) -> None:
+            if statement.startswith("INSERT INTO vcenters"):
+                issued.set()
+
+        engine = get_engine(settings=settings).sync_engine
+        event.listen(engine, "before_cursor_execute", before)
+        try:
+            writers.append(asyncio.create_task(write()))
+            await issued.wait()
+            await asyncio.wait(writers, timeout=0.2)  # 書けるなら、確定（か、その待ち）まで進める。
+        finally:
+            event.remove(engine, "before_cursor_execute", before)
+        return snapshot
+
+    with (
+        patch.object(outbox, "persist_alert_rule_firing_snapshot", new=persist),
+        patch.object(EmailChannel, "notify", new=AsyncMock(return_value=_SENT)),
+    ):
+        async with asyncio.timeout(60):
+            assert await outbox._deliver_one(mail_id, settings) == "succeeded"
+            await asyncio.gather(*writers)
+    snapshots, captures = await _snapshots_and_captures(settings)
+    assert (len(snapshots), len(captures)) == (1, 1), caplog.text
+
+
+async def test_second_destination_does_not_make_another_snapshot(database):
+    settings, _ = database
+    mail_id, webhook_id = await _two_deliveries(settings, state="firing")
+    snapshot = AsyncMock()
+    with (
+        patch.object(outbox, "save_snapshot", new=snapshot),
+        patch.object(EmailChannel, "notify", new=AsyncMock(return_value=_SENT)),
+    ):
+        assert await outbox._deliver_one(webhook_id, settings) == "succeeded"
+        assert snapshot.await_count == 1
+        (history,), _ = await _history_and_deliveries(settings)
+        assert (history.delivery_status, history.success) == ("retrying", None)
+        first_notified = history.notified_at
+        assert await outbox._deliver_one(mail_id, settings) == "succeeded"
+    assert snapshot.await_count == 1
+    (history,), _ = await _history_and_deliveries(settings)
+    assert (history.delivery_status, history.success, history.channel) == ("succeeded", True, "multiple")
+    assert as_utc(history.notified_at) > as_utc(first_notified)
+
+
+async def test_notified_at_does_not_go_back(database, monkeypatch):
+    """錠を待つ間に時刻が古くなった試行の開始が、後の試行の時刻を戻さない。"""
+    settings, _ = database
+    clock = [utc_now()]
+    monkeypatch.setattr(outbox, "utc_now", lambda: clock[0])
+    mail_id, webhook_id = await _two_deliveries(settings)
+    latest = clock[0] + timedelta(seconds=5)
+    with patch.object(EmailChannel, "notify", new=AsyncMock(return_value=_SENT)):
+        for delivery_id, now in ((mail_id, latest), (webhook_id, latest - timedelta(seconds=3))):
+            clock[0] = now
+            assert await outbox._deliver_one(delivery_id, settings) == "succeeded"
+    (history,), _ = await _history_and_deliveries(settings)
+    assert as_utc(history.notified_at) == as_utc(history.last_attempt_at) == latest
+
+
+@pytest.mark.parametrize(
+    ("smtp", "notify_reason", "snapshots", "claimed"),
+    [(True, None, 0, False), (False, None, 1, True), (True, "rate_limit", 0, False)],
+    ids=["waiting", "no-smtp", "not-notified"],
+)
+async def test_registration_claims_only_when_it_makes_the_snapshot(database, smtp, notify_reason, snapshots, claimed):
+    settings, _ = database
+    if not smtp:
+        settings.smtp_host = None
+    await _enqueue(settings, _pending(await _new_rule(settings), state="firing", notify_reason=notify_reason))
+    (history,), _ = await _history_and_deliveries(settings)
+    assert (history.snapshot_claimed_at is not None) is claimed
+    assert len((await _snapshots_and_captures(settings))[0]) == snapshots
+
+
+async def test_unnotified_history_with_a_delivery_makes_no_snapshot(database):
+    """``webhook_only``（PR E3）のように、理由があって配送もある履歴では、初回でも作らない。"""
+    settings, _ = database
+    mail_id, _ = await _two_deliveries(settings, state="firing")
+    async with session_scope(settings=settings) as session:
+        (await session.scalars(select(AlertHistory))).one().notify_reason = "webhook_only"
+    with patch.object(EmailChannel, "notify", new=AsyncMock(return_value=_SENT)):
+        assert await outbox._deliver_one(mail_id, settings) == "succeeded"
+    assert await _snapshots_and_captures(settings) == ([], [])
+
+
+async def test_failed_snapshot_is_not_retried_by_the_next_attempt(database, monkeypatch):
+    """印は、試行の開始と一緒に確定する。作るのに失敗しても、次の試行では作らない（今までと同じ）。"""
+    settings, _ = database
+    clock = [utc_now()]
+    monkeypatch.setattr(outbox, "utc_now", lambda: clock[0])
+    await _enqueue(settings, _pending(await _new_rule(settings), state="firing"))
+    snapshot = AsyncMock(side_effect=RuntimeError("disk full"))
+    with (
+        patch.object(outbox, "save_snapshot", new=snapshot),
+        patch.object(EmailChannel, "notify", new=AsyncMock(side_effect=[TimeoutError("down"), _SENT])),
+    ):
+        assert (await deliver_notifications(settings)).retrying == 1
+        clock[0] += timedelta(seconds=60)
+        assert (await deliver_notifications(settings)).succeeded == 1
+    assert snapshot.await_count == 1
+
+
+async def test_retention_keeps_a_history_with_a_waiting_delivery(database):
+    """まとめが終わった値でも、送信待ちが残る履歴は消さない。"""
+    settings, _ = database
+    settings.alert_history_retention_days = 1
+    _, webhook_id = await _two_deliveries(settings)
+
+    async def purge() -> int:
+        async with session_scope(settings=settings) as session:
+            history = (await session.scalars(select(AlertHistory))).one()
+            history.delivery_status, history.notified_at = "succeeded", utc_now() - timedelta(days=10)
+        async with session_scope(settings=settings) as session:
+            return await purge_old_alert_history(session, settings=settings)
+
+    assert await purge() == 0
+    async with session_scope(settings=settings) as session:
+        await session.delete(await session.get(AlertNotificationOutbox, webhook_id))
+    assert await purge() == 0  # メールがまだ残っている。
+    async with session_scope(settings=settings) as session:
+        await session.delete((await session.scalars(select(AlertNotificationOutbox))).one())
+    assert await purge() == 1
+    assert await _history_and_deliveries(settings) == ([], [])
+
+
+async def test_claim_migration_marks_tried_and_finished_histories(database, monkeypatch):
+    settings, _ = database
+    now = utc_now()
+    engine = await _seed_before_deliveries(settings, now)
+    await _run(engine, settings, (command.upgrade, _DELIVERIES))
+    async with engine.begin() as connection:
+        # 7 は初回の途中で止まった行（回数だけ進んでいる）。8 は、回数の列を足す前に終わった行。
+        await connection.execute(text(
+            "INSERT INTO alert_history (id, rule_id, alert_level, state, context_key, notified_at, occurred_at, channel, "
+            "delivery_status, attempt_count) VALUES (7, 1, 'warning', 'firing', 'k', :now, :now, 'email', 'pending', 1), "
+            "(8, 1, 'warning', 'firing', 'k', :now, :now, 'email', 'succeeded', NULL)"
+        ).bindparams(now=now))
+    before = await _rows(engine, "SELECT * FROM alert_history ORDER BY id")
+    waiting = await _rows(engine, "SELECT * FROM alert_delivery_outbox ORDER BY delivery_id")
+
+    async def claims() -> dict[int, object]:
+        rows = await _rows(engine, "SELECT * FROM alert_history ORDER BY id")
+        found = {row["id"]: row.pop("snapshot_claimed_at") for row in rows}
+        assert rows == before  # ほかの列は変えない。
+        assert await _rows(engine, "SELECT * FROM alert_delivery_outbox ORDER BY delivery_id") == waiting
+        return found
+
+    # 列を足した後、値を入れる前に止まる（SQLite は、足した列が残る）。
+    def stop(*args, **kwargs):
+        raise RuntimeError("stopped")
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr("alembic.op.execute", stop)
+        with pytest.raises(RuntimeError, match="stopped"):
+            await _run(engine, settings, (command.upgrade, _SUMMARY))
+    # 続きから、流し直し、戻してもう一度上げる、のどれでも同じ値になる。
+    for steps in (
+        [(command.upgrade, _SUMMARY)],
+        [(command.stamp, _DELIVERIES), (command.upgrade, _SUMMARY)],
+        [(command.downgrade, _DELIVERIES), (command.upgrade, _SUMMARY)],
+    ):
+        await _run(engine, settings, *steps)
+        found = await claims()
+        assert [key for key, value in found.items() if value is None] == [1, 3]  # 未試行だけ。
+    await _run(engine, settings, (command.downgrade, _DELIVERIES))
+    assert await _rows(engine, "SELECT * FROM alert_history ORDER BY id") == before
+
+
+async def test_downgrade_from_a_real_summary_returns_the_mail_values(database, monkeypatch):
+    """本体が書いた ``multiple`` のまとめから、E1a の前まで戻す。モックの行は、前の版が実際に送らない値になる。"""
+    settings, engine = database
+    clock = [utc_now().replace(microsecond=0)]
+    monkeypatch.setattr(outbox, "utc_now", lambda: clock[0])
+    rule_id = await _new_rule(settings)
+    settings.mock_mode = True
+    await _enqueue(settings, _pending(rule_id, key="mock"))
+    settings.mock_mode = False
+    await _enqueue(settings, _pending(rule_id, key="mail"), _pending(rule_id, key="mail-done"))
+    histories, mails = await _history_and_deliveries(settings)
+    webhooks = [await _add_webhook(settings, history_id=history.id) for history in histories]
+    clock[0] += timedelta(seconds=1)
+
+    async def send(_rule, _state, subject, *_args, **_kwargs):
+        if subject == "ops" or "mail-done" in subject:
+            return _SENT
+        raise TimeoutError("smtp down")
+
+    with patch.object(EmailChannel, "notify", new=AsyncMock(side_effect=send)):
+        assert await outbox._deliver_one(mails[1].id, settings) == "retrying"
+        assert await outbox._deliver_one(webhooks[1], settings) == "succeeded"
+        assert await outbox._deliver_one(webhooks[0], settings) == "succeeded"
+        assert await outbox._deliver_one(mails[2].id, settings) == "succeeded"
+    summaries, _ = await _history_and_deliveries(settings)
+    assert [(h.channel, h.delivery_status, h.success) for h in summaries] == [
+        ("multiple", "retrying", None), ("multiple", "retrying", False), ("multiple", "retrying", None),
+    ]
+    await reset_db()
+    await _run(engine, settings, (command.downgrade, _BEFORE_DELIVERIES))
+    rows = await _rows(
+        engine, "SELECT context_key, channel, delivery_status, success, attempt_count, error_message "
+        "FROM alert_history ORDER BY id"
+    )
+    assert [
+        (*list(row.values())[:3], None if row["success"] is None else bool(row["success"]), row["attempt_count"],
+         row["error_message"]) for row in rows
+    ] == [
+        ("mock", "mock", "pending", None, 0, None),
+        ("mail", "email", "retrying", False, 1, "smtp down"),
+        # メールは済んでいて、残っていた Webhook は失われる。
+        ("mail-done", "multiple", "failed", False, 1, "版を戻したため"),
+    ]
+    assert "snapshot_claimed_at" not in rows[0]
+    kept = await _rows(engine, f"SELECT history_id FROM {_OLD_OUTBOX} ORDER BY history_id")
+    assert [row["history_id"] for row in kept] == [histories[0].id, histories[1].id]
+    await init_db(settings=settings)  # もう一度上げられる。
+    claimed = await _rows(engine, "SELECT snapshot_claimed_at FROM alert_history ORDER BY id")
+    assert [row["snapshot_claimed_at"] is None for row in claimed] == [True, False, False]

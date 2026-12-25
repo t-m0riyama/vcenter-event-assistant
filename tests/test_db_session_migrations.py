@@ -3143,8 +3143,9 @@ async def test_alert_target_columns_migration_round_trip(tmp_path, backend) -> N
                     for table, names in added.items():
                         columns, found, foreign_keys = current[table]
                         assert set(columns) - set(original[table][0]) == names
-                        # alert_uid は後の版（PR E1a）が足す。
-                        assert set(columns) == {c.name for c in models[table].__table__.columns} - {"alert_uid"}
+                        # alert_uid（PR E1a）と snapshot_claimed_at（PR E1b）は、後の版が足す。
+                        later = {"alert_uid", "snapshot_claimed_at"}
+                        assert set(columns) == {c.name for c in models[table].__table__.columns} - later
                         assert {n for n in names if not columns[n]["nullable"]} == names & {"notify_seq"}
                         assert found == original[table][1] | indexes[table]
                         assert foreign_keys == [["rule_id"]]

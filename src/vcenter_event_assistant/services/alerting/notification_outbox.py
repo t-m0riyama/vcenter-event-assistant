@@ -5,13 +5,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from email.utils import make_msgid
 from email.message import EmailMessage
 from typing import Any
 
-from sqlalchemy import exists, func, or_, select, update
+from sqlalchemy import ColumnElement, exists, func, or_, select, update
 from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -298,21 +299,71 @@ async def _alert_identity(session: AsyncSession, pending: PendingAlertNotificati
     return alert_uid, sequence
 
 
-def _write_history(history: AlertHistory, delivery: AlertDelivery) -> None:
-    """配送の今の値を、履歴の列へ写す。配送は 1 件だけなので、そのまま写す。
+def _write_history(history: AlertHistory, deliveries: Sequence[AlertDelivery]) -> None:
+    """同じ履歴の配送の全部から、履歴の列のまとめを計算して書く（計画書 2.5 の表）。配送が 1 つなら、その値のまま。
 
-    2 件以上のまとめと、同時に終わる配送の錠は PR E1b（計画書 2.5「履歴のまとめ」）。``notified_at`` は、試行の
-    開始が進める。
+    ``notified_at`` は変えない（進めるのは、試行の開始だけ）。
     """
-    history.channel = (
-        "none" if delivery.status == "skipped" else "mock" if delivery.is_mock else delivery.channel
+    if len(deliveries) == 1:
+        (only,) = deliveries
+        history.channel = "none" if only.status == "skipped" else "mock" if only.is_mock else only.channel
+        history.delivery_status = only.status
+        history.success = {"succeeded": True, "failed": False, "retrying": False}.get(only.status)
+        history.attempt_count = only.attempt_count
+        history.last_attempt_at = only.last_attempt_at
+        history.next_attempt_at = only.next_attempt_at
+        history.error_message = only.error_message
+        return
+    statuses = {delivery.status for delivery in deliveries}
+    waiting = [delivery for delivery in deliveries if delivery.status in ("pending", "retrying")]
+    attempts = max(delivery.attempt_count for delivery in deliveries)
+    history.channel = "multiple"
+    if waiting:
+        history.delivery_status = "retrying" if attempts else "pending"
+    else:
+        history.delivery_status = next(name for name in ("failed", "succeeded", "skipped") if name in statuses)
+    if statuses & {"failed", "retrying"}:
+        history.success = False
+    else:
+        # 未送信は無視する。1 回目の結果を待つ配送があれば、まだ決まらない。
+        history.success = True if "succeeded" in statuses and not waiting else None
+    history.attempt_count = attempts
+    # SQLite から読んだ時刻には時差が無いので、そろえて比べる。
+    history.last_attempt_at = max((d.last_attempt_at for d in deliveries if d.last_attempt_at), key=as_utc, default=None)
+    history.next_attempt_at = min((d.next_attempt_at for d in waiting if d.next_attempt_at), key=as_utc, default=None)
+    # 未送信の理由は、全部が未送信のときだけ書く（ほかに出る所が無い）。
+    told = {"skipped"} if statuses == {"skipped"} else {"failed", "retrying"}
+    history.error_message = "\n".join(
+        f"{d.destination}: {d.error_message}" if d.error_message else d.destination
+        for d in deliveries if d.status in told
+    ) or None
+
+
+async def _update_history(session: AsyncSession, history: AlertHistory) -> None:
+    """変えた配送を書いてから、同じ履歴の配送を全部読み直し、まとめを書く。先に ``_load_delivery()`` で錠を取ること。"""
+    await session.flush()
+    deliveries = await session.scalars(
+        select(AlertDelivery)
+        .where(AlertDelivery.history_id == history.id)
+        .order_by(AlertDelivery.id)
+        .execution_options(populate_existing=True)
     )
-    history.delivery_status = delivery.status
-    history.success = {"succeeded": True, "failed": False, "retrying": False}.get(delivery.status)
-    history.attempt_count = delivery.attempt_count
-    history.last_attempt_at = delivery.last_attempt_at
-    history.next_attempt_at = delivery.next_attempt_at
-    history.error_message = delivery.error_message
+    _write_history(history, deliveries.all())
+
+
+async def _claim_snapshot(session: AsyncSession, history_id: int, now: datetime) -> bool:
+    """スナップショットと材料を作る番を取る。履歴 1 行につき 1 回だけ真。知らせなかった履歴では取らない。"""
+    claimed = await session.execute(
+        update(AlertHistory)
+        .where(
+            AlertHistory.id == history_id,
+            AlertHistory.snapshot_claimed_at.is_(None),
+            AlertHistory.notify_reason.is_(None),
+        )
+        .values(snapshot_claimed_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    return claimed.rowcount == 1
 
 
 def _finish(delivery: AlertDelivery, status: str, error_message: str | None) -> None:
@@ -384,9 +435,10 @@ async def enqueue_notification(
     ):
         missing = "SMTP_HOST" if not settings.smtp_host else "ALERT_EMAIL_TO"
         _finish(delivery, "skipped", f"smtp not configured: {missing} is not set")
-        _write_history(history, delivery)
+        _write_history(history, [delivery])
         logger.warning("%s is not set. Skipping email notification.", missing)
         # Automatic incident evidence must still exist when email is disabled.
+        history.snapshot_claimed_at = now
         await session.flush()
         await save_snapshot(session, pending, settings, now, history_id=history.id, now=now)
         return
@@ -407,7 +459,7 @@ async def enqueue_notification(
     def fail(exc: Exception) -> None:
         # 履歴に出る文とログは、本文の失敗とヘッダーの失敗で同じ（配送の表を足す前と変えない）。
         _finish(delivery, "failed", f"notification rendering failed: {exc}")
-        _write_history(history, delivery)
+        _write_history(history, [delivery])
         logger.exception(
             "Alert rendering failed rule_id=%s context_key=%s",
             pending.rule_id,
@@ -500,14 +552,31 @@ class DeliverySummary:
     skipped: int = 0
 
 
+async def _begin_sqlite_write(session: AsyncSession, history: ColumnElement[bool]) -> None:
+    """SQLite だけ、値を変えない UPDATE を履歴の行に出して、読む前に書き込みの錠を取る。ほかの DB では何もしない。
+
+    SQLite は、読んだ後にほかの接続が書くと、古い値のまま続けるか、書き込みを待たずに断る（database is locked）。
+    """
+    if session.get_bind().dialect.name == "sqlite":
+        await session.execute(
+            update(AlertHistory)
+            .where(history)
+            .values(attempt_count=AlertHistory.attempt_count)
+            .execution_options(synchronize_session=False)
+        )
+
+
 async def _load_delivery(
     session: AsyncSession, delivery_id: int
 ) -> tuple[AlertHistory, AlertDelivery, AlertNotificationOutbox] | None:
     """履歴・配送・送信待ちの行。どれかが消えていれば None（履歴かルールの削除は、送信待ちを取り消す）。
 
-    書く前に、履歴の行の錠を取る。履歴の削除は「履歴 → CASCADE で配送」の順に錠を取るので、flush の順
-    （配送 → 履歴）に任せると、PostgreSQL でデッドロックする。SQLite は書き手が 1 つで、``FOR UPDATE`` は無視される。
+    読む前に、履歴の行の錠を取る。同じ履歴の配送が同時に終わっても、まとめ（``_update_history()``）が互いを未完了と
+    読まないため。履歴の削除も「履歴 → CASCADE で配送」の順に錠を取るので、flush の順（配送 → 履歴）に任せると、
+    PostgreSQL でデッドロックする。SQLite では ``FOR UPDATE`` が無視されるので、``_begin_sqlite_write()`` を先に呼ぶ。
     """
+    owner = select(AlertDelivery.history_id).where(AlertDelivery.id == delivery_id).scalar_subquery()
+    await _begin_sqlite_write(session, AlertHistory.id == owner)
     history = await session.scalar(
         select(AlertHistory)
         .join(AlertDelivery, AlertDelivery.history_id == AlertHistory.id)
@@ -531,7 +600,7 @@ async def _deliver_one(delivery_id: int, settings: Settings) -> str | None:
         if as_utc(row.expires_at) <= now:
             reason = delivery.error_message or "delivery not completed"
             _finish(delivery, "failed", f"retry deadline exceeded: {reason}")
-            _write_history(history, delivery)
+            await _update_history(session, history)
             await session.delete(row)
             return "failed"
         if as_utc(row.next_attempt_at) > now:
@@ -543,14 +612,17 @@ async def _deliver_one(delivery_id: int, settings: Settings) -> str | None:
             as_utc(row.expires_at),
         )
         delivery.next_attempt_at = row.next_attempt_at
-        _write_history(history, delivery)
-        history.notified_at = now
+        await _update_history(session, history)
+        # この試行の時刻。ほかの配送のほうが後に試みていれば、戻さない（配送が 1 つなら、いつも now）。
+        history.notified_at = history.last_attempt_at
         history_id = history.id
+        # 印は、試行の開始と一緒に確定する。作るのに失敗しても、次の試行では作らない。
+        claimed = await _claim_snapshot(session, history_id, now)
         attempt = delivery.attempt_count
         is_mock = delivery.is_mock
 
     pending = pending_from_outbox(row)
-    if attempt == 1:
+    if claimed:
         try:
             async with session_scope(settings=settings) as session:
                 snapshot_settings = settings.model_copy(
@@ -560,6 +632,10 @@ async def _deliver_one(delivery_id: int, settings: Settings) -> str | None:
                         ],
                     }
                 )
+                # 同じスナップショットの有無などを読んでから書くので、SQLite では先に錠を取る。取らないと、その間に
+                # ほかの配送や収集が書いただけで失敗し、番を取った後なので二度と作られない。
+                if pending.state == "firing":  # ほかの状態では何も作らない。
+                    await _begin_sqlite_write(session, AlertHistory.id == history_id)
                 await save_snapshot(
                     session,
                     pending,
@@ -619,7 +695,7 @@ async def _deliver_one(delivery_id: int, settings: Settings) -> str | None:
                 as_utc(current.expires_at),
             )
             delivery.next_attempt_at = current.next_attempt_at
-        _write_history(history, delivery)
+        await _update_history(session, history)
         status = delivery.status
         if status != "retrying":
             await session.delete(current)
