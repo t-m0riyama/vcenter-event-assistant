@@ -1163,7 +1163,7 @@ class Settings(
         env_file=_settings_env_file(),
         env_file_encoding="utf-8",
         extra="ignore",
-        # 誤りの文に入力の値を出さない。設定の全体にかかる検証では、全部の値（鍵を含む）が入力になる。
+        # 誤りの文に入力の値を出さない。設定の全体にかかる検証では、ほかの項目の値も入力として出る（長ければ途中を省く）。
         hide_input_in_errors=True,
     )
 

@@ -32,7 +32,7 @@ def _start(**env: str) -> subprocess.CompletedProcess[str]:
     [
         ({"ALERT_WEBHOOKS": GOOD[:-1]}, "ALERT_WEBHOOKS"),
         ({"ALERT_WEBHOOKS": GOOD.replace("https", "ftp")}, "ops"),
-        # ほかの設定の誤り。後で走る検証では、pydantic が設定の全体を「入力」として文に書く。
+        # ほかの設定の誤り。後で走る検証では、pydantic が設定の全体を「入力」とみなす（文には途中を省いて書く）。
         ({"ALERT_WEBHOOKS": GOOD, "ALERT_RETRY_INITIAL_SECONDS": "7200"}, "alert retry intervals"),
         ({"ALERT_WEBHOOKS": GOOD, "ALERT_EVIDENCE_AFTER_MINUTES": "60", "ALERT_EVIDENCE_DEADLINE_HOURS": "1"}, "ALERT_EVIDENCE"),
         ({"ALERT_WEBHOOKS": GOOD, "SMTP_PORT": "0"}, "smtp_port"),

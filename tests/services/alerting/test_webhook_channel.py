@@ -357,11 +357,17 @@ def _secret_target(url: str) -> WebhookTarget:
     return _target(f"{url}/{CANARY}?t={CANARY}", secret=CANARY, authorization=f"Bearer {CANARY}")
 
 
-async def test_secrets_are_not_logged_while_other_requests_are(log: Callable[[], str]) -> None:
-    app_logger = logging.getLogger("vcenter_event_assistant.test")
+async def test_secrets_are_not_logged_while_other_requests_are(
+    log: Callable[[], str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def resolve(host: str, port: int) -> list[str]:
+        # 送信の途中（印のある文脈）で書く、アプリ自身の行。
+        logging.getLogger("vcenter_event_assistant.test").info("app-line-while-sending")
+        return ["127.0.0.1"]
+
+    monkeypatch.setattr(webhook_channel, "_resolve", resolve)
 
     async def reply(writer: asyncio.StreamWriter) -> None:
-        app_logger.info("app-line-while-sending")
         async with httpx.AsyncClient(trust_env=False) as client:
             await client.get(f"http://127.0.0.1:{other.port}/inside")
         writer.write(_reply("500 x", f"X-Echo: {CANARY}\r\n"))
