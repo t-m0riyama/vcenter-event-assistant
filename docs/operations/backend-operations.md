@@ -121,7 +121,7 @@
 - 本番は `APP_LOG_FILE` と `UVICORN_LOG_FILE` を分離設定する
 - `LOG_LEVEL` は通常 `INFO`、調査時のみ一時的に `DEBUG`
 - DB のドライバのロガー（`aiosqlite`・`asyncpg` は INFO、`sqlalchemy.engine` は WARNING）は、`LOG_LEVEL` にかかわらず固定する。`DEBUG` でも、実行した SQL とそのパラメータ（LLM の対応表の原文や生成した文の本文を含む）はログに出ない。コレクタワーカーのログの構成も同じ。
-- LLM のクライアントのロガー（`openai`・`httpx`・`httpcore`・`urllib3`・`langsmith`・`langchain`・`langchain_core`・`langchain_openai`・`langchain_google_genai`・`google_genai`・`google`・`copilot`）も、`LOG_LEVEL` にかかわらず INFO に固定する。`DEBUG` でも、チャットとインシデントの LLM の生成で送る要求と応答の本文（匿名化した材料と指示の文、LLM の出力）はログに出ない。`httpx` の INFO は要求の行（方法・URL・状態）だけを出す。環境変数 `OPENAI_LOG` は設定しない（openai のライブラリは、これを `debug` にすると import の時点で自分のロガーを DEBUG にする）。
+- LLM のクライアントのロガー（`openai`・`httpx`・`httpcore`・`urllib3`・`langsmith`・`langchain`・`langchain_core`・`langchain_openai`・`langchain_google_genai`・`google_genai`・`google`・`copilot`）も、`LOG_LEVEL` にかかわらず INFO に固定する。`DEBUG` でも、チャットとインシデントの LLM の生成で送る要求と応答の本文（匿名化した材料と指示の文、LLM の出力）はログに出ない。`httpx` の INFO は要求の行（方法・URL・状態）だけを出す。Webhook の送信中だけは、`httpx`・`httpcore` の行をすべて捨てる（URL にトークンが入るため。同時に動くほかの要求の行は残る）。環境変数 `OPENAI_LOG` は設定しない（openai のライブラリは、これを `debug` にすると import の時点で自分のロガーを DEBUG にする）。
 
 #### HTTP リクエスト本文の上限
 
@@ -449,6 +449,51 @@ TLS:
 - `Alert delivery failed history_id=...; continuing batch` は配送途中のDB等の異常。後続の配送を続行し、残った送信予定は再試行する。
 - `alert notification delivery job failed` と `alert evaluation job failed` はジョブ全体の異常。SMTP未設定の警告も、メール必須運用では監視する。
 - 本文・宛先は未配送の間DBに保存される。配送終了時にoutbox（`alert_delivery_outbox`）を削除し、本文を含まない結果履歴と、通知先ごとの配送の結果（`alert_deliveries`。本文と宛先は含まない）は従来の保持期間で管理する。
+
+#### F) Webhook（準備中。今の版では送られない）
+
+アラートを Webhook にも送るための設定。**今の版では、設定しても何も送られない**（ルールから送り先を選ぶ画面と API が、まだ無い。Issue #576）。起動のときの検証だけが働くので、誤りがあると起動しない。急いで設定する必要は無い。
+
+| 環境変数 | 内容 |
+|---|---|
+| `ALERT_WEBHOOKS` | 送り先の一覧（JSON の配列、10 件まで） |
+| `ALERT_WEBHOOK_CA_BUNDLE` | 社内の CA の証明書（PEM）のパス。OS 既定の信頼ストアに**追加で**使う（`SMTP_CA_BUNDLE` は、既定の代わりに使う）。読み込めなければ起動しない。Docker でのマウントのしかたは `SMTP_CA_BUNDLE` と同じ |
+| `ALERT_WEBHOOK_ALLOW_LOOPBACK` | `true` で、同じホスト（`127.0.0.1`・`::1`）へ送れる。手元の確認用で、`APP_ENV=production` では起動しない |
+| `APP_PUBLIC_URL` | 利用者のブラウザから見たこのアプリの URL（例 `https://vea.example.com`）。本文に通知履歴の画面へのリンクを入れる。未設定ならリンクを省く |
+
+`ALERT_WEBHOOKS` の 1 件の項目:
+
+| 項目 | 必須 | 内容 |
+|---|---|---|
+| `name` | ○ | 送り先の名前。英数字で始まる 64 文字までの英数字・`.`・`_`・`-`。画面・ログ・起動の誤りの文に出るので、秘密の値を書かない |
+| `url` | ○ | 送り先。`https://` で始める（`http://` は `APP_ENV` が `production` でないときだけ） |
+| `format` | | `json`（既定）・`teams`・`slack`。`teams` と `slack` の形は、まだ無い |
+| `secret` | | 署名の鍵 |
+| `authorization` | | `Authorization` ヘッダーの値（例 `Bearer …`） |
+| `include_details` | | 既定は `false` で、対象・vCenter・イベントの本文を送らない。`true` で、メールと同じ件名・本文と対象を足す |
+
+```dotenv
+ALERT_WEBHOOKS='[{"name":"ops","url":"https://hooks.example.com/alerts","secret":"change-me"}]'
+APP_PUBLIC_URL=https://vea.example.com
+```
+
+- `.env` では、全体を `'` で囲んで 1 行で書く。変えたらアプリを再起動する（Docker Compose ではコンテナを作り直す）。URL と鍵を含むので、`.env` は `SMTP_PASSWORD` と同じように守る。
+- 値の中の `${名前}` は、`.env` を読むときに環境変数の値へ置き換わる。URL や鍵に `${` を含めない。
+- **送れない宛先。** 送る直前に名前を解決し、1 つでも次に当たれば送らない: クラウドのメタデータ（`169.254.169.254` など）、リンクローカル、マルチキャスト、未指定、予約、ループバック。社内のプライベートのアドレスには送れる。NAT64 のアドレス（`64:ff9b::/96`）も断るので、DNS64 だけの環境からは社外へ送れない。
+- **直接の接続だけ。** `HTTPS_PROXY` などのプロキシの環境変数は使わない。リダイレクトは追わない。証明書の検証は切れない。
+- **署名の検証（受け側）。** `secret` を設定した送り先には、`X-VEA-Timestamp`（送る直前の UNIX 秒）と `X-VEA-Signature`（`v1=` と、`時刻 + "." + 本文` の HMAC-SHA256 の 16 進）を付ける。受け側は、本文を JSON として読む前のバイト列で計算し、時刻が 5 分より古いものも断る。同じ通知の送り直しでは、本文は同じで、時刻と署名だけが変わる。重なりは `delivery_id` で見分ける。
+
+  ```python
+  import hashlib, hmac, time
+
+  def verify(secret: str, timestamp: str, signature: str, body: bytes) -> bool:
+      if abs(time.time() - int(timestamp)) > 300:
+          return False
+      expected = hmac.new(secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+      return hmac.compare_digest(f"v1={expected}", signature)
+  ```
+
+**起動の誤りの文には、設定した値が出ない。** 秘密の値がログに残らないよう、どの設定の誤りでも、pydantic の文から `input_value=…` と `input_type=…` を除いた。項目の名前と理由は今までどおり出る（例: `smtp_port` と `Input should be a valid integer`）。値は `.env` で確かめる。
 
 ### 2.7 ログの型の集計
 

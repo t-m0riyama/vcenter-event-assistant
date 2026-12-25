@@ -626,6 +626,25 @@ class AlertSettingsMixin(BaseModel):
     alert_email_to: str | None = Field(
         default=None, description="Global recipient for alerts (comma-separated)."
     )
+    alert_webhooks: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Webhook の送り先の一覧（JSON の配列。``ALERT_WEBHOOKS``）。URL と鍵を含むので文字列のまま持ち、"
+            "``notification/webhook_config.py`` が読む。ここで型を付けて検証すると、誤りの文に値が出る。"
+        ),
+    )
+    alert_webhook_ca_bundle: str | None = Field(
+        default=None,
+        description="Webhook の証明書の検証に、OS 既定の信頼ストアに加えて使う CA バンドルのパス。",
+    )
+    alert_webhook_allow_loopback: bool = Field(
+        default=False,
+        description="Webhook をループバックのアドレスへ送れるようにする。手元の確認用で、本番では起動を断る。",
+    )
+    app_public_url: str | None = Field(
+        default=None,
+        description="利用者のブラウザから見たこのアプリの URL（``APP_PUBLIC_URL``）。Webhook の本文のリンクに使う。",
+    )
     alert_eval_interval_seconds: int = Field(
         default=60, ge=10, description="Alert evaluation job interval."
     )
@@ -708,6 +727,8 @@ class AlertSettingsMixin(BaseModel):
         "smtp_username",
         "smtp_password",
         "smtp_ca_bundle",
+        "alert_webhook_ca_bundle",
+        "app_public_url",
         "alert_email_to",
         "alert_template_firing_path",
         "alert_template_resolved_path",
@@ -1142,6 +1163,8 @@ class Settings(
         env_file=_settings_env_file(),
         env_file_encoding="utf-8",
         extra="ignore",
+        # 誤りの文に入力の値を出さない。設定の全体にかかる検証では、全部の値（鍵を含む）が入力になる。
+        hide_input_in_errors=True,
     )
 
     @property
