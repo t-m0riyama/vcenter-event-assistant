@@ -14,6 +14,7 @@ from vcenter_event_assistant.services.alerting.notification.webhook_channel impo
 from vcenter_event_assistant.services.alerting.notification.webhook_config import (
     WebhookConfigurationError,
     alerts_page_url,
+    is_development_only_url,
     load_webhook_targets,
 )
 from vcenter_event_assistant.settings import Settings
@@ -136,10 +137,18 @@ def _validate_webhooks(settings: Settings) -> None:
             "ALERT_WEBHOOK_ALLOW_LOOPBACK must not be enabled when APP_ENV=production"
         )
     try:
-        load_webhook_targets(settings)
+        targets = load_webhook_targets(settings)
         alerts_page_url(settings)
     except WebhookConfigurationError as exc:
         raise SecurityConfigurationError(str(exc)) from None
+    # APP_ENV を書き忘れた本番では、どちらも黙って通ってしまう。
+    unsafe = [target.name for target in targets if is_development_only_url(target)]
+    if unsafe or settings.alert_webhook_allow_loopback:
+        logger.warning(
+            "Webhook settings that APP_ENV=production rejects are in use: "
+            "ALERT_WEBHOOKS with http://=[%s] ALERT_WEBHOOK_ALLOW_LOOPBACK=%s. Set APP_ENV=production in production.",
+            ", ".join(unsafe), settings.alert_webhook_allow_loopback,
+        )
     if settings.alert_webhook_ca_bundle:
         try:
             webhook_ssl_context(settings)

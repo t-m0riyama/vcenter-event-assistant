@@ -9,12 +9,14 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
+import socket
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
 import httpx
 from pydantic import SecretStr
 
+from vcenter_event_assistant.services.address_checks import IpAddress
 from vcenter_event_assistant.services.alerting.notification.webhook_address import refused_address_reason
 from vcenter_event_assistant.settings import Settings
 
@@ -64,6 +66,8 @@ def load_webhook_targets(settings: Settings) -> tuple[WebhookTarget, ...]:
     targets: list[WebhookTarget] = []
     seen: set[str] = set()
     for number, item in enumerate(items, start=1):
+        if isinstance(item, _RepeatedKeys):
+            raise WebhookConfigurationError(f"ALERT_WEBHOOKS の {number} 件目に、同じ項目が 2 回以上あります")
         name = item.get("name") if isinstance(item, dict) else None
         if not isinstance(name, str) or not _NAME.fullmatch(name):
             raise WebhookConfigurationError(
@@ -98,9 +102,23 @@ def alerts_page_url(settings: Settings) -> str | None:
     return f"{str(url).rstrip('/')}/#/alerts"
 
 
+def is_development_only_url(target: WebhookTarget) -> bool:
+    """本番では使えない ``http://`` の送り先か。"""
+    return httpx.URL(target.url.get_secret_value()).scheme != "https"
+
+
+class _RepeatedKeys:
+    """同じ項目が 2 回以上あるオブジェクト。後のもので黙って上書きすると、署名の鍵などが消える。"""
+
+
+def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any] | _RepeatedKeys:
+    values = dict(pairs)
+    return values if len(values) == len(pairs) else _RepeatedKeys()
+
+
 def _parse_json(raw: str) -> Any:
     try:
-        return json.loads(raw)
+        return json.loads(raw, object_pairs_hook=_object)
     except (ValueError, RecursionError):
         return None
 
@@ -111,11 +129,42 @@ def _parse_url(value: object) -> httpx.URL | None:
         return None
     try:
         url = httpx.URL(value)
-    except httpx.InvalidURL:
+    except (httpx.InvalidURL, UnicodeError):  # UnicodeError は、UTF-8 にできない文字（単独のサロゲート）。
         return None
     if not url.raw_host or url.userinfo or "#" in value or not (url.port is None or 1 <= url.port <= 65535):
         return None
     return url
+
+
+def _literal_ip(host: str) -> IpAddress | None:
+    """ホストを OS が IP として読むなら、その IP。``127.1``・``2130706433`` などの書き方と、末尾の点を含む。"""
+    host = host.removesuffix(".")
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    try:
+        return ipaddress.IPv4Address(socket.inet_aton(host))
+    except OSError:
+        return None
+
+
+def _host_problem(host: str, *, allow_loopback: bool) -> str | None:
+    """名前を引かずに分かる、送れないホスト。ほかの名前は、送る直前に、解決したアドレスを確かめる。"""
+    ip = _literal_ip(host)
+    if ip is not None:
+        return refused_address_reason(ip, allow_loopback=allow_loopback)
+    if not allow_loopback and f".{host.lower().removesuffix('.')}".endswith(".localhost"):
+        return "ループバック"
+    return None
+
+
+def _is_utf8(value: str) -> bool:
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _secret(value: str | None) -> SecretStr | None:
@@ -131,18 +180,13 @@ def _problem(item: dict[str, Any], settings: Settings) -> str | None:
         return "url が使えません（利用者名・# は使えません）"
     if url.scheme != "https" and (url.scheme != "http" or settings.is_production):
         return "url は https:// にしてください（http:// は、APP_ENV が production でないときだけ使えます）"
-    try:
-        ip = ipaddress.ip_address(url.raw_host.decode("ascii"))
-    except ValueError:
-        pass  # ホスト名。送る直前に、解決したアドレスを確かめる。
-    else:
-        if reason := refused_address_reason(ip, allow_loopback=settings.alert_webhook_allow_loopback):
-            return f"url のアドレスには送れません（{reason}）"
+    if reason := _host_problem(url.raw_host.decode("ascii"), allow_loopback=settings.alert_webhook_allow_loopback):
+        return f"url のアドレスには送れません（{reason}）"
     if item.get("format", "json") not in _FORMATS:
         return f"format は {'・'.join(_FORMATS)} のどれかにしてください"
     secret = item.get("secret")
-    if secret is not None and not (isinstance(secret, str) and secret.strip()):
-        return "secret は空でない文字列にしてください（署名しないなら項目ごと消す）"
+    if secret is not None and not (isinstance(secret, str) and secret.strip() and _is_utf8(secret)):
+        return "secret は、UTF-8 で書ける空でない文字列にしてください（署名しないなら項目ごと消す）"
     authorization = item.get("authorization")
     if authorization is not None and not (isinstance(authorization, str) and _HEADER_VALUE.fullmatch(authorization)):
         return "authorization に使えない文字があります（ASCII だけ。改行と前後の空白は使えません）"

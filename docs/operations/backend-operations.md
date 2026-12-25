@@ -479,18 +479,20 @@ APP_PUBLIC_URL=https://vea.example.com
 
 - `.env` では、全体を `'` で囲んで 1 行で書く。変えたらアプリを再起動する（Docker Compose ではコンテナを作り直す）。URL と鍵を含むので、`.env` は `SMTP_PASSWORD` と同じように守る。
 - 値の中の `${名前}` は、`.env` を読むときに環境変数の値へ置き換わる。URL や鍵に `${` を含めない。
-- **送れない宛先。** 送る直前に名前を解決し、1 つでも次に当たれば送らない: クラウドのメタデータ（`169.254.169.254` など）、リンクローカル、マルチキャスト、未指定、予約、ループバック。社内のプライベートのアドレスには送れる。NAT64 のアドレス（`64:ff9b::/96`）も断るので、DNS64 だけの環境からは社外へ送れない。
+- **送れない宛先。** 送る直前に名前を解決し、1 つでも次に当たれば送らない: クラウドの事業者のメタデータなどのアドレスとして知られているもの（`169.254.169.254`・`fd00:ec2::254`・`100.100.100.200`・`168.63.129.16`・`192.0.0.192`・`fd20:ce::254`。どの事業者のものかは、公式の文書では確かめていない）、リンクローカル、マルチキャスト、未指定、予約、ループバック。社内のプライベートのアドレスには送れる。NAT64 のアドレス（`64:ff9b::/96`）も断るので、DNS64 だけの環境からは社外へ送れない。URL に IP か `localhost` を直接書いたときは、起動のときに断る。
+- **本番では `APP_ENV=production` を必ず設定する。** 未設定は `development` とみなし、`http://` の送り先と `ALERT_WEBHOOK_ALLOW_LOOPBACK=true` が通る。このどちらかがあると、起動のときに `Webhook settings that APP_ENV=production rejects are in use` の警告を 1 行出す（送り先の名前だけを書く）。
 - **直接の接続だけ。** `HTTPS_PROXY` などのプロキシの環境変数は使わない。リダイレクトは追わない。証明書の検証は切れない。
 - **署名の検証（受け側）。** `secret` を設定した送り先には、`X-VEA-Timestamp`（送る直前の UNIX 秒）と `X-VEA-Signature`（`v1=` と、`時刻 + "." + 本文` の HMAC-SHA256 の 16 進）を付ける。受け側は、本文を JSON として読む前のバイト列で計算し、時刻が 5 分より古いものも断る。同じ通知の送り直しでは、本文は同じで、時刻と署名だけが変わる。重なりは `delivery_id` で見分ける。
 
   ```python
-  import hashlib, hmac, time
+  import hashlib, hmac, re, time
 
   def verify(secret: str, timestamp: str, signature: str, body: bytes) -> bool:
-      if abs(time.time() - int(timestamp)) > 300:
+      # ヘッダーが無いときは "" を渡す。壊れた値でも例外にせず、False を返す。
+      if not re.fullmatch(r"[0-9]{1,12}", timestamp) or abs(time.time() - int(timestamp)) > 300:
           return False
       expected = hmac.new(secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
-      return hmac.compare_digest(f"v1={expected}", signature)
+      return hmac.compare_digest(f"v1={expected}".encode(), signature.encode("utf-8", "replace"))
   ```
 
 **起動の誤りの文に、`input_value=…` と `input_type=…` は出ない。** 秘密の値がログに残らないよう、どの設定の誤りでも pydantic の文から除いた。項目の名前と理由は今までどおり出る（例: `smtp_port` と `Input should be a valid integer`）ので、値は `.env` で確かめる。アプリ自身の文が書く値（`LOG_LEVEL` の誤りの値、CA のファイルのパス）は、今までどおり出る。

@@ -8,6 +8,9 @@ import subprocess
 import sys
 
 import pytest
+from pydantic import AliasChoices, ValidationError
+
+from vcenter_event_assistant.settings import Settings
 
 CANARY = "canary-7d1f"
 GOOD = json.dumps([{
@@ -15,14 +18,25 @@ GOOD = json.dumps([{
 }])
 
 
+def _setting_names() -> set[str]:
+    names = {name.upper() for name in Settings.model_fields}
+    for field in Settings.model_fields.values():
+        alias = field.validation_alias
+        choices = alias.choices if isinstance(alias, AliasChoices) else [alias]
+        names |= {choice.upper() for choice in choices if isinstance(choice, str)}
+    return names
+
+
+_SETTING_NAMES = _setting_names()
+
+
 def _start(**env: str) -> subprocess.CompletedProcess[str]:
+    # 親の設定の環境変数は渡さない（あると、誤りの文に出る「入力」の最後が変わる）。
+    inherited = {name: value for name, value in os.environ.items() if name.upper() not in _SETTING_NAMES}
     code = "from vcenter_event_assistant.main import create_app; create_app(); print('started')"
     return subprocess.run(
         [sys.executable, "-c", code],
-        env={
-            **os.environ, "DATABASE_URL": "sqlite+aiosqlite:///:memory:", "SCHEDULER_ENABLED": "false",
-            "LOG_LEVEL": "DEBUG", **env,
-        },
+        env={**inherited, **env},
         capture_output=True, text=True, timeout=60, check=False,
     )
 
@@ -32,13 +46,13 @@ def _start(**env: str) -> subprocess.CompletedProcess[str]:
     [
         ({"ALERT_WEBHOOKS": GOOD[:-1]}, "ALERT_WEBHOOKS"),
         ({"ALERT_WEBHOOKS": GOOD.replace("https", "ftp")}, "ops"),
-        # ほかの設定の誤り。後で走る検証では、pydantic が設定の全体を「入力」とみなす（文には途中を省いて書く）。
-        ({"ALERT_WEBHOOKS": GOOD, "ALERT_RETRY_INITIAL_SECONDS": "7200"}, "alert retry intervals"),
-        ({"ALERT_WEBHOOKS": GOOD, "ALERT_EVIDENCE_AFTER_MINUTES": "60", "ALERT_EVIDENCE_DEADLINE_HOURS": "1"}, "ALERT_EVIDENCE"),
-        ({"ALERT_WEBHOOKS": GOOD, "SMTP_PORT": "0"}, "smtp_port"),
+        # ほかの設定の誤り。設定の全体にかかる検証では、pydantic が全体を「入力」として文に書く。長いと途中を省き、
+        # 出るのは最初と最後だけなので、ALERT_WEBHOOKS の終わりの鍵が最後に来る組にしてある。
+        ({"ALERT_WEBHOOKS": GOOD, "VEA_DIAGNOSTICS_ENABLED": "1", "VEA_AUTH_ENABLED": "0"}, "VEA_DIAGNOSTICS_ENABLED"),
+        ({"SMTP_PORT": CANARY}, "smtp_port"),
         ({"ALERT_WEBHOOKS": GOOD, "ALERT_WEBHOOK_CA_BUNDLE": "/nonexistent.pem"}, "ALERT_WEBHOOK_CA_BUNDLE"),
     ],
-    ids=["not-json", "bad-url", "other-setting", "another-setting", "field", "ca-bundle"],
+    ids=["not-json", "bad-url", "other-setting", "field", "ca-bundle"],
 )
 def test_startup_failure_does_not_show_secrets(env: dict[str, str], expected: str) -> None:
     result = _start(**env)
@@ -48,16 +62,12 @@ def test_startup_failure_does_not_show_secrets(env: dict[str, str], expected: st
 
 
 def test_startup_with_webhooks_does_not_show_secrets() -> None:
-    result = _start(ALERT_WEBHOOKS=GOOD)
+    result = _start(ALERT_WEBHOOKS=GOOD, SCHEDULER_ENABLED="false", LOG_LEVEL="DEBUG")
     assert (result.returncode, result.stdout.strip()) == (0, "started")
     assert CANARY not in result.stderr
 
 
 def test_values_are_hidden_in_every_settings_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    from pydantic import ValidationError
-
-    from vcenter_event_assistant.settings import Settings
-
     monkeypatch.setenv("LLM_DIGEST_API_KEY", CANARY)
     with pytest.raises(ValidationError) as caught:
         Settings(smtp_port=CANARY)

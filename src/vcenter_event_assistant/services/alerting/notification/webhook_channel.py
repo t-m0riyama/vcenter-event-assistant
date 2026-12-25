@@ -12,6 +12,7 @@ import ipaddress
 import logging
 import socket
 import ssl
+import threading
 import time
 from dataclasses import dataclass
 from typing import Literal
@@ -28,6 +29,10 @@ logger = logging.getLogger(__name__)
 # 名前の解決から応答のヘッダーを読むまでの、1 回の送信の全体の上限。httpx の時間切れは操作ごとにしか効かない。
 WEBHOOK_TIMEOUT_SECONDS: float = 10
 _MIN_CONNECT_SECONDS = 2.0
+# 同時に引く名前の数。送り先の上限（10）が一度に送っても足りる数。止まった問い合わせは時間切れの後も OS が諦める
+# まで残るので、それを含めて数え、埋まっている間は引かずに断る（スレッドを増やし続けない）。
+MAX_NAME_LOOKUPS = 10
+_lookup_slots = threading.BoundedSemaphore(MAX_NAME_LOOKUPS)
 
 
 @dataclass(frozen=True)
@@ -58,8 +63,45 @@ def webhook_ssl_context(settings: Settings) -> ssl.SSLContext:
 
 
 async def _resolve(host: str, port: int) -> list[str]:
-    infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    return [str(info[4][0]) for info in infos]
+    """名前を、専用の daemon のスレッドで引く。
+
+    ``loop.getaddrinfo()`` は ``asyncio.to_thread()`` と同じ枠を使うので、DNS が止まると、メールの送信や vCenter の
+    収集まで待たせる。``ThreadPoolExecutor`` を別に作っても、プロセスの終了のときに Python が全部のスレッドを待つ。
+    daemon のスレッドは待たれないので、アプリの停止も遅らせない。
+    """
+    loop = asyncio.get_running_loop()
+    found: asyncio.Future[list[str]] = loop.create_future()
+
+    def finish(addresses: list[str] | None) -> None:
+        if found.done():  # 時間切れか取り消しの後。
+            return
+        if addresses is None:
+            found.set_exception(OSError("name lookup failed"))
+        else:
+            found.set_result(addresses)
+
+    def look_up() -> None:
+        addresses: list[str] | None = None
+        try:
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            addresses = [str(info[4][0]) for info in infos]
+        except (OSError, UnicodeError):  # UnicodeError は、長すぎるラベルなど。
+            pass
+        finally:
+            _lookup_slots.release()
+            try:
+                loop.call_soon_threadsafe(finish, addresses)
+            except RuntimeError:  # 待つ側のイベントループが、もう閉じている。
+                pass
+
+    if not _lookup_slots.acquire(blocking=False):
+        raise OSError("too many name lookups in progress")
+    try:
+        threading.Thread(target=look_up, name="webhook-name-lookup", daemon=True).start()
+    except BaseException:
+        _lookup_slots.release()
+        raise
+    return await found
 
 
 def _outcome_for_status(status: int) -> WebhookOutcome:
@@ -89,8 +131,13 @@ class WebhookChannel:
         """保存した本文を 1 回送る。取り消しのほかは、例外を出さずに結果で返す。"""
         if target.format != "json":
             return WebhookOutcome("failed", f"{target.format} の形には、まだ対応していません")
-        with http_client_logs_hidden():
-            outcome = await self._attempt(target, body.encode("utf-8"))
+        try:
+            content = body.encode("utf-8")
+        except UnicodeEncodeError:  # 単独のサロゲート。保存した本文は変わらないので、送り直しても直らない。
+            outcome = WebhookOutcome("failed", "本文に、UTF-8 にできない文字があります")
+        else:
+            with http_client_logs_hidden():
+                outcome = await self._attempt(target, content)
         if outcome.result != "succeeded":
             logger.warning(
                 "Webhook not delivered: destination=%s result=%s reason=%s",
@@ -124,7 +171,7 @@ class WebhookChannel:
         """つないでよいアドレス。1 つでも送ってはいけないものがあれば、全部を断る。"""
         try:
             found = list(dict.fromkeys(await _resolve(host, port)))
-        except (OSError, UnicodeError):  # UnicodeError は、長すぎるラベルなど。
+        except OSError:
             found = []
         if not found:
             raise _NameNotResolved

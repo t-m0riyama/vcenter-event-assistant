@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import socket
 
 import pytest
 
@@ -84,6 +85,25 @@ def test_values_are_not_in_repr() -> None:
         pytest.param([_item(authorization=f"Bearer {CANARY}\r\nX: y")], "ops", id="header-injection"),
         pytest.param([_item(authorization=f"Bearer {CANARY}あ")], "ops", id="header-not-ascii"),
         pytest.param([_item(include_details="false")], "ops", id="details-not-boolean"),
+        # JSON の \\ud800 は、UTF-8 にできない文字になる。
+        pytest.param([_item(url=f"{URL}/\ud800")], "ops", id="surrogate-in-path"),
+        pytest.param([_item(url=f"{URL}?t=\ud800")], "ops", id="surrogate-in-query"),
+        pytest.param([_item(url=f"https://\ud800.test/{CANARY}")], "ops", id="surrogate-in-host"),
+        pytest.param([_item(secret=f"{CANARY}\ud800")], "ops", id="surrogate-in-secret"),
+        pytest.param([_item(authorization=f"{CANARY}\ud800")], "ops", id="surrogate-in-authorization"),
+        pytest.param([_item(), _item(name=f"{CANARY}\ud800")], "2 件目", id="surrogate-in-name"),
+        pytest.param([_item(format="\ud800")], "ops", id="surrogate-in-format"),
+        pytest.param([_item(**{f"{CANARY}\ud800": 1})], "ops", id="surrogate-in-key"),
+        pytest.param(f'[{{"name":"ops","url":"{URL}","secret":"{CANARY}","secret":null}}]', "1 件目", id="repeated-key"),
+        pytest.param(f'[{{"name":"ops","name":"{CANARY}","url":"{URL}"}}]', "1 件目", id="repeated-name"),
+        # OS が IP として読む書き方と、localhost。
+        *(
+            pytest.param([_item(url=f"https://{host}/{CANARY}")], "ops", id=f"host-{host}")
+            for host in (
+                "2130706433", "0x7f.1", "127.1", "127.0.0.1.", "169.254.169.254.", "0xa9fea9fe", "0251.0376.0251.0376",
+                "localhost", "LOCALHOST.", "a.localhost",
+            )
+        ),
     ],
 )
 def test_errors_name_the_target_but_not_the_values(items: object, expected: str) -> None:
@@ -106,9 +126,34 @@ def test_http_is_only_for_non_production() -> None:
         load_webhook_targets(_settings(items, app_env="production"))
 
 
-def test_loopback_url_needs_the_setting() -> None:
-    items = [_item(url="http://127.0.0.1:8080/x")]
+@pytest.mark.parametrize("host", ["127.0.0.1", "127.1", "localhost", "a.localhost."])
+def test_loopback_url_needs_the_setting(host: str) -> None:
+    items = [_item(url=f"http://{host}:8080/x")]
     assert len(load_webhook_targets(_settings(items, alert_webhook_allow_loopback=True))) == 1
+
+
+def test_names_are_not_looked_up_at_startup(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*args: object, **kwargs: object) -> object:
+        raise AssertionError("名前を引いた")
+
+    for name in ("getaddrinfo", "gethostbyname", "gethostbyname_ex"):
+        monkeypatch.setattr(socket, name, fail)
+    hosts = ("hooks.example.test", "10.0.0.5", "10.5", "notlocalhost", "localhost.example.test")
+    items = [_item(name=f"t{number}", url=f"https://{host}/x") for number, host in enumerate(hosts)]
+    validate_startup_settings(_settings(items))
+
+
+def test_development_only_settings_are_warned(caplog: pytest.LogCaptureFixture) -> None:
+    items = [_item(name="plain", url=f"http://hooks.example.test/{CANARY}"), _item(name="tls")]
+    validate_startup_settings(_settings(items))
+    (line,) = [record.getMessage() for record in caplog.records if "ALERT_WEBHOOK" in record.getMessage()]
+    assert "plain" in line and "tls" not in line and "APP_ENV" in line and CANARY not in line
+    caplog.clear()
+    validate_startup_settings(_settings(alert_webhook_allow_loopback=True))
+    assert caplog.text.count("ALERT_WEBHOOK_ALLOW_LOOPBACK") == 1
+    caplog.clear()
+    validate_startup_settings(_settings([_item()]))
+    assert "ALERT_WEBHOOK" not in caplog.text
 
 
 def _production(**values: object) -> Settings:
@@ -156,6 +201,8 @@ def test_wrong_public_url_is_rejected_at_startup(value: str) -> None:
         "169.254.169.254", "fd00:ec2::254", "fd00:ec2::254%eth0", "64:ff9b::a9fe:a9fe", "::ffff:169.254.169.254",
         "2002:a9fe:a9fe::1", "2001:0:1:1::5601:5601", "169.254.1.1", "fe80::1", "224.0.0.1", "ff02::1", "0.0.0.0", "::",
         "240.0.0.1", "255.255.255.255", "::a00:1", "::ffff:0.0.0.0",
+        "100.100.100.200", "168.63.129.16", "192.0.0.192", "fd20:ce::254",
+        "::ffff:100.100.100.200", "::ffff:168.63.129.16", "2002:c000:c0::1", "::ffff:192.0.0.192",
     ],
 )
 @pytest.mark.parametrize("allow_loopback", [False, True])
@@ -171,7 +218,12 @@ def test_loopback_addresses(address: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "address", ["10.0.0.5", "172.16.0.1", "192.168.1.1", "fd12::1", "::ffff:10.0.0.5", "93.184.216.34", "2606:4700::1"],
+    "address",
+    [
+        "10.0.0.5", "172.16.0.1", "192.168.1.1", "fd12::1", "::ffff:10.0.0.5", "93.184.216.34", "2606:4700::1",
+        # 断る一覧の隣。
+        "100.100.100.201", "168.63.129.17", "192.0.0.193", "fd20:ce::255", "100.64.0.1",
+    ],
 )
 def test_private_and_public_addresses_are_allowed(address: str) -> None:
     assert refused_address_reason(ipaddress.ip_address(address), allow_loopback=False) is None

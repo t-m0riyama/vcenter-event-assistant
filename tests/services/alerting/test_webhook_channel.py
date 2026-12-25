@@ -1,4 +1,7 @@
-"""Webhook の送信（Issue #576 の PR E2a）。手元のサーバーだけにつなぎ、名前の解決は差し替える。"""
+"""Webhook の送信（Issue #576 の PR E2a）。手元のサーバーだけにつなぎ、名前の解決は差し替える。
+
+``local_network_only`` が、手元のほかの名前の解決と接続を塞ぐ（送信の側が壊れても、外へは出ない）。
+"""
 
 from __future__ import annotations
 
@@ -10,12 +13,18 @@ import ipaddress
 import json
 import logging
 import logging.config
+import socket
 import ssl
+import subprocess
+import sys
+import threading
 import traceback
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -35,7 +44,13 @@ pytestmark = pytest.mark.needs_loopback
 NAME = "hook.example.test"
 CANARY = "canary-7d1f"
 BODY = '{"version":1,"subject":"負荷"}'
+_REAL_RESOLVE = webhook_channel._resolve
 OK = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+
+# conftest が全部のテストで差し替えるので、その前の本物を取っておく。
+_REAL_GETADDRINFO = socket.getaddrinfo
+# 相手を待つ所の上限。壊れたときに、止まらずに失敗して終わらせる。
+WAIT_SECONDS = 5
 
 Reply = Callable[[asyncio.StreamWriter], Awaitable[None]]
 
@@ -44,6 +59,11 @@ class Server:
     def __init__(self) -> None:
         self.port = 0
         self.requests: list[tuple[str, dict[str, str], bytes]] = []
+
+    async def wait_for_request(self) -> None:
+        async with asyncio.timeout(WAIT_SECONDS):
+            while not self.requests:
+                await asyncio.sleep(0.01)
 
 
 @asynccontextmanager
@@ -72,6 +92,33 @@ async def serve(reply: bytes | Reply = OK, *, tls: ssl.SSLContext | None = None)
         yield server
     finally:
         listener.close()
+
+
+@pytest.fixture(autouse=True)
+def local_network_only(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """手元だけを通す。ほかの名前を引こうとするか、ほかへつなごうとしたテストは失敗させる。"""
+    refused: list[str] = []
+    real_connect = socket.socket.connect
+
+    def getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            if host != "localhost":
+                refused.append(f"resolve {host}")
+                raise socket.gaierror("refused by the test") from None
+        return _REAL_GETADDRINFO(host, *args, **kwargs)
+
+    def connect(self: socket.socket, address: Any) -> None:
+        if self.family != socket.AF_UNIX and not ipaddress.ip_address(address[0]).is_loopback:
+            refused.append(f"connect {address[0]}")
+            raise ConnectionRefusedError("refused by the test")
+        real_connect(self, address)
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    yield
+    assert refused == []
 
 
 @pytest.fixture(autouse=True)
@@ -184,6 +231,84 @@ async def test_name_that_does_not_resolve(monkeypatch: pytest.MonkeyPatch) -> No
     assert outcome == WebhookOutcome("retry", "送り先の名前を解決できませんでした")
 
 
+def _channel_with_real_resolver(monkeypatch: pytest.MonkeyPatch) -> WebhookChannel:
+    monkeypatch.setattr(webhook_channel, "_resolve", _REAL_RESOLVE)
+    return _channel()
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "2130706433"])
+async def test_real_name_resolution(monkeypatch: pytest.MonkeyPatch, host: str) -> None:
+    channel = _channel_with_real_resolver(monkeypatch)
+    if host == "2130706433":  # OS は IP として読む。差し替えの側では名前に見えるので、ここだけ通す。
+        monkeypatch.setattr(socket, "getaddrinfo", _REAL_GETADDRINFO)
+    async with serve() as server:
+        assert (await channel.send(_target(f"http://{host}:{server.port}/"), BODY)).result == "succeeded"
+    assert len(server.requests) == 1
+
+
+async def test_failure_of_real_name_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*args: object, **kwargs: object) -> object:
+        raise socket.gaierror(CANARY)
+
+    channel = _channel_with_real_resolver(monkeypatch)
+    monkeypatch.setattr(socket, "getaddrinfo", fail)
+    outcome = await channel.send(_target(f"http://{NAME}/"), BODY)
+    assert outcome == WebhookOutcome("retry", "送り先の名前を解決できませんでした")
+
+
+async def test_stuck_resolver_does_not_use_the_shared_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """メールの送信などが使う共用の枠（``asyncio.to_thread``）を、止まった DNS がふさがない。"""
+    monkeypatch.setattr(webhook_channel, "WEBHOOK_TIMEOUT_SECONDS", 0.2)
+    released = threading.Event()
+    calls: list[str] = []
+
+    def stuck(host: str, *args: object, **kwargs: object) -> object:
+        calls.append(host)
+        released.wait(WAIT_SECONDS * 2)
+        raise socket.gaierror("stuck")
+
+    channel = _channel_with_real_resolver(monkeypatch)
+    monkeypatch.setattr(socket, "getaddrinfo", stuck)
+    asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(1))
+    limit = webhook_channel.MAX_NAME_LOOKUPS
+    try:
+        outcomes = await asyncio.gather(*(channel.send(_target(f"http://{NAME}/"), BODY) for _ in range(limit)))
+        assert {outcome.error_message for outcome in outcomes} == {"時間切れ（0.2 秒）"}
+        async with asyncio.timeout(WAIT_SECONDS / 2):
+            assert await asyncio.to_thread(lambda: "ran") == "ran"
+        # 上限まで止まっている間は、待たずに断る（スレッドを増やし続けない）。
+        assert "名前" in str(await channel.send(_target(f"http://{NAME}/"), BODY))
+        assert len(calls) == limit
+    finally:
+        released.set()
+    # 止まった問い合わせが終われば、また引ける。
+    monkeypatch.setattr(socket, "getaddrinfo", _REAL_GETADDRINFO)
+    monkeypatch.setattr(webhook_channel, "WEBHOOK_TIMEOUT_SECONDS", WAIT_SECONDS)
+    async with serve() as server, asyncio.timeout(WAIT_SECONDS):
+        while (await channel.send(_target(f"http://127.0.0.1:{server.port}/"), BODY)).result != "succeeded":
+            await asyncio.sleep(0.01)
+
+
+def test_stuck_resolver_does_not_delay_the_exit() -> None:
+    code = """
+import asyncio, json, socket, time
+from vcenter_event_assistant.services.alerting.notification import webhook_channel as w
+from vcenter_event_assistant.services.alerting.notification.webhook_config import load_webhook_targets
+from vcenter_event_assistant.settings import Settings
+socket.getaddrinfo = lambda *a, **k: time.sleep(60)
+w.WEBHOOK_TIMEOUT_SECONDS = 0.2
+settings = Settings(alert_webhooks=json.dumps([{"name": "ops", "url": "https://hook.example.test/"}]))
+print(asyncio.run(w.WebhookChannel(settings).send(load_webhook_targets(settings)[0], "{}")).result)
+"""
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30, check=False)
+    assert (result.returncode, result.stdout.strip()) == (0, "retry"), result.stderr
+
+
+async def test_body_that_is_not_text_fails_without_an_exception() -> None:
+    outcome = await _channel().send(_target(f"http://{NAME}/"), f"{CANARY}\ud800")
+    assert outcome.result == "failed" and CANARY not in repr(outcome)
+
+
 async def test_next_address_is_tried_only_when_connecting_fails(resolved: list[str]) -> None:
     resolved[:] = ["::1", "127.0.0.1"]  # サーバーは IPv4 だけで待つ。
     async with serve() as server:
@@ -243,8 +368,7 @@ async def test_cancellation_passes_through() -> None:
 
     async with serve(hang) as server:
         task = asyncio.create_task(_channel().send(_target(f"http://{NAME}:{server.port}/"), BODY))
-        while not server.requests:
-            await asyncio.sleep(0.01)
+        await server.wait_for_request()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -422,8 +546,7 @@ async def test_cancelled_send_does_not_carry_secrets(log: Callable[[], str]) -> 
 
     async with serve(hang) as server:
         task = asyncio.create_task(_channel().send(_secret_target(f"http://{NAME}:{server.port}"), BODY))
-        while not server.requests:
-            await asyncio.sleep(0.01)
+        await server.wait_for_request()
         task.cancel()
         with pytest.raises(asyncio.CancelledError) as caught:
             await task
