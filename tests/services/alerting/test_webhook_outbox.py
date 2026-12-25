@@ -202,23 +202,22 @@ async def test_only_the_failed_webhook_is_sent_again(database, clock):
     async with serve(reply) as server:
         _configure(settings, ops=server.port)
         with patch.object(EmailChannel, "notify", new=mail):
-            assert _counts(await deliver_webhooks(settings)) == (0, 1, 0, 0)
-            assert mail.await_count == 0
             assert _counts(await deliver_notifications(settings)) == (1, 0, 0, 0)
-            (history,), (_, delivery) = await _history_and_deliveries(settings)
+            await _enqueue(settings, _pending(rule_id, key="later"))  # Webhook のジョブが取らないこと。
+            assert _counts(await deliver_webhooks(settings)) == (0, 1, 0, 0)
+            (history, _), (_, delivery, _) = await _history_and_deliveries(settings)
             assert (history.delivery_status, history.success, history.error_message) == ("retrying", False, "ops: HTTP 500")
             assert outbox.as_utc(delivery.next_attempt_at) == clock[0] + timedelta(seconds=60)
             clock[0] += timedelta(seconds=59)
             assert _counts(await deliver_webhooks(settings)) == (0, 0, 0, 0)
             clock[0] += timedelta(seconds=1)
             assert _counts(await deliver_webhooks(settings)) == (1, 0, 0, 0)
-            assert _counts(await deliver_notifications(settings)) == (0, 0, 0, 0)
     assert mail.await_count == 1
     first, second = (json.loads(body) for _, _, body in server.requests)
     assert first == second and first["delivery_id"] == webhook_id
-    (history,), _ = await _history_and_deliveries(settings)
+    (history, later), _ = await _history_and_deliveries(settings)
     assert (history.delivery_status, history.success, history.attempt_count) == ("succeeded", True, 2)
-    assert await _waiting(settings) == []
+    assert (later.delivery_status, later.attempt_count) == ("pending", 0) and len(await _waiting(settings)) == 1
 
 
 async def test_stopped_target_does_not_hold_back_the_others(database, clock):

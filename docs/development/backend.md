@@ -153,7 +153,7 @@
   - `register_closing()` は回復と `stale`、`close_silently()` は通知なしの解消。`opened_targets()`・`closing_targets()`・`silent_close_targets()`・`move_targets()` は `open_targets` の計算だけをする。NULL（分からない）の行は、発火でも解消でも NULL のまま残す。
   - `close_target_rows()`（PR C1c）は、対象を列に持たない種類（`metric_threshold`・`event_pattern`・種別ごとの `event_score`）の評価が、状態の行を読んだ直後に呼ぶ。`vcenter_id` のある、解消していない行（`firing`・`stale`・`pending`）は、読み込みで種類を変えたか `key_by` を戻したルールに残ったものなので、知らせずに閉じる。行は評価が元から全部読むので、問い合わせは増えない。種類を変える道は読み込みの上書きだけ（`PATCH` は `rule_type` を受け取らない）。
   - `notify_reason` のある通知は、`enqueue_notification()` が `delivery_status = "skipped"` の履歴だけを作り、送信待ち・スナップショット・材料は作らない。`GET /api/alerts/history` は、値のある行だけに `notify_reason` を返す。
-- **配送の表**（Issue #576 の PR E1a、移行 `a576e1b2c3d4`。計画書の 2.5）: 今はメールだけ。Webhook は PR E2b から。
+- **配送の表**（Issue #576 の PR E1a、移行 `a576e1b2c3d4`。計画書の 2.5）: 本体が作るのは、まだメールの行だけ。Webhook の行は PR E3 から。
   - `alert_deliveries`: 履歴 1 行に、通知先ごとに 1 行。結果が決まった後も残り、履歴を消すと消える。`channel` は `email`・`webhook`、`destination` は通知先の名前（メールは `email`。宛先や URL は入れない）、`status` は履歴の `delivery_status` と同じ値。`notify_reason` のある履歴と、表を作る前に終わった履歴には無い。
   - `alert_delivery_outbox`: 送信待ち（主キーは `delivery_id`。クラスは `AlertNotificationOutbox`）。件名・本文・宛先・送信待ちの JSON を持ち、結果が決まったら消す。
   - `is_mock` は登録したときのモードで決め、後で変えない。モックかどうかは、履歴の `channel` ではなくこの列で判定する。
@@ -163,11 +163,16 @@
   - 配送を書くトランザクションの中で、履歴の行を 2 回 UPDATE しない。PostgreSQL では 2 回目に外部キーの確認が走ってルールの行の錠を取り、ルールの削除とデッドロックする。
   - 保持期間の削除（`purge_old_alert_history()`）は、まとめが終わった値でも、送信待ちの行が残る履歴を消さない。
   - `alert_uid`・`sequence` は、登録したときの `alert_states` の `alert_uid` と `notify_seq`。API には出さない。
-- **Webhook の部品**（Issue #576 の PR E2a。計画書 2.5 の「E2a で決めたこと」。設定は [運用ガイドの F)](../operations/backend-operations.md#f-webhook準備中今の版では送られない)）: `services/alerting/notification/` の `webhook_*.py`。**まだどこからも呼ばない**（起動のときの設定の検証だけが動く）。
+- **Webhook の部品**（Issue #576 の PR E2a。計画書 2.5 の「E2a で決めたこと」。設定は [運用ガイドの F)](../operations/backend-operations.md#f-webhook準備中今の版では送られない)）: `services/alerting/notification/` の `webhook_*.py`。呼ぶのは、下の配送のジョブと、起動のときの設定の検証だけ。
   - 設定の読み取りは `load_webhook_targets()`、本文は `build_webhook_body()`、送信は `WebhookChannel.send()`。送信は例外を出さず、`succeeded`・`retry`・`failed` を返す。
   - URL・`secret`・`authorization` は `SecretStr` で持つ。例外の文・ログ・画面には、送り先の名前、応答の番号、例外の型、固定の文だけを書く。値を持つ例外を連鎖させない。
   - 秘密の値を含む URL へ httpx で送るときは、クライアントを作る前から閉じた後までを `http_client_logs_hidden()` で囲む。`httpx`・`httpcore` の記録を捨てるフィルターは、`logging_config.py` の全部のハンドラに付ける（ロガーに付けると、子のロガーの記録に効かない）。
   - vCenter への接続と共通のアドレスの判定は `services/address_checks.py`。プライベートのアドレスを許すかなどの条件は、使う側に置く。
+- **Webhook の配送のジョブ**（Issue #576 の PR E2b。計画書 2.5 の「E2b で決めたこと」）: `services/alerting/webhook_outbox.py` の `deliver_webhooks()`。メールのジョブ（`deliver_notifications()`）とは、錠も件数の枠も別で、`channel` が `webhook` の行だけを取る。
+  - 試行の開始（期限切れ・スナップショットを含む）は `start_attempt()`、結果は `record_result()` で、メールと共通。通知先の種類ごとに違うのは送り方だけ。この 2 つの外で配送の行を書かない。
+  - 送り先の名前ごとに 1 列（タスク）を作り、列の中は 1 件ずつ送る。DB の処理は、列どうしで 1 つずつにする（`_Job._database`）。HTTP を待つ間は、DB のセッションも、この錠も持たない。
+  - 追い越しの判定（`_overtaken()`）は、開始のトランザクションで、履歴の錠を取った後、行を変える前に行う。`alert_uid` に索引が無いので、履歴の `context_key` の索引から引く。
+  - 送信は取り消してよいが、応答を受けた後の `record_result()` は最後まで流す。停止のときに待たずに取り消すジョブは、`jobs/scheduler.py` の `_CANCELLED_AT_SHUTDOWN` に書く。
 - **古い状態の行の削除:** 保持期間のジョブの `purge_old_alert_states()`。`vcenter_id` が NULL でなく、`resolved`・`stale`・`pending` で、行の時刻（`fired_at`・`resolved_at`・`last_notified_at`・`last_judged_at`・`candidate_since`）がどれも `ALERT_HISTORY_RETENTION_DAYS` より古いものを消す。評価の窓（`ALERT_EVENT_EVAL_LOOKBACK_HOURS`）のほうが長ければ、窓を使う。0 なら消さない。
 - **`stale` の理由:** テンプレートの変数 `stale_reason`。渡さなければ `metric data is outdated`。メトリクスでない種類は `extra_context` で渡す。
 

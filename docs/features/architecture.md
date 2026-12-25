@@ -62,7 +62,7 @@ flowchart TB
 
 **APScheduler** のコレクタジョブが、コレクタレジストリに登録されたプラグインを実行し、結果を **DB** に保存する。組み込みコレクタは **pyVmomi** で vCenter に接続し、外部プラグイン（同梱のリモートログなど）はワーカー経由で **SSH** 等に接続する。手動収集も同様にバックエンド経由で DB へ書き込む。
 
-**`evaluate_alerts`** が DB 上のイベント・メトリクスを評価し、発火・回復を記録する。**`deliver_alert_notifications`** が送信予定を取り出して SMTP へ配送する。ダイジェスト cron は DB を読み、設定時だけ LLM を呼ぶ。**`purge_retention`**（ジョブ ID は `purge_metrics`）は期限切れのイベントとメトリクスを削除する。検索プロバイダが構成されているときは Web 調査ジョブも登録される。
+**`evaluate_alerts`** が DB 上のイベント・メトリクスを評価し、発火・回復を記録する。**`deliver_alert_notifications`** が送信予定を取り出して SMTP へ配送する（Webhook は **`deliver_alert_webhooks`**。今の版では送るものが作られない）。ダイジェスト cron は DB を読み、設定時だけ LLM を呼ぶ。**`purge_retention`**（ジョブ ID は `purge_metrics`）は期限切れのイベントとメトリクスを削除する。検索プロバイダが構成されているときは Web 調査ジョブも登録される。
 
 ```mermaid
 flowchart LR
