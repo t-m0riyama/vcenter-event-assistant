@@ -74,6 +74,7 @@ flowchart LR
       collectors[collector_jobs]
       alertEval[evaluate_alerts]
       alertDeliver[deliver_alert_notifications]
+      webhookDeliver[deliver_alert_webhooks]
       digests[digest_cron]
       purgeJob[purge_retention]
     end
@@ -87,6 +88,7 @@ flowchart LR
     end
     API[FastAPI_/api]
     SMTP[SMTP]
+    Webhook[Webhook_receivers]
     LLM[LLM_API]
   end
   collectors --> VCnode
@@ -96,6 +98,8 @@ flowchart LR
   alertEval --> DB
   alertDeliver --> DB
   alertDeliver --> SMTP
+  webhookDeliver --> DB
+  webhookDeliver -.-> Webhook
   digests --> DB
   digests -.-> LLM
   purgeJob --> DB

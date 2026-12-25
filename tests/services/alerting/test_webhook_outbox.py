@@ -650,7 +650,8 @@ async def test_stopping_the_app_cancels_the_request_and_keeps_the_row(database, 
         await scheduler_module.shutdown_scheduler(SimpleNamespace(state=SimpleNamespace(scheduler=scheduler)))
         assert time.monotonic() - begin < 3
         assert not webhook_outbox._webhook_lock.locked()
-        assert "Error running job" not in caplog.text  # 停止のたびに ERROR を残さない。
+        # 停止のたびに ERROR とトレースバックを残さない。
+        assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == []
         assert await _statuses(settings) == [("ops", "pending", 1), ("ops", "pending", 0)]
         clock[0] += timedelta(seconds=60)
         assert _counts(await deliver_webhooks(settings)) == (2, 0, 0, 0)

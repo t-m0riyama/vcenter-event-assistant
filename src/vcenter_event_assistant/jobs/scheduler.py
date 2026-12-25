@@ -286,6 +286,10 @@ async def deliver_alert_webhooks(settings: Settings) -> None:
     """Webhook の配送。メールとは別のジョブにし、互いを待たせない。"""
     try:
         await deliver_webhooks(settings)
+    except asyncio.CancelledError:
+        # 停止のとき（``_CANCELLED_AT_SHUTDOWN``）。列の後始末は済んでいる。ここから出すと、APScheduler が ERROR と
+        # トレースバックで記録する。
+        logger.info("webhook delivery cancelled for shutdown; unsent rows stay queued")
     except Exception:
         logger.exception("alert webhook delivery job failed")
 
@@ -430,9 +434,6 @@ class _DrainingAsyncIOExecutor(AsyncIOExecutor):
             self._running.pop(f, None)
             try:
                 events = f.result()
-            except asyncio.CancelledError if job.id in _CANCELLED_AT_SHUTDOWN else ():
-                logger.info("scheduled job cancelled for shutdown job=%s", job.id)
-                self._run_job_success(job.id, [])
             except BaseException:
                 self._run_job_error(job.id, *sys.exc_info()[1:])
             else:
