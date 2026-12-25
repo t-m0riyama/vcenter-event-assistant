@@ -13,12 +13,15 @@ import asyncio
 import json
 import logging
 import os
-import time
+import sqlite3
 import uuid
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import aiosqlite
+import httpx
 import pytest
 from pydantic import SecretStr
 from sqlalchemy import event, select, text
@@ -485,21 +488,75 @@ async def test_targets_run_together_and_each_one_at_a_time(database, clock):
 
 
 @sqlite_only
+async def test_target_is_left_when_its_result_cannot_be_saved(database, clock, monkeypatch):
+    """再送になる失敗の後、結果の書き込みに失敗しても、止まった送り先へ続けて送らない。"""
+    settings, _ = database
+    await _queue(settings, await _new_rule(settings), count=4)
+    monkeypatch.setattr(outbox, "record_result", AsyncMock(side_effect=OSError("database")))
+    async with serve(BUSY) as server:
+        _configure(settings, ops=server.port)
+        assert _counts(await deliver_webhooks(settings)) == (0, 0, 0, 0)
+    assert len(server.requests) == 1
+
+
+@sqlite_only
+async def test_database_work_of_the_columns_does_not_overlap(database, clock, monkeypatch):
+    """行を選ぶ・試行を始める・結果を書く、のどれも、列どうしで 1 つずつ（接続の枠と SQLite の書き手を取り合わない）。"""
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    names = [f"t{number}" for number in range(5)]
+    for name in names:
+        await _queue(settings, rule_id, name, count=2)
+    active, overlaps, steps = [], [], set()
+
+    @asynccontextmanager
+    async def step(name: str):
+        overlaps.extend((other, name) for other in active)
+        active.append(name)
+        steps.add(name)
+        try:
+            for _ in range(5):  # 錠が無ければ、ほかの列がここで進む。
+                await asyncio.sleep(0)
+            yield
+        finally:
+            active.remove(name)
+
+    def watched(name: str, original):
+        async def run(*args):
+            async with step(name):
+                return await original(*args)
+
+        return run
+
+    @asynccontextmanager
+    async def choosing(**kwargs):
+        async with step("choose"), session_scope(**kwargs) as session:
+            yield session
+
+    monkeypatch.setattr(webhook_outbox, "session_scope", choosing)
+    monkeypatch.setattr(outbox, "start_attempt", watched("start", outbox.start_attempt))
+    monkeypatch.setattr(outbox, "record_result", watched("record", outbox.record_result))
+    async with serve() as server:
+        _configure(settings, **dict.fromkeys(names, server.port))
+        assert _counts(await deliver_webhooks(settings)) == (10, 0, 0, 0)
+    assert overlaps == [] and steps == {"choose", "start", "record"}
+
+
+@sqlite_only
 async def test_slow_target_is_cut_off_and_continues_next_time(database, clock, monkeypatch):
     settings, _ = database
-    monkeypatch.setattr(webhook_outbox, "COLUMN_SECONDS", 0.3)
-    await _queue(settings, await _new_rule(settings), count=4)
+    elapsed = [0.0]
+    monkeypatch.setattr(webhook_outbox, "time", SimpleNamespace(monotonic=lambda: elapsed[0]))
+    await _queue(settings, await _new_rule(settings), count=5)
 
     async def slow(writer) -> None:
-        await asyncio.sleep(0.2)
+        elapsed[0] += 9  # 1 件に 9 秒かかる。30 秒を過ぎるのは 4 件目の後。
         writer.write(OK)
 
     async with serve(slow) as server:
         _configure(settings, ops=server.port)
-        first = (await deliver_webhooks(settings)).succeeded
-        assert 1 <= first <= 2
-        monkeypatch.setattr(webhook_outbox, "COLUMN_SECONDS", 30)
-        assert (await deliver_webhooks(settings)).succeeded == 4 - first
+        assert (await deliver_webhooks(settings)).succeeded == 4
+        assert (await deliver_webhooks(settings)).succeeded == 1
 
 
 # --- 重なり ---
@@ -624,18 +681,19 @@ async def test_snapshot_is_made_once_over_the_retries(database, clock):
 # --- 停止 ---
 
 
-async def test_stopping_the_app_cancels_the_request_and_keeps_the_row(database, clock, caplog):
+async def test_stopping_the_app_cancels_the_request_and_keeps_the_row(database, clock, caplog, monkeypatch):
     """停止は、送信中の Webhook を待たない。行は残り、再送の間隔の後に送られる。"""
     settings, _ = database
     await _queue(settings, await _new_rule(settings), count=2)
-    stopping = asyncio.Event()
+    # 送信の時間切れと停止の待ちを延ばす。取り消さなければ、下の上限まで終わらない。
+    monkeypatch.setattr(webhook_channel, "WEBHOOK_TIMEOUT_SECONDS", 1000)
+    stopping, stopped = asyncio.Event(), asyncio.Event()
 
     async def reply(writer) -> None:
-        if stopping.is_set():
-            writer.write(OK)
-            return
-        stopping.set()
-        await asyncio.sleep(WAIT_SECONDS * 2)
+        if not stopping.is_set():
+            stopping.set()
+            await stopped.wait()
+        writer.write(OK)
 
     async with serve(reply) as server:
         _configure(settings, ops=server.port)
@@ -646,10 +704,12 @@ async def test_stopping_the_app_cancels_the_request_and_keeps_the_row(database, 
         scheduler.start()
         async with asyncio.timeout(WAIT_SECONDS):
             await stopping.wait()
-        begin = time.monotonic()
-        await scheduler_module.shutdown_scheduler(SimpleNamespace(state=SimpleNamespace(scheduler=scheduler)))
-        assert time.monotonic() - begin < 3
-        assert not webhook_outbox._webhook_lock.locked()
+        async with asyncio.timeout(WAIT_SECONDS):
+            await scheduler_module.shutdown_scheduler(
+                SimpleNamespace(state=SimpleNamespace(scheduler=scheduler)), timeout=1000
+            )
+        stopped.set()
+        assert not webhook_outbox._running
         # 停止のたびに ERROR とトレースバックを残さない。
         assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == []
         assert await _statuses(settings) == [("ops", "pending", 1), ("ops", "pending", 0)]
@@ -678,6 +738,175 @@ async def test_result_is_kept_when_cancelled_after_the_response(database, monkey
                 await jobs[0]
     assert len(server.requests) == 1
     assert await _statuses(settings) == [("ops", "succeeded", 1), ("ops", "pending", 0)]
+
+
+async def _assert_nothing_is_left_open(settings, engine) -> None:
+    """取り消した処理が、接続・トランザクション・錠を残していない（ほかのジョブが、待たずに書いて確定できる）。"""
+    assert engine.pool.checkedout() == 0
+    if settings.database_url.startswith("sqlite"):
+        # 読み取りの錠が残ると、確定だけが待たされて失敗する。
+        connection = sqlite3.connect(engine.url.database, timeout=0, isolation_level=None)
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("UPDATE alert_rules SET name = name")
+            connection.execute("COMMIT")
+        finally:
+            connection.close()
+        return
+    async with session_scope(settings=settings) as session:
+        assert await session.scalar(text(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+            "AND backend_type = 'client backend' AND pid <> pg_backend_pid() AND (state LIKE 'idle in transaction%' OR state = 'active')"
+        )) == 0
+
+
+@pytest.mark.parametrize("state", ["firing", "resolved"])
+async def test_cancelling_at_any_database_step_leaves_nothing_open(database, clock, monkeypatch, state):
+    """DB の処理のどこで停止の取り消しが来ても、錠を残さず、番を取ったスナップショットは作り終え、メールは届く。"""
+    settings, engine = database
+    rule_id = await _new_rule(settings)
+    armed_at, seen, job = [0], [0], []
+    loop = asyncio.get_running_loop()
+
+    def step(*_args) -> None:
+        seen[0] += 1
+        if job and seen[0] == armed_at[0]:
+            loop.call_soon(job[0].cancel)  # この処理を DB に渡した後、応答を待つ所に届く。
+
+    execute = aiosqlite.Connection._execute
+
+    async def execute_and_step(self, *args, **kwargs):
+        step()
+        return await execute(self, *args, **kwargs)
+
+    # SQLite は、接続のスレッドに渡す処理（文・読み取り・確定・取り消し）の全部を段とする。
+    monkeypatch.setattr(aiosqlite.Connection, "_execute", execute_and_step)
+    events = () if engine.dialect.name == "sqlite" else ("before_cursor_execute", "commit")
+    finished_normally, limit = False, 300
+    async with serve() as server:
+        _configure(settings, ops=server.port)
+        for armed_at[0] in range(1, limit):
+            await _enqueue(settings, _pending(rule_id, state=state))
+            async with session_scope(settings=settings) as session:
+                history_id = await session.scalar(select(AlertHistory.id))
+            await _queue(settings, rule_id, state=state, history_id=history_id)
+            seen[0] = 0
+            for name in events:
+                event.listen(engine.sync_engine, name, step)
+            try:
+                job[:] = [asyncio.create_task(deliver_webhooks(settings))]
+                async with asyncio.timeout(WAIT_SECONDS * 2):
+                    await asyncio.wait(job)
+                done = job.pop()
+            finally:
+                for name in events:
+                    event.remove(engine.sync_engine, name, step)
+            await _assert_nothing_is_left_open(settings, engine)
+            (history,), (_, webhook) = await _history_and_deliveries(settings)
+            snapshots, _ = await _snapshots_and_captures(settings)
+            made = state == "firing" and history.snapshot_claimed_at is not None
+            assert len(snapshots) == int(made), armed_at[0]
+            finished_normally = not done.cancelled()
+            if finished_normally:
+                assert webhook.status == "succeeded"
+            with patch.object(EmailChannel, "notify", new=AsyncMock(return_value=_MAIL_SENT)):
+                assert _counts(await deliver_notifications(settings)) == (1, 0, 0, 0), armed_at[0]
+            async with session_scope(settings=settings) as session:
+                await session.execute(text("DELETE FROM alert_history"))
+                await session.execute(text("DELETE FROM incident_timeline_manual_snapshots"))
+            if finished_normally:
+                break
+    assert finished_normally and armed_at[0] > 10  # 全部の段を通した。
+
+
+@sqlite_only
+async def test_second_cancel_does_not_wait_for_the_database(database, monkeypatch):
+    """停止の待ちの上限（2 回目の取り消し）では、詰まった DB の処理を待たずに出る。処理は取り消さず、続きを送らない。"""
+    settings, _ = database
+    await _queue(settings, await _new_rule(settings))
+    _configure(settings, ops=1)
+    stuck, freed, start = asyncio.Event(), asyncio.Event(), outbox.start_attempt
+
+    async def slow_start(*args):
+        stuck.set()
+        await freed.wait()
+        return await start(*args)
+
+    monkeypatch.setattr(outbox, "start_attempt", slow_start)
+    job = asyncio.create_task(deliver_webhooks(settings))
+    async with asyncio.timeout(WAIT_SECONDS):
+        await stuck.wait()
+        (running,) = webhook_outbox._running
+        job.cancel()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not job.done() and not running.done()  # 1 回目は、DB の処理を待つ。
+        job.cancel()
+        await asyncio.wait([job])
+        assert job.cancelled() and not running.done()
+        freed.set()
+        assert _counts(await running) == (0, 0, 0, 0)
+    assert await _statuses(settings) == [("ops", "pending", 1)] and not webhook_outbox._running
+
+
+async def test_stopping_with_mail_in_progress_keeps_the_mail_result(database, clock, monkeypatch):
+    """停止のとき、Webhook はすぐ取り消し、同時に送っているメールは結果まで書く（起動の後に二重に送らない）。"""
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    await _enqueue(settings, _pending(rule_id))
+    await _queue(settings, rule_id)
+    monkeypatch.setattr(webhook_channel, "WEBHOOK_TIMEOUT_SECONDS", 1000)
+    mail_started, webhook_started, stopped = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def mail(*_args, **_kwargs):
+        mail_started.set()
+        async with asyncio.timeout(WAIT_SECONDS):
+            await webhook_started.wait()
+            while webhook_outbox._running:  # Webhook が先に止まる。
+                await asyncio.sleep(0.01)
+        return _MAIL_SENT
+
+    async def reply(_writer) -> None:
+        webhook_started.set()
+        await stopped.wait()
+
+    async with serve(reply) as server:
+        _configure(settings, ops=server.port)
+        scheduler = scheduler_module.new_scheduler()
+        for job in (scheduler_module.deliver_alert_notifications, scheduler_module.deliver_alert_webhooks):
+            scheduler.add_job(job, id=job.__name__, kwargs={"settings": settings})
+        with patch.object(EmailChannel, "notify", new=AsyncMock(side_effect=mail)):
+            scheduler.start()
+            async with asyncio.timeout(WAIT_SECONDS * 2):
+                await mail_started.wait()
+                await webhook_started.wait()
+                await scheduler_module.shutdown_scheduler(
+                    SimpleNamespace(state=SimpleNamespace(scheduler=scheduler)), timeout=1000
+                )
+        stopped.set()
+    assert await _statuses(settings) == [("email", "succeeded", 1), ("ops", "pending", 1)]
+
+
+@sqlite_only
+async def test_response_is_kept_when_cancelled_while_closing(database, monkeypatch):
+    """応答のヘッダーを受けた後、接続を閉じる所で取り消されても、届いたことを残す。"""
+    settings, _ = database
+    await _queue(settings, await _new_rule(settings))
+    closing = asyncio.Event()
+
+    async def hang(_response) -> None:
+        closing.set()
+        await asyncio.sleep(WAIT_SECONDS * 4)
+
+    monkeypatch.setattr(httpx.Response, "aclose", hang)
+    async with serve() as server:
+        _configure(settings, ops=server.port)
+        job = asyncio.create_task(deliver_webhooks(settings))
+        async with asyncio.timeout(WAIT_SECONDS):
+            await closing.wait()
+            job.cancel()
+            await asyncio.wait([job])
+    assert job.cancelled() and await _statuses(settings) == [("ops", "succeeded", 1)]
 
 
 async def test_job_is_registered_apart_from_mail():

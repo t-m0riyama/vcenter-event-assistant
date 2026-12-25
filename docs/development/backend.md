@@ -172,7 +172,7 @@
   - 試行の開始（期限切れ・スナップショットを含む）は `start_attempt()`、結果は `record_result()` で、メールと共通。通知先の種類ごとに違うのは送り方だけ。この 2 つの外で配送の行を書かない。
   - 送り先の名前ごとに 1 列（タスク）を作り、列の中は 1 件ずつ送る。DB の処理は、列どうしで 1 つずつにする（`_Job._database`）。HTTP を待つ間は、DB のセッションも、この錠も持たない。
   - 追い越しの判定（`_overtaken()`）は、開始のトランザクションで、履歴の錠を取った後、行を変える前に行う。`alert_uid` に索引が無いので、履歴の `context_key` の索引から引く。
-  - 送信は取り消してよいが、応答を受けた後の `record_result()` は最後まで流す。停止のときに待たずに取り消すジョブは、`jobs/scheduler.py` の `_CANCELLED_AT_SHUTDOWN` に書く。
+  - 停止で取り消すのは HTTP の送信だけにし、DB の処理は途中で取り消さない（SQLite で読み取りの錠が残り、ほかのジョブの確定が失敗する）。ジョブの本体は別のタスクで流し、取り消しを受けた側（`deliver_webhooks()`）は `_Job.stop()` で送信だけを取り消して、終わりを待つ。停止のときに待たずに取り消すジョブは、`jobs/scheduler.py` の `_CANCELLED_AT_SHUTDOWN` に書く。DB の処理を途中で切るジョブは入れない。
 - **古い状態の行の削除:** 保持期間のジョブの `purge_old_alert_states()`。`vcenter_id` が NULL でなく、`resolved`・`stale`・`pending` で、行の時刻（`fired_at`・`resolved_at`・`last_notified_at`・`last_judged_at`・`candidate_since`）がどれも `ALERT_HISTORY_RETENTION_DAYS` より古いものを消す。評価の窓（`ALERT_EVENT_EVAL_LOOKBACK_HOURS`）のほうが長ければ、窓を使う。0 なら消さない。
 - **`stale` の理由:** テンプレートの変数 `stale_reason`。渡さなければ `metric data is outdated`。メトリクスでない種類は `extra_context` で渡す。
 

@@ -287,7 +287,7 @@ async def deliver_alert_webhooks(settings: Settings) -> None:
     try:
         await deliver_webhooks(settings)
     except asyncio.CancelledError:
-        # 停止のとき（``_CANCELLED_AT_SHUTDOWN``）。列の後始末は済んでいる。ここから出すと、APScheduler が ERROR と
+        # 停止のとき（``_CANCELLED_AT_SHUTDOWN``）。ここから出すと、APScheduler が ERROR と
         # トレースバックで記録する。
         logger.info("webhook delivery cancelled for shutdown; unsent rows stay queued")
     except Exception:
@@ -408,7 +408,8 @@ SCHEDULER_SHUTDOWN_TIMEOUT = 10.0
 #: 取り消したジョブの後始末を待つ上限（秒）。通知の送信は、取り消されても送信中の 1 件を
 #: 送りきろうとする（notification_outbox.py）。待ちきれないものは残したまま停止を進める。
 _CANCEL_GRACE_SECONDS = 5.0
-#: 停止のとき、終わりを待たずに取り消すジョブ。Webhook は送信待ちの行が残り、起動の後に送り直す。
+#: 停止のとき、終わりを待たずに取り消すジョブ。取り消されても DB の処理を途中で切らないものだけを入れる。
+#: Webhook は、送信だけを取り消す（送信待ちの行が残り、起動の後に送り直す）。
 _CANCELLED_AT_SHUTDOWN = frozenset({"deliver_alert_webhooks"})
 
 

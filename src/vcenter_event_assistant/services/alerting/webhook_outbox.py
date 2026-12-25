@@ -17,12 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vcenter_event_assistant.db.models import AlertDelivery, AlertHistory, AlertNotificationOutbox
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.alerting import notification_outbox as outbox
-from vcenter_event_assistant.services.alerting.notification.webhook_channel import WebhookChannel
-from vcenter_event_assistant.services.alerting.notification.webhook_config import load_webhook_targets
+from vcenter_event_assistant.services.alerting.notification.webhook_channel import WebhookChannel, WebhookOutcome
+from vcenter_event_assistant.services.alerting.notification.webhook_config import WebhookTarget, load_webhook_targets
 from vcenter_event_assistant.settings import Settings
 
 logger = logging.getLogger(__name__)
-_webhook_lock = asyncio.Lock()
+# 実行中のジョブ（多くて 1 つ）。ある間は、次を始めない。停止の待ちを超えて残ったときに、途中で消えないための参照も兼ねる。
+_running: set[asyncio.Task[outbox.DeliverySummary]] = set()
 
 # 1 回のジョブで、1 つの送り先に使う時間の区切り。過ぎたら次の送信を始めず、残りは次の回に回す。
 COLUMN_SECONDS: float = 30
@@ -77,37 +78,66 @@ async def _overtaken(session: AsyncSession, history: AlertHistory, delivery: Ale
 
 
 class _Job:
-    """1 回のジョブ。設定と、使い回す ``WebhookChannel`` を持つ。"""
+    """1 回のジョブ。設定と、使い回す ``WebhookChannel`` を持つ。
+
+    停止のときに取り消すのは、HTTP の送信だけ。DB の処理を途中で取り消すと、SQLite では読み取りの錠が残ってほかの
+    ジョブの確定が失敗し、スナップショットの番を取った後なら二度と作られない。
+    """
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
-        self._targets = {target.name: target for target in load_webhook_targets(settings)}
+        self._targets: dict[str, WebhookTarget] = {}
         self._channel: WebhookChannel | None = None
         # 列どうしの DB の処理は 1 つずつ。同時に送るのは HTTP だけで足り、接続の枠と SQLite の書き手を取り合わない。
         self._database = asyncio.Lock()
+        self._stopping = False
+        self._sending: set[asyncio.Task[WebhookOutcome]] = set()
         self.summary = outbox.DeliverySummary()
 
-    async def run_column(self, name: str) -> None:
-        """1 つの送り先へ、古い順に 1 件ずつ送る。例外は外へ出さない（ほかの送り先を止めない）。"""
-        try:
-            await self._run_column(name)
-        except Exception:
-            logger.exception("Webhook delivery failed destination=%s", name)
+    def stop(self) -> None:
+        """送信中のものを取り消し、次を始めない。始めた DB の処理は終わらせる。"""
+        self._stopping = True
+        for sending in self._sending:
+            sending.cancel()
+
+    async def run(self) -> outbox.DeliverySummary:
+        now = outbox.utc_now()
+        async with session_scope(settings=self._settings) as session:
+            names = list(await session.scalars(_due_destinations(or_(
+                AlertNotificationOutbox.next_attempt_at <= now, AlertNotificationOutbox.expires_at <= now
+            ))))
+        if not names or self._stopping:
+            return self.summary
+        started = time.monotonic()
+        self._targets = {target.name: target for target in load_webhook_targets(self._settings)}
+        async with asyncio.TaskGroup() as columns:  # ``_run_column`` は例外を出さない。
+            for name in names:
+                columns.create_task(self._run_column(name), name=f"webhook {name}")
+        logger.info(
+            "webhook delivery complete destinations=%s seconds=%.1f succeeded=%s retrying=%s failed=%s skipped=%s",
+            len(names), time.monotonic() - started,
+            self.summary.succeeded, self.summary.retrying, self.summary.failed, self.summary.skipped,
+        )
+        return self.summary
 
     async def _run_column(self, name: str) -> None:
+        """1 つの送り先へ、古い順に 1 件ずつ送る。例外は外へ出さない（ほかの送り先を止めない）。"""
         started = time.monotonic()
-        for delivery_id in await self._due(name):
-            if time.monotonic() - started >= COLUMN_SECONDS:
+        try:
+            due = await self._due(name)
+        except Exception:
+            logger.exception("Webhook delivery failed destination=%s", name)
+            return
+        for delivery_id in due:
+            if self._stopping or time.monotonic() - started >= COLUMN_SECONDS:
                 return
             try:
-                status, stopped = await self._deliver(delivery_id)
+                go_on = await self._deliver(delivery_id)
             except Exception:
                 logger.exception("Webhook delivery failed delivery_id=%s; continuing", delivery_id)
                 continue
-            if status is not None:
-                setattr(self.summary, status, getattr(self.summary, status) + 1)
-            if stopped:
-                return  # 止まった送り先に、1 回のジョブで 2 件以上を試みない。
+            if not go_on:
+                return
 
     async def _due(self, name: str) -> list[int]:
         """期限切れの全部（送らないので枠に数えない）と、期日の来た行を古い順に枠まで。"""
@@ -121,28 +151,45 @@ class _Job:
             )
             return [*expired, *due]
 
-    async def _deliver(self, delivery_id: int) -> tuple[str | None, bool]:
-        """配送の状態と、送り先が止まっているか（再送になる失敗。行が期限や削除で終わっていても真）。"""
+    async def _deliver(self, delivery_id: int) -> bool:
+        """1 件を送る。同じ送り先の次の行へ進んでよければ真。
+
+        再送になる失敗なら、行が期限か削除で終わっていても、結果を書けなくても、進まない（1 回のジョブで、止まった
+        送り先に 2 件以上を試みない）。
+        """
         async with self._database:
+            if self._stopping:
+                return False
             attempt = await outbox.start_attempt(delivery_id, self._settings, _overtaken)
         if not isinstance(attempt, outbox.DeliveryAttempt):
-            return attempt, False
+            self._count(attempt)
+            return True
         try:
-            result, message = await self._send(attempt)
+            sent = await self._send(attempt)
         except Exception as exc:  # 例外の文には、URL などが入りうる。
-            result, message = "retry", f"送信に失敗しました（{type(exc).__name__}）"
-        # 送信は停止のときに取り消してよいが、応答を受けた後は、結果を書き終えてから止まる（二重の投稿を減らす）。
-        recording = asyncio.create_task(self._record(attempt, result, message))
+            sent = "retry", f"送信に失敗しました（{type(exc).__name__}）"
+        if sent is None:
+            return False  # 停止。行は残り、再送の時刻に送り直す。
+        result, message = sent
         try:
-            return await asyncio.shield(recording), result == "retry"
-        except asyncio.CancelledError:
-            await asyncio.wait([recording])
-            if not recording.cancelled() and (failure := recording.exception()) is not None:
-                logger.error("Webhook result was not saved delivery_id=%s error=%s", delivery_id, type(failure).__name__)
-            raise
+            async with self._database:
+                status = await outbox.record_result(attempt, self._settings, result, message)
+        except Exception:
+            logger.exception("Webhook delivery failed delivery_id=%s; result was not saved", delivery_id)
+            return result != "retry"
+        logger.info(
+            "webhook delivery destination=%s delivery_id=%s history_id=%s attempt=%s status=%s",
+            attempt.destination, delivery_id, attempt.history_id, attempt.number, status or "deleted",
+        )
+        self._count(status)
+        return result != "retry"
 
-    async def _send(self, attempt: outbox.DeliveryAttempt) -> tuple[outbox.AttemptResult, str | None]:
-        """1 回送る。モックと、設定に無い名前では、つながずに結果を決める。"""
+    def _count(self, status: str | None) -> None:
+        if status is not None:
+            setattr(self.summary, status, getattr(self.summary, status) + 1)
+
+    async def _send(self, attempt: outbox.DeliveryAttempt) -> tuple[outbox.AttemptResult, str | None] | None:
+        """1 回送る。モックと、設定に無い名前では、つながずに結果を決める。停止で取り消したら None。"""
         name = attempt.destination
         if attempt.is_mock:
             logger.info("MOCK_MODE webhook (not sent): destination=%s delivery_id=%s", name, attempt.delivery_id)
@@ -157,47 +204,40 @@ class _Job:
                 self._channel = WebhookChannel(self._settings)
             except OSError:  # 起動の後に消えた・壊れた（``ssl.SSLError`` を含む）。
                 return "retry", "ALERT_WEBHOOK_CA_BUNDLE を読み込めません"
-        outcome = await self._channel.send(target, attempt.row.body)
+        if self._stopping:
+            return None
+        sending = asyncio.create_task(self._channel.send(target, attempt.row.body))
+        self._sending.add(sending)
+        try:
+            await asyncio.wait([sending])
+        finally:
+            self._sending.discard(sending)
+        if sending.cancelled():
+            return None
+        outcome = sending.result()
         return outcome.result, outcome.error_message
-
-    async def _record(
-        self, attempt: outbox.DeliveryAttempt, result: outbox.AttemptResult, message: str | None
-    ) -> str | None:
-        async with self._database:
-            status = await outbox.record_result(attempt, self._settings, result, message)
-        logger.info(
-            "webhook delivery destination=%s delivery_id=%s history_id=%s attempt=%s status=%s",
-            attempt.destination, attempt.delivery_id, attempt.history_id, attempt.number, status or "deleted",
-        )
-        return status
 
 
 async def deliver_webhooks(settings: Settings) -> outbox.DeliverySummary:
     """期日の来た Webhook を、送り先ごとの列で送る。前の回が続いていれば、何もしない。
 
+    取り消されたら、送信だけを取り消し、始めた DB の処理が終わってから出る。待つ間にもう一度取り消されたら
+    （停止の待ちの上限）、DB の処理を残したまま、すぐ出る。
+
     Raises:
         WebhookConfigurationError: 設定を読めないとき。送り先が無いとはみなさず、行を残す。
     """
-    if _webhook_lock.locked():
+    if _running:
         return outbox.DeliverySummary()
-    async with _webhook_lock:
-        now = outbox.utc_now()
-        async with session_scope(settings=settings) as session:
-            names = list(await session.scalars(_due_destinations(or_(
-                AlertNotificationOutbox.next_attempt_at <= now, AlertNotificationOutbox.expires_at <= now
-            ))))
-        if not names:
-            return outbox.DeliverySummary()
-        started = time.monotonic()
-        job = _Job(settings)
-        # 停止で取り消されたら、全部の列の後始末を待ってから出る（``run_column`` は、取り消しのほかは例外を出さない）。
-        async with asyncio.TaskGroup() as columns:
-            for name in names:
-                columns.create_task(job.run_column(name), name=f"webhook {name}")
-        summary = job.summary
-        logger.info(
-            "webhook delivery complete destinations=%s seconds=%.1f succeeded=%s retrying=%s failed=%s skipped=%s",
-            len(names), time.monotonic() - started,
-            summary.succeeded, summary.retrying, summary.failed, summary.skipped,
-        )
-    return summary
+    job = _Job(settings)
+    running = asyncio.create_task(job.run(), name="webhook delivery")
+    _running.add(running)
+    running.add_done_callback(_running.discard)
+    try:
+        return await asyncio.shield(running)
+    except asyncio.CancelledError:
+        job.stop()
+        await asyncio.wait([running])
+        if not running.cancelled() and (failure := running.exception()) is not None:
+            logger.error("Webhook delivery failed while stopping error=%s", type(failure).__name__)
+        raise
