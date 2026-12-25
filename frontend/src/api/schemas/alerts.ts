@@ -11,6 +11,10 @@ export const ENTITY_STATE_CONDITIONS = [
 /** 期限の条件。期限の何日前から知らせるか（`expiry_days`）は、これがあるルールだけに指定できる。 */
 export const EXPIRY_CONDITIONS: readonly string[] = ['host_certificate', 'vcenter_certificate', 'license']
 
+/** 平常との比較のルールで除く種別の、件数と 1 件の文字数の上限（サーバーの `MAX_EXCLUDED_EVENT_TYPES` など）。 */
+export const MAX_EXCLUDED_EVENT_TYPES = 200
+export const MAX_EXCLUDED_EVENT_TYPE_CHARS = 512
+
 export const alertRuleConfigSchema = z.record(z.string(), z.unknown())
 
 export const alertRuleRowSchema = z.object({
@@ -116,7 +120,7 @@ export const alertRulesFileSchema = alertRulesFileShape.superRefine((file, ctx) 
       if (rule_type !== 'baseline_unusual') report('exclude_event_types', 'exclude_event_types_rule_type')
       else if (!Array.isArray(types) || types.some((id) => typeof id !== 'string' || id.trim() === '')) {
         report('exclude_event_types', 'exclude_event_types')
-      } else if (types.length > 200 || types.some((id: string) => [...id.trim()].length > 512)) {
+      } else if (types.length > MAX_EXCLUDED_EVENT_TYPES || types.some((id: string) => [...id.trim()].length > MAX_EXCLUDED_EVENT_TYPE_CHARS)) {
         // 長さはサーバーと同じく、文字（コードポイント）の数で数える。
         report('exclude_event_types', 'exclude_event_types_limit')
       }

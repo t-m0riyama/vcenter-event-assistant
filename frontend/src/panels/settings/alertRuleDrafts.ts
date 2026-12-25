@@ -15,6 +15,7 @@
  */
 
 import type { AlertRuleRow } from '../../api/schemas'
+import { excludedTypesText, sameExcludedTypes } from './alertRuleBaseline'
 import { durationText, sameDuration } from './alertRuleDurations'
 import {
   expiryDaysText,
@@ -55,6 +56,8 @@ export interface EditDraft {
   expiry_days: string
   /** 知らせるセンサーの重さ（Issue #576 の C4）。省略と使えない値は、評価と同じく赤だけ。 */
   sensor_level: SensorLevel
+  /** 平常との比較のルールで除く種別（Issue #576 の D2）。1 行に 1 つの欄の文字のまま持つ（`alertRuleBaseline.ts`）。 */
+  exclude_event_types: string
 }
 
 export interface AlertRuleDraftSource {
@@ -76,7 +79,7 @@ export interface AlertRuleDraftSource {
     for_minutes?: unknown
     resolve_minutes?: unknown
     conditions?: unknown
-    /** 平常との比較のルールで除くイベントの種別（Issue #576）。画面では、まだ変えられない。 */
+    /** 平常との比較のルールで除くイベントの種別（Issue #576） */
     exclude_event_types?: unknown
     expiry_days?: unknown
     sensor_level?: unknown
@@ -139,6 +142,7 @@ export function editValuesFromRule(rule: AlertRuleDraftSource): EditDraft {
     conditions: storedConditions(rule.config.conditions),
     expiry_days: expiryDaysText(rule.config.expiry_days),
     sensor_level: sensorLevelOf(rule.config.sensor_level),
+    exclude_event_types: excludedTypesText(rule.config.exclude_event_types),
   }
 }
 
@@ -163,10 +167,11 @@ function sameValue(left: EditDraft[keyof EditDraft] | undefined, right: EditDraf
   return Array.isArray(left) && Array.isArray(right) ? samePatternIds(left, right) : left === right
 }
 
-/** 照合のときの比べ方。続いた時間と期限の日数は、書き方が違っても同じ値なら同じとみなす（`１０` と 10、時間の 0 と空）。 */
+/** 照合のときの比べ方。続いた時間・期限の日数・除く種別は、書き方が違っても同じ値なら同じとみなす（`１０` と 10、時間の 0 と空、空の行）。 */
 function sameSetting(field: keyof EditDraft, left: EditDraft[keyof EditDraft] | undefined, right: EditDraft[keyof EditDraft]): boolean {
   if (field === 'for_minutes' || field === 'resolve_minutes') return sameDuration(String(left), String(right))
   if (field === 'expiry_days') return sameExpiryDays(String(left), String(right))
+  if (field === 'exclude_event_types') return sameExcludedTypes(String(left), String(right))
   return sameValue(left, right)
 }
 

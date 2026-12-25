@@ -227,3 +227,29 @@ describe('状態と期限のルールの、出していない日数の下書き�
     expect(reconcileAlertRuleDrafts(drafts, [changed])[key].conflict).toBe(true)
   })
 })
+
+describe('平常との比較のルールの、除く種別の下書き（Issue #576 の D2）', () => {
+  const baseline = (types?: unknown, revision = initialRevision) => rule({
+    rule_type: 'baseline_unusual', revision, config: types === undefined ? {} : { exclude_event_types: types },
+  })
+  const edited = (text: string) => applyAlertRuleEdit({}, baseline(['a']), { exclude_event_types: text })
+
+  it('打っている途中の改行を残す', () => {
+    const drafts = edited('a\n')
+    expect(draftValues(baseline(['a']), drafts[key]).exclude_event_types).toBe('a\n')
+    expect(reconcileAlertRuleDrafts(drafts, [baseline(['a'], recentRevision)])[key].edits).toEqual({ exclude_event_types: 'a\n' })
+  })
+
+  it('サーバーが同じ種別になったら、書き方が違っても下書きを捨てる', () => {
+    expect(reconcileAlertRuleDrafts(edited('b\n\n a '), [baseline(['a', 'b'], recentRevision)])).toEqual({})
+  })
+
+  it('サーバーで別の種別に変わったら、下書きを残して競合にする', () => {
+    const next = reconcileAlertRuleDrafts(edited('a\nb'), [baseline(['c'], recentRevision)])
+    expect(next[key]).toMatchObject({ conflict: true, edits: { exclude_event_types: 'a\nb' } })
+  })
+
+  it('空白だけの違いは、サーバーで変わった値を上書きしない', () => {
+    expect(reconcileAlertRuleDrafts(edited('a\n'), [baseline(undefined, recentRevision)])).toEqual({})
+  })
+})
