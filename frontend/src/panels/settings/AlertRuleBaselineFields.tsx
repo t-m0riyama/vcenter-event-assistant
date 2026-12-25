@@ -27,7 +27,7 @@ export function AlertRuleBaselineFields({ value, stored, error, fieldId, listId,
 }) {
   const id = useId()
   const [candidate, setCandidate] = useState('')
-  /** 直前に加えた種別。欄から消えたら（保存・破棄・手で消した）文も消す。 */
+  /** 直前に加えた種別。欄から消えたら（手で消した・下書きを破棄した・追加して空に戻った）文も消す。 */
   const [last, setLast] = useState<{ type: string; already: boolean } | null>(null)
   const fieldName = fieldId('exclude_event_types')
   const types = parseExcludedTypes(value)
