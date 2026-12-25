@@ -1143,22 +1143,22 @@ async def test_alert_uid_race_keeps_the_first_value(database, monkeypatch):
     rule_id = await _new_rule(settings)
     async with session_scope(settings=settings) as session:
         session.add(AlertState(rule_id=rule_id, state="firing", context_key="event", fired_at=utc_now()))
-    original, pending = AsyncSession.execute, [True]
+    original, pending, first = AsyncSession.execute, [True], []
 
     async def execute(self, statement, *args, **kwargs):
         result = await original(self, statement, *args, **kwargs)
         if pending and str(statement).startswith("SELECT alert_states.alert_uid"):
             pending.clear()
             async with session_scope(settings=settings) as other:
-                assert await outbox._alert_identity(other, _pending(rule_id)) != (None, 0)
+                first.append((await outbox._alert_identity(other, _pending(rule_id)))[0])
         return result
 
     monkeypatch.setattr(AsyncSession, "execute", execute)
     async with session_scope(settings=settings) as session:
         alert_uid, _ = await outbox._alert_identity(session, _pending(rule_id))
-    assert not pending
+    assert first == [alert_uid] and isinstance(alert_uid, uuid.UUID)
     async with session_scope(settings=settings) as session:
-        assert alert_uid == await session.scalar(select(AlertState.alert_uid)) is not None
+        assert await session.scalar(select(AlertState.alert_uid)) == alert_uid
 
 
 async def test_retention_deletes_deliveries_with_their_history(database):
