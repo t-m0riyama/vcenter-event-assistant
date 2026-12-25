@@ -21,9 +21,10 @@ from sqlalchemy import (
     Uuid,
     false,
     func,
+    select,
     text,
 )
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
 
 from vcenter_event_assistant.db.base import Base
 from vcenter_event_assistant.db.encrypted_string import EncryptedString
@@ -1083,6 +1084,8 @@ class AlertState(Base):
     open_targets: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     # 行の版。この版を使う評価と手動の解消は、行を変えるたびに 1 増やす（同 2.6）。使うのは対象を列に持つ行だけ。
     notify_seq: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # 通知の受け側が、同じアラートの発火と回復を対応付ける ID（同 2.6）。最初に配送を登録したときに 1 回だけ入れる。
+    alert_uid: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
 
     rule: Mapped["AlertRule"] = relationship(back_populates="states")
 
@@ -1201,7 +1204,7 @@ class AlertHistory(Base):
             ctx.get_current_parameters().get("notified_at") or datetime.now(timezone.utc)
         ),
     )
-    channel: Mapped[str] = mapped_column(String(64))  # email / none
+    channel: Mapped[str] = mapped_column(String(64))  # email / mock / none
     success: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
@@ -1229,24 +1232,57 @@ class AlertHistory(Base):
     rule: Mapped["AlertRule"] = relationship(back_populates="history")
 
 
+class AlertDelivery(Base):
+    """1 件の通知（履歴の行）を、1 つの通知先へ送る配送（Issue #576 の計画書 2.5）。結果が決まった後も残る。
+
+    知らせなかった履歴（``notify_reason``）と、表を作る前に終わった履歴には無い。
+    """
+
+    __tablename__ = "alert_deliveries"
+    # 消した行の ID を使い回さない。送信の間に履歴が消えたとき、結果を後の配送に書かないため。
+    __table_args__ = {"sqlite_autoincrement": True}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    history_id: Mapped[int] = mapped_column(Integer, ForeignKey("alert_history.id", ondelete="CASCADE"), index=True)
+    channel: Mapped[str] = mapped_column(String(16))  # email / webhook（モックは is_mock で表す）
+    # 登録したときのモード。後でモードを切っても、ログに書くだけにする。
+    is_mock: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # 通知先の名前（メールは email）。宛先や URL は入れない。
+    destination: Mapped[str] = mapped_column(String(64))
+    # 登録したときの ``AlertState`` の ``alert_uid`` と ``notify_seq``。NULL は、表を作る前に登録した配送か、状態の行が無い。
+    alert_uid: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    sequence: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(16))  # pending / retrying / succeeded / failed / skipped
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
 class AlertNotificationOutbox(Base):
-    """One durable delivery intent per history row; contains no SMTP credentials."""
+    """One durable intent per unfinished delivery; contains no SMTP credentials."""
 
-    __tablename__ = "alert_notification_outbox"
-    __table_args__ = (Index("ix_alert_outbox_due", "next_attempt_at", "created_at"),)
+    __tablename__ = "alert_delivery_outbox"
+    __table_args__ = (Index("ix_alert_delivery_outbox_due", "next_attempt_at", "created_at"),)
 
-    history_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("alert_history.id", ondelete="CASCADE"), primary_key=True,
+    delivery_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("alert_deliveries.id", ondelete="CASCADE"), primary_key=True, autoincrement=False,
     )
     subject: Mapped[str] = mapped_column(Text)
     body: Mapped[str] = mapped_column(Text)
-    from_address: Mapped[str] = mapped_column(Text)
-    to_address: Mapped[str] = mapped_column(Text)
-    message_id: Mapped[str] = mapped_column(String(255), unique=True)
+    # メールだけの列。
+    from_address: Mapped[str | None] = mapped_column(Text, nullable=True)
+    to_address: Mapped[str | None] = mapped_column(Text, nullable=True)
+    message_id: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True)
     notification: Mapped[dict] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    # 配送の行から引く、読むだけの値（列ではない）。
+    history_id: Mapped[int] = column_property(
+        select(AlertDelivery.history_id).where(AlertDelivery.id == delivery_id).scalar_subquery()
+    )
 
 
 class IncidentTimelineManualSnapshot(Base):

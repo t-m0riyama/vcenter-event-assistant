@@ -126,6 +126,7 @@
 | `alert_states` | `last_judged_at`・`candidate_since` | 最後に判定できた時刻と、逆の判定が初めて出た時刻 |
 | `alert_states` | `open_targets` | 発火を知らせて、まだ回復を知らせていない通知先。NULL は「分からない」、`[]` は「どこにも開いていない」 |
 | `alert_states` | `notify_seq` | 行の版 |
+| `alert_states` | `alert_uid` | 受け側が発火と回復を対応付ける ID（移行 `a576e1b2c3d4`）。どの種類でも、最初に配送を登録したときに 1 回だけ入れる。それまでは NULL |
 | `alert_history` | `registered_at` | 通知を登録した時刻。どの種類でも登録のときに入れ、配信のやり直しでは変えない。列を足す前の行は NULL |
 | `alert_history` | `notify_reason` | 知らせなかった理由など。NULL は普通の通知 |
 
@@ -151,6 +152,12 @@
   - `register_closing()` は回復と `stale`、`close_silently()` は通知なしの解消。`opened_targets()`・`closing_targets()`・`silent_close_targets()`・`move_targets()` は `open_targets` の計算だけをする。NULL（分からない）の行は、発火でも解消でも NULL のまま残す。
   - `close_target_rows()`（PR C1c）は、対象を列に持たない種類（`metric_threshold`・`event_pattern`・種別ごとの `event_score`）の評価が、状態の行を読んだ直後に呼ぶ。`vcenter_id` のある、解消していない行（`firing`・`stale`・`pending`）は、読み込みで種類を変えたか `key_by` を戻したルールに残ったものなので、知らせずに閉じる。行は評価が元から全部読むので、問い合わせは増えない。種類を変える道は読み込みの上書きだけ（`PATCH` は `rule_type` を受け取らない）。
   - `notify_reason` のある通知は、`enqueue_notification()` が `delivery_status = "skipped"` の履歴だけを作り、送信待ち・スナップショット・材料は作らない。`GET /api/alerts/history` は、値のある行だけに `notify_reason` を返す。
+- **配送の表**（Issue #576 の PR E1a、移行 `a576e1b2c3d4`。計画書の 2.5）: 今はメールだけ。Webhook は PR E2b から。
+  - `alert_deliveries`: 履歴 1 行に、通知先ごとに 1 行。結果が決まった後も残り、履歴を消すと消える。`channel` は `email`・`webhook`、`destination` は通知先の名前（メールは `email`。宛先や URL は入れない）、`status` は履歴の `delivery_status` と同じ値。`notify_reason` のある履歴と、表を作る前に終わった履歴には無い。
+  - `alert_delivery_outbox`: 送信待ち（主キーは `delivery_id`。クラスは `AlertNotificationOutbox`）。件名・本文・宛先・送信待ちの JSON を持ち、結果が決まったら消す。
+  - `is_mock` は登録したときのモードで決め、後で変えない。モックかどうかは、履歴の `channel` ではなくこの列で判定する。
+  - 再送・期限切れ・結果は配送の行に書き、`_write_history()` が履歴の列に写す。履歴の `delivery_status`・`attempt_count` などを直接書かない。
+  - `alert_uid`・`sequence` は、登録したときの `alert_states` の `alert_uid` と `notify_seq`。API には出さない。
 - **古い状態の行の削除:** 保持期間のジョブの `purge_old_alert_states()`。`vcenter_id` が NULL でなく、`resolved`・`stale`・`pending` で、行の時刻（`fired_at`・`resolved_at`・`last_notified_at`・`last_judged_at`・`candidate_since`）がどれも `ALERT_HISTORY_RETENTION_DAYS` より古いものを消す。評価の窓（`ALERT_EVENT_EVAL_LOOKBACK_HOURS`）のほうが長ければ、窓を使う。0 なら消さない。
 - **`stale` の理由:** テンプレートの変数 `stale_reason`。渡さなければ `metric data is outdated`。メトリクスでない種類は `extra_context` で渡す。
 

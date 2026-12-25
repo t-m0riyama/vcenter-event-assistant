@@ -243,8 +243,9 @@ async def test_alert_history_occurred_at_is_backfilled_from_notified_at(
 
         cols, idx = await conn.run_sync(sync_inspect)
     assert str(occurred).startswith("2026-03-22 01:02:03")
+    # 最新の版では、送信待ちは配送の表の下にある（Issue #576 の PR E1a）。
     async with engine.connect() as conn:
-        pending = (await conn.execute(text("SELECT count(*) FROM alert_notification_outbox"))).scalar_one()
+        pending = (await conn.execute(text("SELECT count(*) FROM alert_delivery_outbox"))).scalar_one()
     assert pending == 1
     assert cols["occurred_at"]["nullable"] is False
     assert idx["ix_alert_history_occurred_at"] == ["occurred_at"]
@@ -3142,7 +3143,8 @@ async def test_alert_target_columns_migration_round_trip(tmp_path, backend) -> N
                     for table, names in added.items():
                         columns, found, foreign_keys = current[table]
                         assert set(columns) - set(original[table][0]) == names
-                        assert set(columns) == {c.name for c in models[table].__table__.columns}
+                        # alert_uid は後の版（PR E1a）が足す。
+                        assert set(columns) == {c.name for c in models[table].__table__.columns} - {"alert_uid"}
                         assert {n for n in names if not columns[n]["nullable"]} == names & {"notify_seq"}
                         assert found == original[table][1] | indexes[table]
                         assert foreign_keys == [["rule_id"]]

@@ -1,6 +1,7 @@
 """Migration and delivery against SQLite and an explicitly dedicated PostgreSQL DB."""
 
 import asyncio
+import json
 import os
 import uuid
 from datetime import datetime, timedelta
@@ -9,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from alembic import command
 from fastapi import HTTPException
-from sqlalchemy import event, select, text
+from sqlalchemy import event, inspect, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from vcenter_event_assistant.api.routes.alerts import import_alert_rules, patch_alert_rule
@@ -19,6 +20,7 @@ from vcenter_event_assistant.db.alembic_runner import (
     alembic_config,
 )
 from vcenter_event_assistant.db.models import (
+    AlertDelivery,
     AlertHistory,
     AlertNotificationOutbox,
     AlertRule,
@@ -34,7 +36,8 @@ from vcenter_event_assistant.services.alerting.alert_eval_common import (
     as_utc,
     entity_condition_context_key,
 )
-from vcenter_event_assistant.services.alerting import notification_outbox as outbox
+from vcenter_event_assistant.mocks.logging_email_channel import LoggingEmailChannel
+from vcenter_event_assistant.services.alerting import notification_outbox as outbox, notify_rules
 from vcenter_event_assistant.services.alerting.notification.email_channel import (
     EmailChannel,
 )
@@ -45,6 +48,7 @@ from vcenter_event_assistant.services.alerting.notification_outbox import (
     deliver_notifications,
     utc_now,
 )
+from vcenter_event_assistant.services.ingestion import purge_old_alert_history
 from vcenter_event_assistant.settings import get_settings
 
 
@@ -628,8 +632,13 @@ async def test_outbox_row_without_target_keys_is_delivered(database):
         )
         session.add(history)
         await session.flush()
+        delivery = AlertDelivery(
+            history_id=history.id, channel="email", destination="email", status="pending", next_attempt_at=now,
+        )
+        session.add(delivery)
+        await session.flush()
         session.add(AlertNotificationOutbox(
-            history_id=history.id, subject="s", body="b", from_address="f@example.com", to_address="t@example.com",
+            delivery_id=delivery.id, subject="s", body="b", from_address="f@example.com", to_address="t@example.com",
             message_id="<old@example.com>", created_at=now, expires_at=now + timedelta(hours=1), next_attempt_at=now,
             notification={
                 "rule_id": rule_id, "rule_name": "target", "rule_type": "event_score", "alert_level": "warning",
@@ -675,3 +684,500 @@ async def test_target_without_any_label_falls_back_to_the_key(database):
         assert row.subject == f"[RESOLVED][warning] target - {key}"
         assert "entity_moid" not in row.notification and row.notification["condition"] == "Alarm"
         assert (await session.scalars(select(AlertHistory))).one().resource_label is None
+
+
+# --- 配送の表（Issue #576 の PR E1a） ---
+
+_BEFORE_DELIVERIES, _DELIVERIES = "a576c1d2e3f4", "a576e1b2c3d4"
+_OLD_OUTBOX = "alert_notification_outbox"
+
+
+async def _run(engine, settings, *steps) -> None:
+    """``(command.upgrade, 版)`` などを、1 つのトランザクションで順に流す（起動時の移行と同じ形）。"""
+    cfg = alembic_config(settings=settings)
+
+    def run(connection) -> None:
+        for action, revision in steps:
+            _run_with_connection(connection, cfg, lambda config: action(config, revision))
+
+    async with engine.begin() as connection:
+        await connection.run_sync(run)
+
+
+async def _rows(engine, statement: str) -> list[dict]:
+    async with engine.connect() as connection:
+        return [dict(row) for row in (await connection.execute(text(statement))).mappings()]
+
+
+async def _tables(engine) -> set[str]:
+    async with engine.connect() as connection:
+        return set(await connection.run_sync(lambda sync: inspect(sync).get_table_names()))
+
+
+async def _seed_before_deliveries(settings, now: datetime):
+    """前の版の DB。1・2・3 は送信待ち（未試行・再送中・モック）、4〜6 は終わった履歴。"""
+    engine = get_engine(settings=settings)  # 外部キーが有効な、アプリの接続。
+    await _run(engine, settings, (command.upgrade, _BEFORE_DELIVERIES))
+    histories = [
+        # id, channel, success, status, attempts, error
+        (1, "email", None, "pending", 0, None),
+        (2, "email", False, "retrying", 3, "smtp down"),
+        (3, "mock", None, "pending", 0, None),
+        (4, "email", True, "succeeded", 1, None),
+        (5, "email", False, "failed", 9, "retry deadline exceeded: x"),
+        (6, "none", None, "skipped", 0, "smtp not configured: SMTP_HOST is not set"),
+    ]
+    async with engine.begin() as connection:
+        await connection.execute(text(
+            "INSERT INTO alert_rules (id, name, rule_type, is_enabled, config, created_at, alert_level, revision) "
+            "VALUES (1, 'r', 'event_score', true, '{}', :now, 'warning', '0123456789abcdef0123456789abcdef')"
+        ).bindparams(now=now))
+        await connection.execute(text(
+            "INSERT INTO alert_states (id, rule_id, state, context_key, fired_at) VALUES (1, 1, 'firing', 'event', :now)"
+        ).bindparams(now=now))
+        for history_id, channel, success, status, attempts, error in histories:
+            waiting = status in ("pending", "retrying")
+            await connection.execute(text(
+                "INSERT INTO alert_history (id, rule_id, alert_level, state, context_key, notified_at, occurred_at, "
+                "channel, success, error_message, delivery_status, attempt_count, last_attempt_at, next_attempt_at) "
+                "VALUES (:id, 1, 'warning', 'resolved', 'event', :now, :now, :channel, :success, :error, :status, "
+                ":attempts, :last, :next)"
+            ), {
+                "id": history_id, "now": now, "channel": channel, "success": success, "error": error,
+                "status": status, "attempts": attempts, "last": now if attempts else None,
+                "next": now if waiting else None,
+            })
+            if not waiting:
+                continue
+            payload = {
+                "rule_id": 1, "rule_name": "r", "rule_type": "event_score", "alert_level": "warning",
+                "state": "resolved", "context_key": "event", "fired_at": now.isoformat(),
+                "resolved_at": now.isoformat(), "extra_context": {"details": "本文"}, "snapshot_lookback_hours": 2,
+            }
+            await connection.execute(text(
+                f"INSERT INTO {_OLD_OUTBOX} (history_id, subject, body, from_address, to_address, message_id, "
+                "notification, created_at, expires_at, next_attempt_at) "
+                "VALUES (:id, :subject, 'b', 'f@example.com', 't@example.com', :message, :payload, :now, :expires, :now)"
+            ), {
+                "id": history_id, "subject": f"s{history_id}", "message": f"<m{history_id}@x>",
+                "payload": json.dumps(payload), "now": now, "expires": now + timedelta(hours=24),
+            })
+    return engine
+
+
+async def test_delivery_migration_moves_waiting_rows_and_resumes_sending(database):
+    settings, _ = database
+    now = utc_now()
+    engine = await _seed_before_deliveries(settings, now)
+    old_outbox = await _rows(engine, f"SELECT * FROM {_OLD_OUTBOX} ORDER BY history_id")
+    histories = await _rows(engine, "SELECT * FROM alert_history ORDER BY id")
+
+    # 2 回目は、stamp のやり直しで同じ移行をもう一度流したとき。
+    for steps in (
+        [(command.upgrade, _DELIVERIES)],
+        [(command.stamp, _BEFORE_DELIVERIES), (command.upgrade, _DELIVERIES)],
+    ):
+        await _run(engine, settings, *steps)
+        assert _OLD_OUTBOX not in await _tables(engine)
+        assert await _rows(engine, "SELECT * FROM alert_history ORDER BY id") == histories
+        deliveries = await _rows(engine, "SELECT * FROM alert_deliveries ORDER BY id")
+        # 終わった履歴（4〜6）には作らない。
+        assert [
+            (d["history_id"], d["channel"], d["destination"], bool(d["is_mock"]), d["status"], d["attempt_count"],
+             d["error_message"], d["alert_uid"], d["sequence"]) for d in deliveries
+        ] == [
+            (1, "email", "email", False, "pending", 0, None, None, None),
+            (2, "email", "email", False, "retrying", 3, "smtp down", None, None),
+            (3, "email", "email", True, "pending", 0, None, None, None),
+        ]
+        by_history = {row["id"]: row for row in histories}
+        for delivery in deliveries:
+            for name in ("last_attempt_at", "next_attempt_at"):
+                assert delivery[name] == by_history[delivery["history_id"]][name]
+        moved = await _rows(engine, "SELECT * FROM alert_delivery_outbox ORDER BY delivery_id")
+        assert [row.pop("delivery_id") for row in moved] == [d["id"] for d in deliveries]
+        assert moved == [{k: v for k, v in row.items() if k != "history_id"} for row in old_outbox]
+    assert [row["alert_uid"] for row in await _rows(engine, "SELECT alert_uid FROM alert_states")] == [None]
+
+    # 続きから送る。モックで溜まった 3 は、モードを切った後も実際には送らない。
+    await init_db(settings=settings)
+    assert settings.mock_mode is False
+    send = AsyncMock(return_value=NotificationDeliveryOutcome("email", True))
+    with patch.object(EmailChannel, "notify", new=send), patch("smtplib.SMTP") as smtp:
+        assert (await deliver_notifications(settings)).succeeded == 3
+        smtp.assert_not_called()
+    assert [call.args[2] for call in send.await_args_list] == ["s1", "s2"]
+    assert [call.kwargs["message_id"] for call in send.await_args_list] == ["<m1@x>", "<m2@x>"]
+    after = await _rows(engine, "SELECT channel, delivery_status, attempt_count FROM alert_history ORDER BY id")
+    assert [tuple(row.values()) for row in after[:3]] == [
+        ("email", "succeeded", 1), ("email", "succeeded", 4), ("mock", "succeeded", 1),
+    ]
+
+
+async def test_delivery_migration_downgrade_returns_mail_and_closes_the_rest(database):
+    settings, _ = database
+    now = utc_now()
+    engine = await _seed_before_deliveries(settings, now)
+    old_outbox = await _rows(engine, f"SELECT * FROM {_OLD_OUTBOX} ORDER BY history_id")
+    histories = await _rows(engine, "SELECT * FROM alert_history ORDER BY id")
+    await _run(engine, settings, (command.upgrade, _DELIVERIES), (command.downgrade, _BEFORE_DELIVERIES))
+    # メールだけなら、上げる前と同じに戻る。
+    assert await _rows(engine, f"SELECT * FROM {_OLD_OUTBOX} ORDER BY history_id") == old_outbox
+    assert await _rows(engine, "SELECT * FROM alert_history ORDER BY id") == histories
+    assert not {"alert_deliveries", "alert_delivery_outbox"} & await _tables(engine)
+
+    # 後の PR が作る形: 2・3 はメールと Webhook の両方が残り、7 は Webhook だけ、4 はメールが済んで Webhook が残る。
+    await _run(engine, settings, (command.upgrade, _DELIVERIES))
+    async with engine.begin() as connection:
+        await connection.execute(text(
+            "INSERT INTO alert_history (id, rule_id, alert_level, state, context_key, notified_at, occurred_at, channel, "
+            "delivery_status, attempt_count, next_attempt_at) "
+            "VALUES (7, 1, 'warning', 'firing', 'event', :now, :now, 'webhook', 'pending', 0, :now)"
+        ).bindparams(now=now))
+        await connection.execute(text(
+            "UPDATE alert_history SET channel = 'multiple', delivery_status = 'retrying', attempt_count = 7 "
+            "WHERE id IN (2, 3, 4)"
+        ))
+        for history_id in (2, 3, 4, 7):
+            await connection.execute(text(
+                "INSERT INTO alert_deliveries (history_id, channel, is_mock, destination, status, attempt_count, "
+                "next_attempt_at) VALUES (:id, 'webhook', false, 'ops', 'retrying', 7, :now)"
+            ).bindparams(id=history_id, now=now))
+            await connection.execute(text(
+                "INSERT INTO alert_delivery_outbox (delivery_id, subject, body, notification, created_at, expires_at, "
+                "next_attempt_at) SELECT id, 's', 'b', '{}', :now, :now, :now FROM alert_deliveries "
+                "WHERE history_id = :id AND channel = 'webhook'"
+            ).bindparams(id=history_id, now=now))
+    await _run(engine, settings, (command.downgrade, _BEFORE_DELIVERIES))
+    assert await _rows(engine, f"SELECT * FROM {_OLD_OUTBOX} ORDER BY history_id") == old_outbox
+    restored = await _rows(
+        engine,
+        "SELECT id, channel, success, delivery_status, attempt_count, error_message, next_attempt_at "
+        "FROM alert_history ORDER BY id",
+    )
+    # モックの行は、前の版が履歴の channel だけで見分けるので、必ず mock に戻す（戻さないと実際に送る）。
+    assert [(r["id"], r["channel"], r["delivery_status"], r["attempt_count"]) for r in restored] == [
+        (1, "email", "pending", 0), (2, "email", "retrying", 3), (3, "mock", "pending", 0), (4, "multiple", "failed", 7),
+        (5, "email", "failed", 9), (6, "none", "skipped", 0), (7, "webhook", "failed", 0),
+    ]
+    for row in (restored[3], restored[6]):
+        assert (bool(row["success"]), row["success"] is None, row["next_attempt_at"]) == (False, False, None)
+        assert row["error_message"] == "版を戻したため"
+    async with engine.connect() as connection:
+        columns = await connection.run_sync(lambda sync: {c["name"] for c in inspect(sync).get_columns("alert_states")})
+    assert "alert_uid" not in columns
+    # もう一度上げられる。
+    await init_db(settings=settings)
+    assert len(await _rows(engine, "SELECT id FROM alert_deliveries")) == 3
+
+
+@pytest.mark.parametrize("direction", ["upgrade", "downgrade"])
+async def test_interrupted_delivery_migration_can_be_rerun(database, monkeypatch, direction):
+    """表を消す直前で止まっても、流し直せば行を失わず、二重にもならない（SQLite は、作った表が残る）。"""
+    settings, _ = database
+    engine = await _seed_before_deliveries(settings, utc_now())
+    old_outbox = await _rows(engine, f"SELECT * FROM {_OLD_OUTBOX} ORDER BY history_id")
+    step = (command.upgrade, _DELIVERIES)
+    if direction == "downgrade":
+        await _run(engine, settings, step)
+        step = (command.downgrade, _BEFORE_DELIVERIES)
+
+    def stop(*args, **kwargs):
+        raise RuntimeError("stopped")
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr("alembic.op.drop_table", stop)
+        with pytest.raises(RuntimeError, match="stopped"):
+            await _run(engine, settings, step)
+    await _run(engine, settings, step)
+    if direction == "upgrade":
+        assert _OLD_OUTBOX not in await _tables(engine)
+        moved = await _rows(engine, "SELECT o.message_id FROM alert_delivery_outbox o ORDER BY o.delivery_id")
+        assert [row["message_id"] for row in moved] == [row["message_id"] for row in old_outbox]
+        await _run(engine, settings, (command.downgrade, _BEFORE_DELIVERIES))
+    assert await _rows(engine, f"SELECT * FROM {_OLD_OUTBOX} ORDER BY history_id") == old_outbox
+
+
+async def test_delivery_tables_match_the_models(database):
+    settings, _ = database
+    await init_db(settings=settings)
+
+    def shape(connection) -> dict:
+        found = inspect(connection)
+        return {
+            table: (
+                {c["name"]: c["nullable"] for c in found.get_columns(table)},
+                {i["name"] for i in found.get_indexes(table) if not i.get("duplicates_constraint")},
+                {tuple(u["column_names"]) for u in found.get_unique_constraints(table)},
+                {(tuple(f["constrained_columns"]), f["referred_table"], f["options"].get("ondelete"))
+                 for f in found.get_foreign_keys(table)},
+            )
+            for table in ("alert_deliveries", "alert_delivery_outbox")
+        }
+
+    async with get_engine(settings=settings).connect() as connection:
+        actual = await connection.run_sync(shape)
+    assert actual["alert_deliveries"][1:] == (
+        {"ix_alert_deliveries_history_id"}, set(), {(("history_id",), "alert_history", "CASCADE")},
+    )
+    assert actual["alert_delivery_outbox"][1:] == (
+        {"ix_alert_delivery_outbox_due"}, {("message_id",)}, {(("delivery_id",), "alert_deliveries", "CASCADE")},
+    )
+    for model in (AlertDelivery, AlertNotificationOutbox):
+        assert actual[model.__tablename__][0] == {c.name: c.nullable for c in model.__table__.columns}
+
+
+async def test_due_query_does_not_read_finished_deliveries(database):
+    """終わった配送は保持期間だけ増える。10 秒ごとのジョブが、その全部を読まないこと（SQLite の実行計画）。"""
+    settings, engine = database
+    if engine.dialect.name != "sqlite":
+        pytest.skip("EXPLAIN QUERY PLAN は SQLite だけ")
+    await init_db(settings=settings)
+    statement = select(AlertNotificationOutbox.delivery_id).where(outbox._EMAIL_ONLY)
+    compiled = statement.compile(engine.sync_engine, compile_kwargs={"literal_binds": True})
+    plan = [row["detail"] for row in await _rows(engine, f"EXPLAIN QUERY PLAN {compiled}")]
+    assert any("SEARCH" in step and "alert_deliveries" in step for step in plan), plan
+    assert not any(step.startswith("SCAN alert_deliveries") for step in plan), plan
+
+
+def _pending(rule_id: int, *, key: str = "event", state: str = "resolved", **extra) -> PendingAlertNotification:
+    now = utc_now()
+    return PendingAlertNotification(
+        rule_id, "target", "event_score", "warning", state, key, now, now if state == "resolved" else None, {}, **extra,
+    )
+
+
+async def _enqueue(settings, *notifications) -> None:
+    async with session_scope(settings=settings) as session:
+        for pending in notifications:
+            await outbox.enqueue_notification(session, settings, pending)
+
+
+async def _history_and_deliveries(settings) -> tuple[list[AlertHistory], list[AlertDelivery]]:
+    async with session_scope(settings=settings) as session:
+        return (
+            list(await session.scalars(select(AlertHistory).order_by(AlertHistory.id))),
+            list(await session.scalars(select(AlertDelivery).order_by(AlertDelivery.id))),
+        )
+
+
+@pytest.mark.parametrize(
+    ("case", "status", "error"),
+    [
+        ("mail", "pending", None),
+        ("mock", "pending", None),
+        ("no-smtp", "skipped", "smtp not configured: SMTP_HOST is not set"),
+        ("bad-from", "failed", "notification rendering failed: "),
+        ("bad-template", "failed", "notification rendering failed: broken template"),
+    ],
+    ids=["mail", "mock", "no-smtp", "bad-from", "bad-template"],
+)
+async def test_registration_creates_one_mail_delivery(database, monkeypatch, case, status, error):
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    settings.mock_mode = case == "mock"
+    if case == "no-smtp":
+        settings.smtp_host = None
+    if case == "bad-from":
+        settings.alert_email_from = "a@example.com\nBcc: b@example.com"
+    if case == "bad-template":
+        def broken(*args):
+            raise ValueError("broken template")
+
+        monkeypatch.setattr(outbox.NotificationRenderer, "render", broken)
+    await _enqueue(settings, _pending(rule_id))
+    (history,), (delivery,) = await _history_and_deliveries(settings)
+    assert (delivery.history_id, delivery.channel, delivery.destination) == (history.id, "email", "email")
+    assert delivery.is_mock is (case == "mock")
+    assert (delivery.status, delivery.attempt_count) == (status, 0) == (history.delivery_status, history.attempt_count)
+    assert delivery.error_message == history.error_message
+    assert (history.error_message or "").startswith(error or "") and bool(history.error_message) is bool(error)
+    assert history.success is (False if status == "failed" else None)
+    assert history.channel == {"mock": "mock", "no-smtp": "none"}.get(case, "email")
+    assert (delivery.next_attempt_at is None) is (history.next_attempt_at is None) is (status != "pending")
+    async with session_scope(settings=settings) as session:
+        waiting = list(await session.scalars(select(AlertNotificationOutbox.delivery_id)))
+    assert waiting == ([delivery.id] if status == "pending" else [])
+
+
+async def test_unnotified_history_has_no_delivery(database):
+    """上限や間隔で知らせなかった履歴には、配送の行を作らない（理由は履歴の ``notify_reason``）。"""
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    await _enqueue(settings, _pending(rule_id, notify_reason="rate_limit"))
+    (history,), deliveries = await _history_and_deliveries(settings)
+    assert (history.channel, history.delivery_status, deliveries) == ("none", "skipped", [])
+
+
+async def test_mock_delivery_stays_mock_after_a_failed_attempt(database, monkeypatch):
+    """モックの配送が 1 回失敗しても、モードを切った後の再送で実際のメールにならない。"""
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    clock = [utc_now()]
+    monkeypatch.setattr(outbox, "utc_now", lambda: clock[0])
+    settings.mock_mode = True
+    await _enqueue(settings, _pending(rule_id))
+    with patch.object(LoggingEmailChannel, "notify", new=AsyncMock(side_effect=OSError("log failed"))):
+        assert (await deliver_notifications(settings)).retrying == 1
+    settings.mock_mode = False
+    clock[0] += timedelta(seconds=60)
+    with patch("smtplib.SMTP") as smtp:
+        assert (await deliver_notifications(settings)).succeeded == 1
+        smtp.assert_not_called()
+    (history,), (delivery,) = await _history_and_deliveries(settings)
+    assert (history.channel, history.success, history.attempt_count) == ("mock", True, 2)
+    assert (delivery.channel, delivery.is_mock, delivery.status) == ("email", True, "succeeded")
+
+
+async def test_delivery_row_follows_retries_and_keeps_the_result(database, monkeypatch):
+    """送信待ちが消えた後も、配送の行に結果が残る。履歴の列は配送と同じ値になる。"""
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    clock = [utc_now()]
+    monkeypatch.setattr(outbox, "utc_now", lambda: clock[0])
+    await _enqueue(settings, _pending(rule_id), _pending(rule_id, key="other"))
+    names = ("attempt_count", "last_attempt_at", "next_attempt_at", "error_message")
+    send = AsyncMock(side_effect=[
+        TimeoutError("smtp down"), NotificationDeliveryOutcome("email", True), NotificationDeliveryOutcome("email", True),
+    ])
+    with patch.object(EmailChannel, "notify", new=send):
+        await deliver_notifications(settings)
+        histories, deliveries = await _history_and_deliveries(settings)
+        # 片方の失敗は、もう片方の配送に影響しない。
+        assert [d.status for d in deliveries] == ["retrying", "succeeded"]
+        assert deliveries[0].error_message == "smtp down"
+        assert as_utc(deliveries[0].next_attempt_at) == clock[0] + timedelta(seconds=60)
+        clock[0] += timedelta(seconds=60)
+        await deliver_notifications(settings)
+    histories, deliveries = await _history_and_deliveries(settings)
+    assert [(d.status, d.attempt_count) for d in deliveries] == [("succeeded", 2), ("succeeded", 1)]
+    for history, delivery in zip(histories, deliveries, strict=True):
+        assert history.delivery_status == delivery.status
+        assert [getattr(history, n) for n in names] == [getattr(delivery, n) for n in names]
+
+
+async def test_mail_job_uses_the_delivery_id_and_leaves_other_channels(database):
+    """履歴と配送の ID がずれても、スナップショットには履歴の ID を渡す。Webhook の行は、メールのジョブが取らない。"""
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    await _enqueue(settings, _pending(rule_id, notify_reason="cooldown"), _pending(rule_id, state="firing"))
+    histories, (delivery,) = await _history_and_deliveries(settings)
+    assert delivery.history_id == histories[1].id != delivery.id
+    now = utc_now()
+    async with session_scope(settings=settings) as session:
+        webhook = AlertDelivery(
+            history_id=histories[0].id, channel="webhook", destination="ops", status="pending", next_attempt_at=now,
+        )
+        session.add(webhook)
+        await session.flush()
+        session.add(AlertNotificationOutbox(
+            delivery_id=webhook.id, subject="s", body="b", notification={}, created_at=now, expires_at=now,
+            next_attempt_at=now,
+        ))
+    snapshot = AsyncMock()
+    with (
+        patch.object(outbox, "save_snapshot", new=snapshot),
+        patch.object(EmailChannel, "notify", new=AsyncMock(return_value=NotificationDeliveryOutcome("email", True))),
+    ):
+        summary = await deliver_notifications(settings)
+    assert (summary.succeeded, summary.failed) == (1, 0)
+    assert snapshot.await_args.kwargs["history_id"] == histories[1].id
+    async with session_scope(settings=settings) as session:
+        assert list(await session.scalars(select(AlertNotificationOutbox.delivery_id))) == [webhook.id]
+
+
+async def test_result_is_not_written_to_a_later_delivery(database):
+    """送信の間に履歴が消え、新しい通知が登録されても、前の結果を新しい配送に書かない（ID を使い回さない）。"""
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    await _enqueue(settings, _pending(rule_id))
+
+    async def replace_history(*args, **kwargs):
+        async with session_scope(settings=settings) as session:
+            await session.execute(text("DELETE FROM alert_history"))
+        await _enqueue(settings, _pending(rule_id, key="new"))
+        return NotificationDeliveryOutcome("email", True)
+
+    with patch.object(EmailChannel, "notify", side_effect=replace_history):
+        assert (await deliver_notifications(settings)).succeeded == 0
+    (history,), (delivery,) = await _history_and_deliveries(settings)
+    assert (history.context_key, history.delivery_status, delivery.status) == ("new", "pending", "pending")
+
+
+async def test_alert_uid_is_assigned_once_per_state_row(database):
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    async with session_scope(settings=settings) as session:
+        for key in ("a", "b", "quiet"):
+            session.add(AlertState(rule_id=rule_id, state="firing", context_key=key, fired_at=utc_now(), notify_seq=4))
+    await _enqueue(
+        settings, _pending(rule_id, key="a"), _pending(rule_id, key="b"),
+        _pending(rule_id, key="quiet", notify_reason="rate_limit"), _pending(rule_id, key="missing"),
+    )
+    async with session_scope(settings=settings) as session:
+        state = (await session.scalars(select(AlertState).where(AlertState.context_key == "a"))).one()
+        first = state.alert_uid
+        # 同じトランザクションで行を変えてから登録する（評価と同じ順）。版は増えた後の値になる。
+        await notify_rules.write_state(session, state, {"state": "resolved"})
+        await outbox.enqueue_notification(session, settings, _pending(rule_id, key="a"))
+    _, deliveries = await _history_and_deliveries(settings)
+    async with session_scope(settings=settings) as session:
+        uids = {
+            key: uid for key, uid in await session.execute(select(AlertState.context_key, AlertState.alert_uid))
+        }
+        versions = list(await session.scalars(select(AlertState.notify_seq).order_by(AlertState.context_key)))
+    assert first == uids["a"] and isinstance(uids["b"], uuid.UUID) and uids["a"] != uids["b"]
+    assert uids["quiet"] is None  # 配送を作らない登録では決めない。
+    assert [(d.alert_uid, d.sequence) for d in deliveries] == [
+        (uids["a"], 4), (uids["b"], 4), (None, None), (uids["a"], 5),
+    ]
+    assert versions == [5, 4, 4]  # alert_uid を入れるだけでは、版を進めない。
+    assert outbox.EMAIL_DESTINATION == notify_rules.EMAIL_TARGET
+
+
+async def test_alert_uid_race_keeps_the_first_value(database, monkeypatch):
+    """同じ行への 2 つの登録が、どちらも ID の無い行を読んだとき、先に確定した ID を両方が使う。"""
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    async with session_scope(settings=settings) as session:
+        session.add(AlertState(rule_id=rule_id, state="firing", context_key="event", fired_at=utc_now()))
+    original, pending = AsyncSession.execute, [True]
+
+    async def execute(self, statement, *args, **kwargs):
+        result = await original(self, statement, *args, **kwargs)
+        if pending and str(statement).startswith("SELECT alert_states.alert_uid"):
+            pending.clear()
+            async with session_scope(settings=settings) as other:
+                assert await outbox._alert_identity(other, _pending(rule_id)) != (None, 0)
+        return result
+
+    monkeypatch.setattr(AsyncSession, "execute", execute)
+    async with session_scope(settings=settings) as session:
+        alert_uid, _ = await outbox._alert_identity(session, _pending(rule_id))
+    assert not pending
+    async with session_scope(settings=settings) as session:
+        assert alert_uid == await session.scalar(select(AlertState.alert_uid)) is not None
+
+
+async def test_retention_deletes_deliveries_with_their_history(database):
+    settings, _ = database
+    settings.alert_history_retention_days = 1
+    rule_id = await _new_rule(settings)
+    await _enqueue(settings, _pending(rule_id), _pending(rule_id, key="waiting"))
+    with patch.object(EmailChannel, "notify", new=AsyncMock(side_effect=[
+        NotificationDeliveryOutcome("email", True), TimeoutError("smtp down"),
+    ])):
+        await deliver_notifications(settings)
+    async with session_scope(settings=settings) as session:
+        for history in await session.scalars(select(AlertHistory)):
+            history.notified_at = utc_now() - timedelta(days=10)
+    async with session_scope(settings=settings) as session:
+        assert await purge_old_alert_history(session, settings=settings) == 1
+    histories, deliveries = await _history_and_deliveries(settings)
+    assert [h.context_key for h in histories] == ["waiting"]
+    assert [(d.history_id, d.status) for d in deliveries] == [(histories[0].id, "retrying")]
+    async with session_scope(settings=settings) as session:
+        await session.execute(text("DELETE FROM alert_history"))
+    async with session_scope(settings=settings) as session:
+        assert not list(await session.scalars(select(AlertDelivery.id)))
+        assert not list(await session.scalars(select(AlertNotificationOutbox.delivery_id)))
