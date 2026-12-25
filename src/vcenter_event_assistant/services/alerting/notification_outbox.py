@@ -11,12 +11,13 @@ from email.utils import make_msgid
 from email.message import EmailMessage
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.exc import StatementError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.alert_levels import alert_level_label_ja
 from vcenter_event_assistant.db.models import (
+    AlertDelivery,
     AlertHistory,
     AlertNotificationOutbox,
     AlertRule,
@@ -55,6 +56,10 @@ from vcenter_event_assistant.settings import Settings
 
 logger = logging.getLogger(__name__)
 _delivery_lock = asyncio.Lock()
+
+EMAIL_CHANNEL = "email"
+# 通知先の名前。``alert_states.open_targets`` と同じ（``notify_rules.EMAIL_TARGET``）。
+EMAIL_DESTINATION = "email"
 
 
 def utc_now() -> datetime:
@@ -271,6 +276,63 @@ def _given_target_values(pending: PendingAlertNotification) -> dict[str, Any]:
     return {name: value for name, value in alert_target_values(pending).items() if value is not None}
 
 
+async def _alert_identity(session: AsyncSession, pending: PendingAlertNotification) -> tuple[uuid.UUID | None, int | None]:
+    """受け側での対応付けと順（計画書 2.6）。状態の行の ``alert_uid`` と、今の版。行が無ければ None。
+
+    ``alert_uid`` は最初の 1 回だけ決める。同時に決めても、先に入った値を使う。版は進めない（同じ行を読んだ評価と
+    手動の解消を負かさない）。版を読むのは登録のときなので、行を変えたら、次に変える前に登録する。
+    """
+    row = (AlertState.rule_id == pending.rule_id, AlertState.context_key == pending.context_key)
+    found = (await session.execute(select(AlertState.alert_uid, AlertState.notify_seq).where(*row))).one_or_none()
+    if found is None:
+        return None, None
+    alert_uid, sequence = found
+    if alert_uid is None:
+        await session.execute(
+            update(AlertState)
+            .where(*row, AlertState.alert_uid.is_(None))
+            .values(alert_uid=uuid.uuid4())
+            .execution_options(synchronize_session=False)
+        )
+        alert_uid = await session.scalar(select(AlertState.alert_uid).where(*row))
+    return alert_uid, sequence
+
+
+def _write_history(history: AlertHistory, delivery: AlertDelivery) -> None:
+    """配送の今の値を、履歴の列へ写す。配送は 1 件だけなので、そのまま写す。
+
+    2 件以上のまとめと、同時に終わる配送の錠は PR E1b（計画書 2.5「履歴のまとめ」）。``notified_at`` は、試行の
+    開始が進める。
+    """
+    history.channel = (
+        "none" if delivery.status == "skipped" else "mock" if delivery.is_mock else delivery.channel
+    )
+    history.delivery_status = delivery.status
+    history.success = {"succeeded": True, "failed": False, "retrying": False}.get(delivery.status)
+    history.attempt_count = delivery.attempt_count
+    history.last_attempt_at = delivery.last_attempt_at
+    history.next_attempt_at = delivery.next_attempt_at
+    history.error_message = delivery.error_message
+
+
+def _finish(delivery: AlertDelivery, status: str, error_message: str | None) -> None:
+    """これ以上送らない結果にする。"""
+    delivery.status = status
+    delivery.error_message = error_message
+    delivery.next_attempt_at = None
+
+
+def _check_email_headers(settings: Settings, subject: str) -> None:
+    """Reject malformed header values before committing a permanently undeliverable intent."""
+    probe = EmailMessage()
+    for key, value in (
+        ("Subject", subject),
+        ("From", settings.alert_email_from),
+        ("To", settings.alert_email_to or "(unset)"),
+    ):
+        probe[key] = value
+
+
 async def enqueue_notification(
     session: AsyncSession, settings: Settings, pending: PendingAlertNotification
 ) -> None:
@@ -303,14 +365,26 @@ async def enqueue_notification(
         history.next_attempt_at = None
         await session.flush()
         return
+    await session.flush()
+    alert_uid, sequence = await _alert_identity(session, pending)
+    delivery = AlertDelivery(
+        history_id=history.id,
+        channel=EMAIL_CHANNEL,
+        is_mock=settings.mock_mode,
+        destination=EMAIL_DESTINATION,
+        alert_uid=alert_uid,
+        sequence=sequence,
+        status="pending",
+        attempt_count=0,
+        next_attempt_at=now,
+    )
+    session.add(delivery)
     if not settings.mock_mode and (
         not settings.smtp_host or not settings.alert_email_to
     ):
         missing = "SMTP_HOST" if not settings.smtp_host else "ALERT_EMAIL_TO"
-        history.channel = "none"
-        history.delivery_status = "skipped"
-        history.next_attempt_at = None
-        history.error_message = f"smtp not configured: {missing} is not set"
+        _finish(delivery, "skipped", f"smtp not configured: {missing} is not set")
+        _write_history(history, delivery)
         logger.warning("%s is not set. Skipping email notification.", missing)
         # Automatic incident evidence must still exist when email is disabled.
         await session.flush()
@@ -329,32 +403,32 @@ async def enqueue_notification(
         **_given_target_values(pending),
         **pending.extra_context,
     }
-    try:
-        subject, body = NotificationRenderer(settings).render(rule, state, context)
-        # Reject malformed header values before committing a permanently undeliverable intent.
-        probe = EmailMessage()
-        for key, value in (
-            ("Subject", subject),
-            ("From", settings.alert_email_from),
-            ("To", settings.alert_email_to or "(unset)"),
-        ):
-            probe[key] = value
-    except Exception as exc:
-        history.success = False
-        history.delivery_status = "failed"
-        history.error_message = f"notification rendering failed: {exc}"
-        history.next_attempt_at = None
+
+    def fail(exc: Exception) -> None:
+        # 履歴に出る文とログは、本文の失敗とヘッダーの失敗で同じ（配送の表を足す前と変えない）。
+        _finish(delivery, "failed", f"notification rendering failed: {exc}")
+        _write_history(history, delivery)
         logger.exception(
             "Alert rendering failed rule_id=%s context_key=%s",
             pending.rule_id,
             pending.context_key,
         )
+
+    try:
+        subject, body = NotificationRenderer(settings).render(rule, state, context)
+    except Exception as exc:
+        fail(exc)  # 本文はどの配送も使うので、すべての配送が失敗になる。
+        return
+    try:
+        _check_email_headers(settings, subject)
+    except Exception as exc:
+        fail(exc)  # メールの配送だけの失敗。
         return
 
     await session.flush()
     session.add(
         AlertNotificationOutbox(
-            history_id=history.id,
+            delivery_id=delivery.id,
             subject=subject,
             body=body,
             from_address=settings.alert_email_from,
@@ -426,36 +500,57 @@ class DeliverySummary:
     skipped: int = 0
 
 
-async def _deliver_one(history_id: int, settings: Settings) -> str | None:
+async def _load_delivery(
+    session: AsyncSession, delivery_id: int
+) -> tuple[AlertHistory, AlertDelivery, AlertNotificationOutbox] | None:
+    """履歴・配送・送信待ちの行。どれかが消えていれば None（履歴かルールの削除は、送信待ちを取り消す）。
+
+    書く前に、履歴の行の錠を取る。履歴の削除は「履歴 → CASCADE で配送」の順に錠を取るので、flush の順
+    （配送 → 履歴）に任せると、PostgreSQL でデッドロックする。SQLite は書き手が 1 つで、``FOR UPDATE`` は無視される。
+    """
+    history = await session.scalar(
+        select(AlertHistory)
+        .join(AlertDelivery, AlertDelivery.history_id == AlertHistory.id)
+        .where(AlertDelivery.id == delivery_id)
+        .with_for_update(of=AlertHistory)
+    )
+    delivery = await session.get(AlertDelivery, delivery_id)
+    row = await session.get(AlertNotificationOutbox, delivery_id)
+    if history is None or delivery is None or row is None:
+        return None
+    return history, delivery, row
+
+
+async def _deliver_one(delivery_id: int, settings: Settings) -> str | None:
     now = utc_now()
     async with session_scope(settings=settings) as session:
-        row = await session.get(AlertNotificationOutbox, history_id)
-        history = await session.get(AlertHistory, history_id)
-        if row is None or history is None:
+        loaded = await _load_delivery(session, delivery_id)
+        if loaded is None:
             return None  # Explicit history/rule deletion cancels queued delivery.
+        history, delivery, row = loaded
         if as_utc(row.expires_at) <= now:
-            history.success = False
-            history.delivery_status = "failed"
-            history.error_message = f"retry deadline exceeded: {history.error_message or 'delivery not completed'}"
-            history.next_attempt_at = None
+            reason = delivery.error_message or "delivery not completed"
+            _finish(delivery, "failed", f"retry deadline exceeded: {reason}")
+            _write_history(history, delivery)
             await session.delete(row)
             return "failed"
         if as_utc(row.next_attempt_at) > now:
             return None
-        history.attempt_count = (history.attempt_count or 0) + 1
-        first_attempt = history.attempt_count == 1
-        history.last_attempt_at = now
-        history.notified_at = now
+        delivery.attempt_count += 1
+        delivery.last_attempt_at = now
         row.next_attempt_at = min(
-            now + timedelta(seconds=retry_delay(settings, history.attempt_count)),
+            now + timedelta(seconds=retry_delay(settings, delivery.attempt_count)),
             as_utc(row.expires_at),
         )
-        history.next_attempt_at = row.next_attempt_at
-        attempt = history.attempt_count
-        is_mock = history.channel == "mock"
+        delivery.next_attempt_at = row.next_attempt_at
+        _write_history(history, delivery)
+        history.notified_at = now
+        history_id = history.id
+        attempt = delivery.attempt_count
+        is_mock = delivery.is_mock
 
     pending = pending_from_outbox(row)
-    if first_attempt:
+    if attempt == 1:
         try:
             async with session_scope(settings=settings) as session:
                 snapshot_settings = settings.model_copy(
@@ -478,7 +573,7 @@ async def _deliver_one(history_id: int, settings: Settings) -> str | None:
 
     # Recheck cancellation by deletion after snapshot work and before SMTP begins.
     async with session_scope(settings=settings) as session:
-        if await session.get(AlertNotificationOutbox, history_id) is None:
+        if await session.get(AlertNotificationOutbox, delivery_id) is None:
             return None
     rule, state = notification_models(pending)
     try:
@@ -501,35 +596,32 @@ async def _deliver_one(history_id: int, settings: Settings) -> str | None:
             )
     except Exception as exc:
         outcome = NotificationDeliveryOutcome(
-            channel="email", success=False, error_message=str(exc)
+            channel=EMAIL_CHANNEL, success=False, error_message=str(exc)
         )
 
     finished = utc_now()
     async with session_scope(settings=settings) as session:
-        current = await session.get(AlertNotificationOutbox, history_id)
-        history = await session.get(AlertHistory, history_id)
-        if current is None or history is None:
+        loaded = await _load_delivery(session, delivery_id)
+        if loaded is None:
             return None  # A send already begun cannot be recalled by deletion.
-        history.channel = outcome.channel
-        history.success = outcome.success
-        history.error_message = outcome.error_message
+        history, delivery, current = loaded
         if outcome.success is True:
-            status = "succeeded"
+            _finish(delivery, "succeeded", outcome.error_message)
         elif outcome.success is None:
-            status = "skipped"
+            _finish(delivery, "skipped", outcome.error_message)
         elif finished >= as_utc(current.expires_at):
-            status = "failed"
-            history.error_message = f"retry deadline exceeded: {outcome.error_message}"
+            _finish(delivery, "failed", f"retry deadline exceeded: {outcome.error_message}")
         else:
-            status = "retrying"
+            delivery.status = "retrying"
+            delivery.error_message = outcome.error_message
             current.next_attempt_at = min(
                 finished + timedelta(seconds=retry_delay(settings, attempt)),
                 as_utc(current.expires_at),
             )
-            history.next_attempt_at = current.next_attempt_at
-        history.delivery_status = status
+            delivery.next_attempt_at = current.next_attempt_at
+        _write_history(history, delivery)
+        status = delivery.status
         if status != "retrying":
-            history.next_attempt_at = None
             await session.delete(current)
     logger.info(
         "alert delivery history_id=%s rule_id=%s attempt=%s status=%s",
@@ -541,6 +633,13 @@ async def _deliver_one(history_id: int, settings: Settings) -> str | None:
     return status
 
 
+# メールのジョブが取る行（モックを含む）。Webhook は別のジョブが送る（PR E2b）。
+# 終わった配送は保持期間だけ残って増えるので、送信待ちの行ごとに主キーで引く形にする。
+_EMAIL_ONLY = exists().where(
+    AlertDelivery.id == AlertNotificationOutbox.delivery_id, AlertDelivery.channel == EMAIL_CHANNEL
+)
+
+
 async def deliver_notifications(settings: Settings) -> DeliverySummary:
     """Serial dispatch; a cancelled SMTP thread finishes before releasing the lock."""
     summary = DeliverySummary()
@@ -549,11 +648,12 @@ async def deliver_notifications(settings: Settings) -> DeliverySummary:
     async with _delivery_lock:
         now = utc_now()
         async with session_scope(settings=settings) as session:
-            ids = list(
+            due = list(
                 (
-                    await session.scalars(
-                        select(AlertNotificationOutbox.history_id)
+                    await session.execute(
+                        select(AlertNotificationOutbox.delivery_id, AlertNotificationOutbox.history_id)
                         .where(
+                            _EMAIL_ONLY,
                             or_(
                                 AlertNotificationOutbox.next_attempt_at <= now,
                                 AlertNotificationOutbox.expires_at <= now,
@@ -561,14 +661,14 @@ async def deliver_notifications(settings: Settings) -> DeliverySummary:
                         )
                         .order_by(
                             AlertNotificationOutbox.created_at,
-                            AlertNotificationOutbox.history_id,
+                            AlertNotificationOutbox.delivery_id,
                         )
                         .limit(settings.alert_delivery_batch_size)
                     )
                 ).all()
             )
-        for history_id in ids:
-            task = asyncio.create_task(_deliver_one(history_id, settings))
+        for delivery_id, history_id in due:
+            task = asyncio.create_task(_deliver_one(delivery_id, settings))
             try:
                 result = await asyncio.shield(task)
                 if result is not None:
@@ -591,9 +691,9 @@ async def deliver_notifications(settings: Settings) -> DeliverySummary:
             count, oldest = (
                 await session.execute(
                     select(
-                        func.count(AlertNotificationOutbox.history_id),
+                        func.count(AlertNotificationOutbox.delivery_id),
                         func.min(AlertNotificationOutbox.created_at),
-                    )
+                    ).where(_EMAIL_ONLY)
                 )
             ).one()
         age = max(0, (utc_now() - as_utc(oldest)).total_seconds()) if oldest else 0
