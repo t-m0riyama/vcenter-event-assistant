@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, null, or_, select, text, update
+from sqlalchemy import exists, delete, null, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,7 +21,9 @@ from vcenter_event_assistant.collectors.events import fetch_events_blocking
 from vcenter_event_assistant.collectors.perf import sample_hosts_blocking
 from vcenter_event_assistant.db.models import (
     AlertEvidenceCapture,
+    AlertDelivery,
     AlertHistory,
+    AlertNotificationOutbox,
     AlertState,
     DigestRecord,
     EventEntity,
@@ -340,15 +342,23 @@ async def purge_old_metrics(session: AsyncSession, *, settings: Settings) -> int
 
 
 async def purge_old_alert_history(session: AsyncSession, *, settings: Settings) -> int:
-    """保持期間を超えた通知履歴行を削除する。"""
+    """保持期間を超えた通知履歴行を削除する。
+
+    まとめの列が終わった値でも、送信待ちの配送が 1 つでも残る履歴は消さない（消すと、送信待ちも CASCADE で消える）。
+    """
     days = settings.alert_history_retention_days
     if days <= 0:
         return 0
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    res = await session.execute(delete(AlertHistory).where(
+    statement = delete(AlertHistory).where(
         AlertHistory.notified_at < cutoff,
         AlertHistory.delivery_status.notin_(["pending", "retrying"]),
-    ))
+        ~exists().where(
+            AlertDelivery.history_id == AlertHistory.id, AlertNotificationOutbox.delivery_id == AlertDelivery.id,
+        ),
+    )
+    # 既定では、EXISTS のある条件だと RETURNING で消した ID を全部読み、読み込んだ行と合わせる。ここでは要らない。
+    res = await session.execute(statement.execution_options(synchronize_session=False))
     return res.rowcount or 0
 
 

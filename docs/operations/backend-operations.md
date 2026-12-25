@@ -1286,6 +1286,7 @@ PostgreSQL 16 での埋め戻しは 1 回 50,000 行で 20.9〜21.8 秒だった
 データを書き換えるマイグレーションも、終わるまでアプリは起動しない:
 
 - `b5c6d7e8f9a0`（指標名 `host.disk.usage_pct` を `host.disk.usage_kbps` に付け替える）: `metric_samples` のうち、この指標の行だけを UPDATE する。所要時間は計測していない。行数は `SELECT count(*) FROM metric_samples WHERE metric_key = 'host.disk.usage_pct'` で確かめられる
+- `a576e2b3c4d5`（`alert_history` の列の追加 1 つと、まだ試みていない送信待ちを除く全部の行の UPDATE、Issue #576 の PR E1b）: `alert_history` 20 万行のとき、SQLite で 0.4 秒、PostgreSQL 16 で 1.9 秒
 
 ### 5.5 ロールバック手順（最小）
 
@@ -1313,6 +1314,7 @@ UPDATE incident_entries SET kind = 'note' WHERE kind = 'llm';
   - 通知先ごとの配送の結果と、アラートの対応付けの ID（`alert_states.alert_uid`）。もう一度更新すると、ID は新しい値になる。通知履歴の行は残る。
   - メールのほかの通知先への送信待ち（この版では作られない）。それだけが残っていた履歴は、「失敗」（理由「版を戻したため」）になる。
 - 更新の前のバックアップを復元すると、更新の後のデータがすべて失われる。バックアップを取った時点で送信待ちだったメールは、その後に送っていても、期限（既定 24 時間）の内ならもう一度送る。
+- 続く移行 `a576e2b3c4d5`（PR E1b）は、`alert_history` に列 `snapshot_claimed_at` を 1 つ足し、まだ試みていない送信待ちを除く全部の行に値を入れる。戻すときは、上の `downgrade` がこの列も消す。失われる通知やスナップショットは無い。
 
 ログの型を付ける前のコードが稼働を続けている間に取り込んだログには、型のキーが入らない。
 移行済みの DB で新しいコードを稼働させると、定期ジョブが追いついて型を付ける。

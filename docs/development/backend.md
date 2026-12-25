@@ -118,7 +118,7 @@
 
 #### 対象と通知の規則の列
 
-イベントのスコアの対象ごとの鍵・状態のアラート・平常との比較（Issue #576 の ②③④）のために、移行 `a576b1c2d3e4` で足した列。**使うのは、対象ごとの `event_score` のルール（`config.key_by: "entity"`。PR B2b）と、[状態のアラート](#状態のアラートentity_state)（`entity_state`。PR C1b）、[平常との比較のアラート](#平常との比較のアラートbaseline_unusual)（`baseline_unusual`。PR D1）だけ。** ほかのルールは、`registered_at` のほかは使わない（NULL のまま。`notify_seq` は 0 のまま）。使い方の正本は、計画書 [`2026-12-22-alert-conditions-and-webhook.md`](../plans/2026-12-22-alert-conditions-and-webhook.md) の 2.2 と 2.6。
+イベントのスコアの対象ごとの鍵・状態のアラート・平常との比較（Issue #576 の ②③④）のために、移行 `a576b1c2d3e4` で足した列。**使うのは、対象ごとの `event_score` のルール（`config.key_by: "entity"`。PR B2b）と、[状態のアラート](#状態のアラートentity_state)（`entity_state`。PR C1b）、[平常との比較のアラート](#平常との比較のアラートbaseline_unusual)（`baseline_unusual`。PR D1）だけ。** ほかのルールは、`registered_at`・`alert_uid`・`snapshot_claimed_at` のほかは使わない（NULL のまま。`notify_seq` は 0 のまま）。使い方の正本は、計画書 [`2026-12-22-alert-conditions-and-webhook.md`](../plans/2026-12-22-alert-conditions-and-webhook.md) の 2.2 と 2.6。
 
 | 表 | 列 | 意味 |
 |---|---|---|
@@ -129,6 +129,7 @@
 | `alert_states` | `alert_uid` | 受け側が発火と回復を対応付ける ID（移行 `a576e1b2c3d4`）。どの種類でも、最初に配送を登録したときに 1 回だけ入れる。それまでは NULL |
 | `alert_history` | `registered_at` | 通知を登録した時刻。どの種類でも登録のときに入れ、配信のやり直しでは変えない。列を足す前の行は NULL |
 | `alert_history` | `notify_reason` | 知らせなかった理由など。NULL は普通の通知 |
+| `alert_history` | `snapshot_claimed_at` | 自動のスナップショットと材料を作る番を取った時刻（移行 `a576e2b3c4d5`）。どの種類でも、最初の試行の開始か、送らずに作る登録のときに 1 回だけ入れる。それまでは NULL で、この版で登録した `notify_reason` のある通知でも NULL のまま。移行の前に終わった行には、理由があっても値が入っている。API には出さない |
 
 - **鍵:** `alert_eval_common.entity_condition_context_key()` で作る。形は `{vcenter_id}:{moid}:{条件}` で、moid と条件の中の `%` を `%25` に、`:` を `%3A` に替える。512 文字を超えたら、vCenter の ID より後ろの全体を `%h` と SHA-256 の 16 進に替える。元に戻せないので鍵は分解せず、対象は列から読む（`parse_metric_context_key`・`parse_event_pattern_context_key` に渡さない）。今の 3 種類の鍵は変えていない。
 - **配送に渡す経路:** 評価が `AlertState` の行の列に値を入れれば、`AlertEvaluationDeps.queue_notify()` と手動の解消が `PendingAlertNotification` に写し、`enqueue_notification()` が `alert_history` の列・描画の変数・送信待ちの JSON に入れる。JSON と描画の変数には、値のある項目だけを入れる。読み戻す `pending_from_outbox()` は `payload.get` を使う（更新の前に作った送信待ちの行と、今の種類の行にはキーが無い）。
@@ -156,7 +157,11 @@
   - `alert_deliveries`: 履歴 1 行に、通知先ごとに 1 行。結果が決まった後も残り、履歴を消すと消える。`channel` は `email`・`webhook`、`destination` は通知先の名前（メールは `email`。宛先や URL は入れない）、`status` は履歴の `delivery_status` と同じ値。`notify_reason` のある履歴と、表を作る前に終わった履歴には無い。
   - `alert_delivery_outbox`: 送信待ち（主キーは `delivery_id`。クラスは `AlertNotificationOutbox`）。件名・本文・宛先・送信待ちの JSON を持ち、結果が決まったら消す。
   - `is_mock` は登録したときのモードで決め、後で変えない。モックかどうかは、履歴の `channel` ではなくこの列で判定する。
-  - 再送・期限切れ・結果は配送の行に書き、`_write_history()` が履歴の列に写す。履歴の `delivery_status`・`attempt_count` などを直接書かない。
+  - 再送・期限切れ・結果は配送の行に書き、履歴の列には、同じ履歴の配送の全部から計算したまとめを入れる（PR E1b。`_write_history()`）。配送が 1 つならその値のまま、2 つ以上なら `channel` は `multiple` で、計算は計画書 2.5 の表のとおり。履歴の `delivery_status`・`attempt_count` などを直接書かない。
+  - 配送を書くトランザクションは、`_load_delivery()`（履歴の行の錠を取ってから読む）→ 配送の行を変える → `_update_history()`（配送を全部読み直して、まとめを書く）の順にする。錠より前に履歴や配送を読まない。履歴の削除も履歴から先に錠を取るので、逆の順にするとデッドロックする。
+  - 自動のスナップショットと発火時の材料は、`_claim_snapshot()` が真を返した処理（`alert_history.snapshot_claimed_at` を NULL から変えた処理）だけが作る。錠を取った後に読んだ値で決め、まとめと同じ 1 回の UPDATE で書く。
+  - 配送を書くトランザクションの中で、履歴の行を 2 回 UPDATE しない。PostgreSQL では 2 回目に外部キーの確認が走ってルールの行の錠を取り、ルールの削除とデッドロックする。
+  - 保持期間の削除（`purge_old_alert_history()`）は、まとめが終わった値でも、送信待ちの行が残る履歴を消さない。
   - `alert_uid`・`sequence` は、登録したときの `alert_states` の `alert_uid` と `notify_seq`。API には出さない。
 - **古い状態の行の削除:** 保持期間のジョブの `purge_old_alert_states()`。`vcenter_id` が NULL でなく、`resolved`・`stale`・`pending` で、行の時刻（`fired_at`・`resolved_at`・`last_notified_at`・`last_judged_at`・`candidate_since`）がどれも `ALERT_HISTORY_RETENTION_DAYS` より古いものを消す。評価の窓（`ALERT_EVENT_EVAL_LOOKBACK_HOURS`）のほうが長ければ、窓を使う。0 なら消さない。
 - **`stale` の理由:** テンプレートの変数 `stale_reason`。渡さなければ `metric data is outdated`。メトリクスでない種類は `extra_context` で渡す。

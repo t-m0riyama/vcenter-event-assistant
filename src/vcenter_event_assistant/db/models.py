@@ -1204,7 +1204,8 @@ class AlertHistory(Base):
             ctx.get_current_parameters().get("notified_at") or datetime.now(timezone.utc)
         ),
     )
-    channel: Mapped[str] = mapped_column(String(64))  # email / mock / none
+    # email / mock / none。配送が 2 つ以上なら multiple（計画書 2.5「履歴のまとめ」。今の本体は 1 つしか作らない）。
+    channel: Mapped[str] = mapped_column(String(64))
     success: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
@@ -1228,6 +1229,9 @@ class AlertHistory(Base):
     registered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # 知らせなかった理由など。NULL は普通の通知（同 2.6）。
     notify_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # スナップショットと発火時の材料を作る番を取った時刻。NULL から変えた処理だけが作る（同 2.5）。取った後に止まると
+    # 作られない。作らない状態（回復など）の履歴でも、最初の試行で入る。
+    snapshot_claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     rule: Mapped["AlertRule"] = relationship(back_populates="history")
 
