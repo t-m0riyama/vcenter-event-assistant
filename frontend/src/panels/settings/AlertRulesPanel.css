@@ -233,3 +233,57 @@
   margin: var(--spacing-1) 0 0;
   padding-inline-start: var(--spacing-4);
 }
+
+/* 平常との比較のルールの除く種別（Issue #576）。種別の名前が長いので、行の幅を使う。 */
+.alert-rule-baseline {
+  grid-column: 1 / -1;
+  min-inline-size: 0;
+  margin-block-end: var(--spacing-2);
+}
+
+.alert-rule-baseline label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-1);
+  min-inline-size: 0;
+}
+
+.alert-rule-baseline textarea {
+  font-family: inherit;
+  resize: vertical;
+}
+
+.alert-rule-baseline .hint {
+  margin: 0;
+  overflow-wrap: anywhere; /* 長い種別の名前が、狭い幅ではみ出さないように */
+}
+
+/* 保存すると起きることの注意。 */
+.alert-rule-baseline .alert-rule-baseline__adding {
+  color: var(--color-warning-text);
+}
+
+.alert-rule-baseline__add {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--spacing-2);
+  max-inline-size: 720px;
+}
+
+.alert-rule-baseline__add label {
+  flex: 1;
+}
+
+.alert-rule-baseline__add .btn {
+  flex-shrink: 0;
+}
+
+.alert-rule-baseline summary {
+  cursor: pointer;
+  inline-size: fit-content;
+}
+
+.alert-rule-baseline details ul {
+  margin: var(--spacing-1) 0 0;
+  padding-inline-start: var(--spacing-4);
+}

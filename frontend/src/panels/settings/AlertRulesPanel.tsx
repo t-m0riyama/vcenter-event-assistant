@@ -13,6 +13,7 @@ import { useAuth } from '../../auth/useAuth'
 import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { useFieldErrors, type FieldErrors } from '../../hooks/useFieldErrors'
 import { timeoutSignal } from '../../utils/abortSignals'
+import { asArray } from '../../utils/asArray'
 import { toErrorMessage } from '../../utils/errors'
 import {
   formatAlertRulesFileParseError,
@@ -52,6 +53,19 @@ import {
   type EditDraft,
 } from './alertRuleDrafts'
 import { SEVERITY_LABELS } from '../../events/severityLabels'
+import { AlertRuleBaselineFields } from './AlertRuleBaselineFields'
+import {
+  BASELINE_FIELD_LABELS,
+  BASELINE_FIELDS,
+  baselineErrors,
+  baselineServerErrors,
+  baselineSummary,
+  dropUnusableExcludedTypes,
+  sameExcludedTypes,
+  setExcludedTypes,
+  type BaselineField,
+  type BaselineValues,
+} from './alertRuleBaseline'
 import { AlertRuleDurationFields } from './AlertRuleDurationFields'
 import {
   DURATION_FIELDS,
@@ -100,15 +114,9 @@ const RULE_TYPE_LABELS: Record<AlertRuleType, string> = {
   baseline_unusual: BASELINE_RULE_TYPE_LABEL,
 }
 
-/** 画面で追加できる種類。平常との比較（Issue #576）の設定の欄はまだ無いので、出さない（名前・レベル・有効だけを変えられる）。 */
-type AddableRuleType = Exclude<AlertRuleType, 'baseline_unusual'>
-const ADDABLE_RULE_TYPES: readonly AddableRuleType[] = ['event_score', 'metric_threshold', 'event_pattern', 'entity_state']
-
-/** 平常との比較のルールの条件。 */
-function baselineSummary(excluded: unknown): string {
-  const count = Array.isArray(excluded) ? excluded.length : 0
-  return `平常より多いイベント種別${count > 0 ? `（除く種別 ${count} 件）` : ''}`
-}
+/** 追加のフォームのタイプの並び。 */
+const RULE_TYPES: readonly AlertRuleType[] = ['event_score', 'metric_threshold', 'event_pattern', 'entity_state', 'baseline_unusual']
+const EVENT_TYPE_OPTIONS_ID = 'alert-event-type-options'
 
 function PatternSelection({ catalog, selected, ruleName, disabled, onChange }: {
   catalog: ReadonlyMap<string, string>
@@ -176,11 +184,11 @@ function GroupingSelect({ value, ruleName, disabled, onChange }: {
   )
 }
 
-/** サーバーの 422 の理由を結び付ける欄（続いた時間の条件と、状態と期限の条件）。 */
-const CONFIG_FIELDS = [...DURATION_FIELDS, ...STATE_FIELDS] as const
-type ConfigField = DurationField | StateField
-type ConfigValues = DurationTexts & StateValues
-const CONFIG_FIELD_LABELS: Record<ConfigField, string> = { ...DURATION_LABELS, ...STATE_FIELD_LABELS }
+/** サーバーの 422 の理由を結び付ける欄（続いた時間の条件、状態と期限の条件、除く種別）。 */
+const CONFIG_FIELDS = [...DURATION_FIELDS, ...STATE_FIELDS, ...BASELINE_FIELDS] as const
+type ConfigField = DurationField | StateField | BaselineField
+type ConfigValues = DurationTexts & StateValues & BaselineValues
+const CONFIG_FIELD_LABELS: Record<ConfigField, string> = { ...DURATION_LABELS, ...STATE_FIELD_LABELS, ...BASELINE_FIELD_LABELS }
 const NO_STATE: StateValues = { conditions: [], expiry_days: '', sensor_level: 'red' }
 
 const ADD_FIELDS = ['name', 'metric_key', 'cooldown', 'threshold', ...CONFIG_FIELDS] as const
@@ -195,12 +203,14 @@ function validateAlertRuleAdd(input: {
   cooldown: number
   durations: DurationTexts
   states: StateValues
+  excludedTypes: string
 }): FieldErrors<AddField> {
   const errors: FieldErrors<AddField> = {}
   if (input.name.trim() === '') errors.name = 'ルール名を入力してください。'
   else if (input.name.trim().length > 255) errors.name = 'ルール名は 255 文字以内で入力してください。'
   if (input.type === 'metric_threshold' && input.metricKey.trim() === '') errors.metric_key = 'メトリクスキーを入力してください。'
   if (input.type === 'entity_state') return Object.assign(errors, stateErrors(input.states))
+  if (input.type === 'baseline_unusual') return Object.assign(errors, baselineErrors({ exclude_event_types: input.excludedTypes }))
   if (input.type === 'event_pattern') {
     if (!Number.isInteger(input.cooldown) || input.cooldown < 1) errors.cooldown = '再通知間隔は 1 以上の整数（分）で入力してください。'
   } else if (!Number.isFinite(input.threshold)) {
@@ -215,11 +225,11 @@ function validateAlertRuleAdd(input: {
 /** サーバーの理由を出してよいか（送った値のままか）。 */
 const sameConfigValues = (left: ConfigValues, right: ConfigValues) => (
   DURATION_FIELDS.every((field) => left[field] === right[field])
-  && left.expiry_days === right.expiry_days && left.sensor_level === right.sensor_level && samePatternIds(left.conditions, right.conditions)
+  && left.exclude_event_types === right.exclude_event_types && left.expiry_days === right.expiry_days && left.sensor_level === right.sensor_level && samePatternIds(left.conditions, right.conditions)
 )
 
 const configServerErrors = (error: unknown, values: ConfigValues): FieldErrors<ConfigField> | null => (
-  durationServerErrors(error, values) ?? stateServerErrors(error)
+  durationServerErrors(error, values) ?? stateServerErrors(error) ?? baselineServerErrors(error)
 )
 
 /** 再通知間隔の補足（`title` と読み上げ）。間隔を数える単位は、種類と分け方で違う。 */
@@ -279,7 +289,7 @@ export function AlertRulesPanel({
   })
 
   const [newName, setNewName] = useState('')
-  const [newType, setNewType] = useState<AddableRuleType>('event_score')
+  const [newType, setNewType] = useState<AlertRuleType>('event_score')
   const [newAlertLevel, setNewAlertLevel] = useState<AlertLevel>('warning')
   const [newThreshold, setNewThreshold] = useState(60)
   const [newPatternIds, setNewPatternIds] = useState<string[]>([])
@@ -289,13 +299,14 @@ export function AlertRulesPanel({
   const [newCaptureEvidence, setNewCaptureEvidence] = useState(false)
   const [newDurations, setNewDurations] = useState<DurationTexts>({ for_minutes: '', resolve_minutes: '' })
   const [newStates, setNewStates] = useState<StateValues>(NO_STATE)
+  const [newExcludedTypes, setNewExcludedTypes] = useState('')
   /** 追加でサーバーが断った条件（`addErrors` の理由を付ける条件）。 */
   const [addRejected, setAddRejected] = useState<string[]>([])
   /** 今の追加の欄の値（応答を待つ間に変わったかを確かめる）。 */
-  const latestAdd = useRef({ type: newType, values: { ...newDurations, ...newStates } })
+  const latestAdd = useRef({ type: newType, values: { ...newDurations, ...newStates, exclude_event_types: newExcludedTypes } })
   useEffect(() => {
-    latestAdd.current = { type: newType, values: { ...newDurations, ...newStates } }
-  }, [newType, newDurations, newStates])
+    latestAdd.current = { type: newType, values: { ...newDurations, ...newStates, exclude_event_types: newExcludedTypes } }
+  }, [newType, newDurations, newStates, newExcludedTypes])
   const [adding, setAdding] = useState(false)
   const addForm = useRef<HTMLFormElement>(null)
   /** 行の保存で受けた、欄の理由にできる 422。送った値のままの間だけ出す（直せば消える）。 */
@@ -306,6 +317,9 @@ export function AlertRulesPanel({
   const [patterns, setPatterns] = useState<EventPattern[]>([])
   const [patternLoadFailed, setPatternLoadFailed] = useState(false)
   const needsPatterns = newType === 'event_pattern' || rules.some((rule) => rule.rule_type === 'event_pattern')
+  /** 記録のあるイベントの種別（除く種別の候補）。読めなければ候補を出さない（手では書ける）。 */
+  const [eventTypes, setEventTypes] = useState<string[]>([])
+  const needsEventTypes = canEdit && (newType === 'baseline_unusual' || rules.some((rule) => rule.rule_type === 'baseline_unusual'))
   const patternTitles = new Map(patterns.map(({ id, title }) => [id, title]))
   const [newMetricKey, setNewMetricKey] = useState<string>(DEFAULT_ALERT_METRIC_KEY)
   /** 行ごとの編集中の値（持ち方と、読み直したときの比べ方は `alertRuleDrafts.ts`）。 */
@@ -339,6 +353,18 @@ export function AlertRulesPanel({
       })
     return () => { live = false }
   }, [needsPatterns])
+
+  useEffect(() => {
+    if (!needsEventTypes) return
+    let live = true
+    // 500 は API の上限（新しく起きた順）。
+    void apiGet<{ event_types?: unknown }>('/api/events/event-types?limit=500')
+      .then((data) => {
+        if (live) setEventTypes(asArray<unknown>(data.event_types).filter((type) => typeof type === 'string'))
+      })
+      .catch(() => undefined)
+    return () => { live = false }
+  }, [needsEventTypes])
 
   const {
     overwriteExisting, setOverwriteExisting,
@@ -388,10 +414,11 @@ export function AlertRulesPanel({
       cooldown: newCooldown,
       durations: newDurations,
       states: newStates,
+      excludedTypes: newExcludedTypes,
     })
     if (addErrors.show(errors)) return
     setAdding(true)
-    const sent: ConfigValues = { ...newDurations, ...newStates }
+    const sent: ConfigValues = { ...newDurations, ...newStates, exclude_event_types: newExcludedTypes }
     const unchanged = () => latestAdd.current.type === newType && sameConfigValues(latestAdd.current.values, sent)
     try {
       let config: AlertRuleDraftSource['config']
@@ -412,6 +439,9 @@ export function AlertRulesPanel({
           break
         case 'entity_state':
           config = setStateConfig({}, newStates)
+          break
+        case 'baseline_unusual':
+          config = setExcludedTypes({}, newExcludedTypes)
           break
       }
       // 入れたときだけ送る（既定はオフ。送らなければ今までのルールと同じ設定）。
@@ -434,6 +464,7 @@ export function AlertRulesPanel({
       setNewCaptureEvidence((current) => (current === newCaptureEvidence ? false : current))
       setNewDurations((current) => (current === newDurations ? { for_minutes: '', resolve_minutes: '' } : current))
       setNewStates((current) => (current === newStates ? NO_STATE : current))
+      setNewExcludedTypes((current) => (current === newExcludedTypes ? '' : current))
       fetchRules()
     } catch (e) {
       const errors = configServerErrors(e, sent)
@@ -512,13 +543,12 @@ export function AlertRulesPanel({
     if (draft.name.trim() !== rule.name) return true
     if (draft.alert_level !== rule.alert_level) return true
     if (draft.is_enabled !== rule.is_enabled) return true
-    // 設定の欄を出さない種類（設定は送らない）。
-    if (rule.rule_type === 'baseline_unusual') return false
     if (rule.rule_type === 'event_pattern' && !samePatternIds(rule.config.pattern_ids ?? [], draft.pattern_ids)) return true
     if (rule.rule_type === 'event_pattern' && groupingOf(rule.config) !== draft.grouping) return true
     if (rule.rule_type === 'event_score' && keyByOf(rule) !== draft.key_by) return true
     if (capturesEvidence(rule.config) !== draft.capture_evidence) return true
     if (rule.rule_type === 'entity_state') return !sameStateValues(editValuesFromRule(rule), draft)
+    if (rule.rule_type === 'baseline_unusual') return !sameExcludedTypes(editValuesFromRule(rule).exclude_event_types, draft.exclude_event_types)
     if (rule.rule_type !== 'event_pattern' && Number(rule.config.threshold ?? 0) !== draft.threshold) return true
     if (rule.rule_type === 'metric_threshold') {
       const stored = editValuesFromRule(rule)
@@ -591,7 +621,15 @@ export function AlertRulesPanel({
     }
     // key_by（Issue #576 の PR B2b）も同じ。前の版で入った使えない値と、イベントスコア以外の種類の key_by を外す。
     if (!hasUsableKeyBy(rule)) delete nextConfig.key_by
+    // 除く種別も、ほかの種類では外す。平常との比較では使えない値だけを外し、変えたときだけ入れ替える。
     if (rule.rule_type !== 'baseline_unusual') delete nextConfig.exclude_event_types
+    else {
+      nextConfig = dropUnusableExcludedTypes(nextConfig)
+      if (!sameExcludedTypes(editValuesFromRule(rule).exclude_event_types, draft.exclude_event_types)) {
+        nextConfig = setExcludedTypes(nextConfig, draft.exclude_event_types)
+        configEdited = true
+      }
+    }
     // 状態の条件も、ほかの種類に残っていると 422 になる。
     if (rule.rule_type !== 'entity_state') {
       delete nextConfig.conditions
@@ -635,9 +673,10 @@ export function AlertRulesPanel({
       delete nextConfig.capture_evidence
     }
     if (configEdited) {
-      // 設定を送ると、触っていない時間・条件・日数も確かめられて 422 になる。名前などだけの変更では送らないので、止めない。
+      // 設定を送ると、触っていない時間・条件・日数・除く種別も確かめられて 422 になる。名前などだけの変更では送らないので、止めない。
       const errors: FieldErrors<ConfigField> = rule.rule_type === 'metric_threshold' ? durationErrors(draft)
-        : rule.rule_type === 'entity_state' ? stateErrors(draft) : {}
+        : rule.rule_type === 'entity_state' ? stateErrors(draft)
+        : rule.rule_type === 'baseline_unusual' ? baselineErrors(draft) : {}
       const invalid = CONFIG_FIELDS.find((field) => errors[field])
       if (invalid) {
         document.getElementById(rowFieldId(key, invalid))?.focus()
@@ -674,7 +713,7 @@ export function AlertRulesPanel({
   return (
     <div className="panel alert-rules-panel">
       <p className="hint">
-        イベントのスコア・メトリクス・障害パターン・状態と期限に基づくアラートの判定ルールをサーバーに保存します。有効にしたルールだけを判定します。
+        イベントのスコア・メトリクス・障害パターン・状態と期限・平常との比較のルールをサーバーに保存します。有効にしたルールだけを判定します。
       </p>
       {canExport && (
         <>
@@ -771,7 +810,7 @@ export function AlertRulesPanel({
                 <select
                   value={newType}
                   onChange={(e) => {
-                    setNewType(e.target.value as AddableRuleType)
+                    setNewType(e.target.value as AlertRuleType)
                     // 種別で出し入れされる欄の理由だけを消す（ルール名の理由は残す）
                     addErrors.clear('metric_key')
                     addErrors.clear('cooldown')
@@ -779,7 +818,7 @@ export function AlertRulesPanel({
                     for (const field of CONFIG_FIELDS) addErrors.clear(field)
                   }}
                 >
-                  {ADDABLE_RULE_TYPES.map((type) => (
+                  {RULE_TYPES.map((type) => (
                     <option key={type} value={type}>{RULE_TYPE_LABELS[type]}</option>
                   ))}
                 </select>
@@ -852,6 +891,17 @@ export function AlertRulesPanel({
                     for (const field of STATE_FIELDS) if (field in patch) addErrors.clear(field)
                   }}
                 />
+              ) : newType === 'baseline_unusual' ? (
+                <AlertRuleBaselineFields
+                  value={newExcludedTypes}
+                  error={addErrors.errors.exclude_event_types}
+                  fieldId={addErrors.fieldId}
+                  listId={EVENT_TYPE_OPTIONS_ID}
+                  onChange={(text) => {
+                    setNewExcludedTypes(text)
+                    addErrors.clear('exclude_event_types')
+                  }}
+                />
               ) : (
                 <div className="form-grid__field">
                   <label>
@@ -916,6 +966,11 @@ export function AlertRulesPanel({
       <datalist id="alert-metric-key-options">
         {metricKeyOptions.map((key) => (
           <option key={key} value={key} />
+        ))}
+      </datalist>
+      <datalist id={EVENT_TYPE_OPTIONS_ID}>
+        {eventTypes.map((type) => (
+          <option key={type} value={type} />
         ))}
       </datalist>
       {rules.length === 0 ? (
@@ -1022,10 +1077,19 @@ export function AlertRulesPanel({
                       onChange={(patch) => updateDraft(r, patch)}
                     />
                   )}
-                  {r.rule_type === 'baseline_unusual' && canEdit && (
-                    <p className="hint">
-                      除く種別と、発火の時点の材料の保存は、この画面ではまだ変更できません。変えるときは、エクスポートしたファイルを直して読み込みます。
-                    </p>
+                  {r.rule_type === 'baseline_unusual' && (
+                    <AlertRuleBaselineFields
+                      value={draft.exclude_event_types}
+                      stored={editValuesFromRule(r).exclude_event_types}
+                      error={baselineErrors(draft).exclude_event_types ?? shownServerErrors.exclude_event_types}
+                      fieldId={(field) => rowFieldId(key, field)}
+                      listId={EVENT_TYPE_OPTIONS_ID}
+                      ruleName={r.name}
+                      ruleEnabled={draft.is_enabled}
+                      canEdit={canEdit}
+                      busy={busy}
+                      onChange={(exclude_event_types) => updateDraft(r, { exclude_event_types })}
+                    />
                   )}
                   {(r.rule_type === 'event_score' || r.rule_type === 'metric_threshold') && (
                     <label>
@@ -1096,17 +1160,15 @@ export function AlertRulesPanel({
                       onChange={(field, text) => updateDraft(r, { [field]: text })}
                     />
                   )}
-                  {r.rule_type !== 'baseline_unusual' && (
-                    <AlertRuleEvidenceField
-                      checked={draft.capture_evidence}
-                      ruleType={r.rule_type}
-                      byEntity={draft.key_by === 'entity'}
-                      ruleName={r.name}
-                      settings={evidenceSettings}
-                      disabled={!editable}
-                      onChange={(capture_evidence) => updateDraft(r, { capture_evidence })}
-                    />
-                  )}
+                  <AlertRuleEvidenceField
+                    checked={draft.capture_evidence}
+                    ruleType={r.rule_type}
+                    byEntity={draft.key_by === 'entity'}
+                    ruleName={r.name}
+                    settings={evidenceSettings}
+                    disabled={!editable}
+                    onChange={(capture_evidence) => updateDraft(r, { capture_evidence })}
+                  />
                   {r.rule_type === 'event_pattern' && (
                     <PatternSelection
                       catalog={patternTitles}
