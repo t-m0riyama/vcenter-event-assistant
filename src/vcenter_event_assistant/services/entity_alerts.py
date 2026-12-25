@@ -3,8 +3,8 @@
 - 行はタイムラインと同じ ``entity_alert_row_condition``（対象の列か、鍵の完全一致の ``IN`` とルールの種類の組）で引く。
 - 行の数え方は概要の発火中のアラートとタブの印と同じ（``state = 'firing'`` かつ有効なルール）。``stale`` は出さない。
 - ``enabled_rule_count`` は、対象の鍵を持ちうるルール（``metric_threshold``・``event_pattern``・対象ごとの
-  ``event_score``・状態のアラートの ``entity_state``）の有効なものだけを数える。平常との比較（Issue #576 の ④）は、その種類を
-  受け付ける PR（D1）で決める。
+  ``event_score``・状態のアラートの ``entity_state``）の有効なものだけを数える。平常との比較（``baseline_unusual``）は
+  vCenter と種別だけで発火し、対象を持たないので数えない。
 - 並びは発火の新しい順、同じなら ``AlertState.id`` の順。
 """
 

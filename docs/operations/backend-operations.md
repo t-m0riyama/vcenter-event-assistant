@@ -198,6 +198,7 @@
 - `perf poll failed`
 - `inventory sync failed`
 - `alert evaluation job failed`
+- `baseline alerts not judged: rollups kept changing …` の WARNING（平常との比較のアラートを、3 回以上続けて判定できていない。[3.9](#39-平常との比較のアラートが判定できない)）
 - `alert evidence run failed`（発火時の材料のジョブの 1 回全体の失敗。`error=` は例外の型の名前と、その連鎖の型の名前）
 - `Alert evidence first stage failed`（材料の行 1 件の 1 段目の失敗。3 回で行を失敗にする。`database is locked` などの一時的な失敗は回数に数えない）
 - `purge failed`
@@ -916,6 +917,23 @@ uv run --project <worktree> python <worktree>/scripts/probe_storage_paths.py '<v
   1. `GET /api/alerts/rules` で、そのルールの `id`・`revision`・`config` を控える
   2. `config` から `for_minutes`・`resolve_minutes` を除き、残りの項目をすべて入れて `PATCH /api/alerts/rules/{id}` を admin で送る（`config` は丸ごと置き換わる）。例: `{"revision": "<控えた値>", "config": {"metric_key": "host.cpu.usage_pct", "threshold": 90}}`
 - 書き出したファイルに使えない値のルールが 1 件でもあると、読み込みは全体が 422 になり、どのルールも変わらない。ファイルのそのルールの `config` からキーを消して、読み込み直す
+
+### 3.9 平常との比較のアラートが判定できない
+
+症状:
+
+- `baseline alerts not judged: rollups kept changing rule_id=… consecutive=…` が出る（INFO。同じルールで 3 回続くと WARNING）
+
+意味:
+
+- 平常時との比較の集計（10 分ごと）と、アラートの評価が重なり、判定に使う値が読む間に変わり続けた。その回は、平常との比較のルール（`baseline_unusual`）を発火も解消もさせず、次の評価のジョブでやり直す。ほかの種類のルールには影響しない
+- 評価は、集計が終わるのを、最大 30 秒（`ALERT_EVAL_INTERVAL_SECONDS` の半分のほうが短ければ、そちら）待つ。その分、評価のジョブが延びる
+
+対処の例:
+
+- INFO がときどき出るだけなら、対処は要らない
+- WARNING が続くときは、発火が遅れ続けている。`ALERT_EVAL_INTERVAL_SECONDS` が集計と同じ 600 の倍数なら、毎回重なりやすいので、既定の 60 などに変える。アプリの再起動でも、集計と評価の時刻がずれることがある
+- 集計そのものが長いときは、DB の負荷を確かめる（[3.4](#34-db障害接続失敗遅いディスク)）
 
 ## 4. 運用設定チェックリスト
 

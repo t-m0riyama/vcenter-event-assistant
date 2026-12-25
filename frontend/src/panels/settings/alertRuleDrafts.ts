@@ -76,6 +76,8 @@ export interface AlertRuleDraftSource {
     for_minutes?: unknown
     resolve_minutes?: unknown
     conditions?: unknown
+    /** 平常との比較のルールで除くイベントの種別（Issue #576）。画面では、まだ変えられない。 */
+    exclude_event_types?: unknown
     expiry_days?: unknown
     sensor_level?: unknown
   }

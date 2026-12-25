@@ -277,6 +277,14 @@ async def run_mock_mode_seed_if_enabled() -> None:
                 alert_level="warning",
                 config={"conditions": [SENSOR_CONDITION], "sensor_level": "yellow"},
             ),
+            # 平常との比較（PR D1）。上の切断のイベント（6 件）が 1 つの時間帯に 5 件以上入れば、過去の週には無いので発火する。
+            AlertRule(
+                name="mock-demo-baseline-unusual",
+                rule_type="baseline_unusual",
+                is_enabled=True,
+                alert_level="warning",
+                config={},
+            ),
         ):
             existing_id = await session.scalar(select(AlertRule.id).where(AlertRule.name == rule.name))
             if existing_id is None:

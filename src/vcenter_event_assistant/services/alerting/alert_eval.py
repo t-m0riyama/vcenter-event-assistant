@@ -22,6 +22,9 @@ from vcenter_event_assistant.services.alerting.alert_eval_common import (
     PendingAlertNotification,
     alert_target_values,
 )
+from vcenter_event_assistant.services.alerting.alert_eval_baseline_unusual import (
+    evaluate_baseline_unusual_rule,
+)
 from vcenter_event_assistant.services.alerting.alert_eval_entity_state import (
     evaluate_entity_state_rule,
 )
@@ -50,6 +53,7 @@ logger = logging.getLogger(__name__)
 RuleEvaluator = Callable[[AlertEvaluationDeps, AlertRule], Awaitable[tuple[int, int]]]
 
 _RULE_EVALUATORS: dict[str, RuleEvaluator] = {
+    "baseline_unusual": evaluate_baseline_unusual_rule,
     "entity_state": evaluate_entity_state_rule,
     "event_pattern": evaluate_event_pattern_rule,
     "event_score": evaluate_event_score_rule,
@@ -103,9 +107,12 @@ class AlertEvaluator:
             rules = res.scalars().all()
 
         summary.rules_enabled = len(rules)
+        # 平常との比較は、集計のジョブが終わるのを待つことがある。ほかのルールを待たせないよう、最後に評価する。
+        rules = sorted(rules, key=lambda rule: rule.rule_type == "baseline_unusual")
+        shared: dict[str, Any] = {}
         for rule in rules:
             deps = AlertEvaluationDeps(
-                settings=self._settings, enqueue=self._enqueue_notification
+                settings=self._settings, enqueue=self._enqueue_notification, shared=shared
             )
             try:
                 evaluator_fn = _RULE_EVALUATORS.get(rule.rule_type)

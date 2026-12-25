@@ -79,7 +79,7 @@ import {
   type StateField,
   type StateValues,
 } from './alertRuleStates'
-import { STATE_RULE_TYPE_LABEL } from '../../alerts/stateConditions'
+import { BASELINE_RULE_TYPE_LABEL, STATE_RULE_TYPE_LABEL } from '../../alerts/stateConditions'
 import {
   EVIDENCE_STOPPED_TEXT,
   evidenceStopped,
@@ -97,9 +97,18 @@ const RULE_TYPE_LABELS: Record<AlertRuleType, string> = {
   metric_threshold: 'メトリクスしきい値',
   event_pattern: '障害パターン',
   entity_state: STATE_RULE_TYPE_LABEL,
+  baseline_unusual: BASELINE_RULE_TYPE_LABEL,
 }
 
-const RULE_TYPES = Object.keys(RULE_TYPE_LABELS) as AlertRuleType[]
+/** 画面で追加できる種類。平常との比較（Issue #576）の設定の欄はまだ無いので、出さない（名前・レベル・有効だけを変えられる）。 */
+type AddableRuleType = Exclude<AlertRuleType, 'baseline_unusual'>
+const ADDABLE_RULE_TYPES: readonly AddableRuleType[] = ['event_score', 'metric_threshold', 'event_pattern', 'entity_state']
+
+/** 平常との比較のルールの条件。 */
+function baselineSummary(excluded: unknown): string {
+  const count = Array.isArray(excluded) ? excluded.length : 0
+  return `平常より多いイベント種別${count > 0 ? `（除く種別 ${count} 件）` : ''}`
+}
 
 function PatternSelection({ catalog, selected, ruleName, disabled, onChange }: {
   catalog: ReadonlyMap<string, string>
@@ -270,7 +279,7 @@ export function AlertRulesPanel({
   })
 
   const [newName, setNewName] = useState('')
-  const [newType, setNewType] = useState<AlertRuleType>('event_score')
+  const [newType, setNewType] = useState<AddableRuleType>('event_score')
   const [newAlertLevel, setNewAlertLevel] = useState<AlertLevel>('warning')
   const [newThreshold, setNewThreshold] = useState(60)
   const [newPatternIds, setNewPatternIds] = useState<string[]>([])
@@ -503,6 +512,8 @@ export function AlertRulesPanel({
     if (draft.name.trim() !== rule.name) return true
     if (draft.alert_level !== rule.alert_level) return true
     if (draft.is_enabled !== rule.is_enabled) return true
+    // 設定の欄を出さない種類（設定は送らない）。
+    if (rule.rule_type === 'baseline_unusual') return false
     if (rule.rule_type === 'event_pattern' && !samePatternIds(rule.config.pattern_ids ?? [], draft.pattern_ids)) return true
     if (rule.rule_type === 'event_pattern' && groupingOf(rule.config) !== draft.grouping) return true
     if (rule.rule_type === 'event_score' && keyByOf(rule) !== draft.key_by) return true
@@ -580,6 +591,7 @@ export function AlertRulesPanel({
     }
     // key_by（Issue #576 の PR B2b）も同じ。前の版で入った使えない値と、イベントスコア以外の種類の key_by を外す。
     if (!hasUsableKeyBy(rule)) delete nextConfig.key_by
+    if (rule.rule_type !== 'baseline_unusual') delete nextConfig.exclude_event_types
     // 状態の条件も、ほかの種類に残っていると 422 になる。
     if (rule.rule_type !== 'entity_state') {
       delete nextConfig.conditions
@@ -759,7 +771,7 @@ export function AlertRulesPanel({
                 <select
                   value={newType}
                   onChange={(e) => {
-                    setNewType(e.target.value as AlertRuleType)
+                    setNewType(e.target.value as AddableRuleType)
                     // 種別で出し入れされる欄の理由だけを消す（ルール名の理由は残す）
                     addErrors.clear('metric_key')
                     addErrors.clear('cooldown')
@@ -767,7 +779,7 @@ export function AlertRulesPanel({
                     for (const field of CONFIG_FIELDS) addErrors.clear(field)
                   }}
                 >
-                  {RULE_TYPES.map((type) => (
+                  {ADDABLE_RULE_TYPES.map((type) => (
                     <option key={type} value={type}>{RULE_TYPE_LABELS[type]}</option>
                   ))}
                 </select>
@@ -940,6 +952,9 @@ export function AlertRulesPanel({
               case 'entity_state':
                 condition = stateSummary(r.config)
                 break
+              case 'baseline_unusual':
+                condition = baselineSummary(r.config.exclude_event_types)
+                break
             }
             return (
               <SettingsListRow
@@ -1007,7 +1022,12 @@ export function AlertRulesPanel({
                       onChange={(patch) => updateDraft(r, patch)}
                     />
                   )}
-                  {r.rule_type !== 'event_pattern' && r.rule_type !== 'entity_state' && (
+                  {r.rule_type === 'baseline_unusual' && canEdit && (
+                    <p className="hint">
+                      除く種別と、発火の時点の材料の保存は、この画面ではまだ変更できません。変えるときは、エクスポートしたファイルを直して読み込みます。
+                    </p>
+                  )}
+                  {(r.rule_type === 'event_score' || r.rule_type === 'metric_threshold') && (
                     <label>
                       しきい値
                       <input
@@ -1031,7 +1051,7 @@ export function AlertRulesPanel({
                         aria-label={`${r.name} のメトリクスキー`}
                       />
                     </label>
-                  ) : r.rule_type === 'entity_state' ? null : (
+                  ) : r.rule_type === 'entity_state' || r.rule_type === 'baseline_unusual' ? null : (
                     <label title={r.rule_type === 'event_pattern' ? '同じパターン・対象で再通知するまでの間隔' : COOLDOWN_NOTES[draft.key_by]}>
                       再通知間隔（分）
                       <input
@@ -1076,15 +1096,17 @@ export function AlertRulesPanel({
                       onChange={(field, text) => updateDraft(r, { [field]: text })}
                     />
                   )}
-                  <AlertRuleEvidenceField
-                    checked={draft.capture_evidence}
-                    ruleType={r.rule_type}
-                    byEntity={draft.key_by === 'entity'}
-                    ruleName={r.name}
-                    settings={evidenceSettings}
-                    disabled={!editable}
-                    onChange={(capture_evidence) => updateDraft(r, { capture_evidence })}
-                  />
+                  {r.rule_type !== 'baseline_unusual' && (
+                    <AlertRuleEvidenceField
+                      checked={draft.capture_evidence}
+                      ruleType={r.rule_type}
+                      byEntity={draft.key_by === 'entity'}
+                      ruleName={r.name}
+                      settings={evidenceSettings}
+                      disabled={!editable}
+                      onChange={(capture_evidence) => updateDraft(r, { capture_evidence })}
+                    />
+                  )}
                   {r.rule_type === 'event_pattern' && (
                     <PatternSelection
                       catalog={patternTitles}

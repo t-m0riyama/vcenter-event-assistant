@@ -26,7 +26,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -46,6 +46,7 @@ from vcenter_event_assistant.api.schemas.incident_timeline_view import (
 from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
 from vcenter_event_assistant.db.models import (
     EventCollectionSpan,
+    EventRecord,
     HourlyCoverage,
     HourlyEventCount,
     HourlyEventCoverage,
@@ -55,7 +56,7 @@ from vcenter_event_assistant.db.models import (
     VCenter,
 )
 from vcenter_event_assistant.services.alerting.alert_entity_resolution import chunks
-from vcenter_event_assistant.services.baseline.hours import HOUR, hour_starts
+from vcenter_event_assistant.services.baseline.hours import HOUR, hour_start, hour_starts
 from vcenter_event_assistant.services.baseline.judge import (
     MIN_WEEKS,
     Band,
@@ -181,6 +182,8 @@ class _Comparison:
         self.vcenter_id = vcenter_id
         # (vCenter, コレクタ) → 取りきった範囲の記録の始まり。usable_event_weeks で読む。
         self.recorded_since: dict[tuple[UUID, str], datetime] = {}
+        # k 週前 → (vCenter, 時間帯) → 取りきったコレクタ（k = 0 は記録のあるコレクタ）。usable_event_weeks で読む。
+        self.collected: dict[int, dict[tuple[UUID, datetime], set[str]]] = {}
         # k 週前 → 今の時間帯 → k 週前の時間帯。
         self.past_of: dict[int, dict[datetime, datetime]] = {
             k: {h: past for past, hours in plan.shifted[k].items() for h in hours} for k in plan.shifted
@@ -219,9 +222,9 @@ class _Comparison:
     async def usable_event_weeks(self) -> dict[tuple[UUID, int], list[int]]:
         """(vCenter, 単位) ごとに、イベント種別の比較に使える過去の週。今の単位に集計も記録も無ければ入らない。"""
         await self._read_recorded_since()
-        # k 週前の時間帯（UTC の時刻のまま）ごとの、集計と、取りきったコレクタ（k = 0 は記録のあるコレクタ）。
+        # k 週前の時間帯（UTC の時刻のまま）ごとの、集計と、取りきったコレクタ。
         covered: dict[int, set[tuple[UUID, datetime]]] = {}
-        collected: dict[int, dict[tuple[UUID, datetime], set[str]]] = {}
+        collected = self.collected
         for k in range(self.weeks + 1):
             covered[k] = set()
             collected[k] = defaultdict(set)
@@ -276,9 +279,8 @@ class _Comparison:
 
     # --- イベント種別 -----------------------------------------------------------------
 
-    async def unusual_event_types(
-        self, usable: dict[tuple[UUID, int], list[int]], exclude: Collection[str]
-    ) -> dict[tuple[UUID, str], _Found]:
+    async def event_counts(self) -> dict[int, dict[tuple[UUID, str, int], int]]:
+        """k 週前 → (vCenter, 種別, 単位) → 件数。"""
         counts: dict[int, dict[tuple[UUID, str, int], int]] = {}
         for k in range(self.weeks + 1):
             acc: dict[tuple[UUID, str, int], int] = defaultdict(int)
@@ -294,6 +296,12 @@ class _Comparison:
                     for slot in self.slots_of_row(k, hour):
                         acc[(vc, event_type, slot)] += int(count)
             counts[k] = acc
+        return counts
+
+    async def unusual_event_types(
+        self, usable: dict[tuple[UUID, int], list[int]], exclude: Collection[str]
+    ) -> dict[tuple[UUID, str], _Found]:
+        counts = await self.event_counts()
         found: dict[tuple[UUID, str], _Found] = {}
         for (vc, event_type, slot), value in counts[0].items():
             if event_type in exclude:
@@ -611,3 +619,157 @@ async def collect_baseline_comparison(
             for sid, f in top_metrics
         ]
         highlights.unusual_metrics_total = len(metrics or {})
+
+
+# --- アラート用（Issue #576 の計画書 2.4） ---------------------------------------------
+
+
+@dataclass(frozen=True)
+class UnusualEventType:
+    """平常より多い種別の、外れの最も大きい時間帯。"""
+
+    count: int
+    band: Band
+    hour_start: datetime
+
+
+@dataclass(frozen=True)
+class UnusualEventTypes:
+    """今の時間帯と 1 つ前の時間帯の判定。``found`` に無い種別が「多くない」かは、:meth:`is_usual` で決める。"""
+
+    found: dict[tuple[UUID, str], UnusualEventType]
+    # 2 つの時間帯のどちらも、集計と、使える過去の週がある vCenter。
+    comparable: frozenset[UUID]
+    # 多そうに見えるが、比べられる過去の週が足りない種別。
+    undecided: frozenset[tuple[UUID, str]] = frozenset()
+    # 取った記録を付けている (vCenter, コレクタ) のうち、2 つの時間帯を取っているものと、記録のあるもの全部。
+    covering: frozenset[tuple[UUID, str]] = frozenset()
+    recorded: frozenset[tuple[UUID, str]] = frozenset()
+    # 今の時間帯の始まりからの経過。
+    elapsed: timedelta = timedelta(0)
+
+    def is_usual(self, vcenter_id: UUID, event_type: str, collectors: Mapping[str, timedelta]) -> bool:
+        """``found`` に無い種別を「多くない」と言えるか。
+
+        集計（``hourly_coverage``）はメトリクスだけでも付くので、イベントの収集だけが止まった・まだ届いていない時間帯は
+        0 件に見える。その種別を出したコレクタ（``collectors`` は収集の間隔。無効にした・外したものは除いて渡す）の全部が、今の時間帯を
+        取り始めていて、1 つ前の時間帯を取りきっていることを確かめる。無ければ言えない。取った範囲を伝えないコレクタは
+        確かめられないので、今の時間帯の始まりから、間隔（1 つ前の時間帯の残りが届くまで）と集計の間隔（それを数えるまで）の
+        分が過ぎるまでは言わない。
+        """
+        if vcenter_id not in self.comparable or (vcenter_id, event_type) in self.undecided:
+            return False
+        return bool(collectors) and all(
+            (vcenter_id, name) in self.covering if (vcenter_id, name) in self.recorded
+            else self.elapsed >= interval + timedelta(seconds=ROLLUP_INTERVAL_SECONDS)
+            for name, interval in collectors.items()
+        )
+
+
+def _comparable_vcenters(usable: dict[tuple[UUID, int], list[int]], slots: int) -> frozenset[UUID]:
+    return frozenset(
+        vc for vc in {vc for vc, _ in usable} if all(len(usable.get((vc, slot), [])) >= MIN_WEEKS for slot in range(slots))
+    )
+
+
+async def _covering_now(
+    session: AsyncSession, comparison: _Comparison, hours: list[datetime],
+) -> frozenset[tuple[UUID, str]]:
+    """取った記録を付けているコレクタのうち、見る時間帯を取っているもの。"""
+    records = await session.execute(
+        select(
+            HourlyEventCoverage.vcenter_id, HourlyEventCoverage.collector_id, HourlyEventCoverage.hour_start,
+            HourlyEventCoverage.complete,
+        ).where(HourlyEventCoverage.hour_start.in_(hours))
+    )
+    collected = {
+        (vc, collector, as_utc(hour)) for vc, collector, hour, complete in records.tuples() if complete or as_utc(hour) == hours[-1]
+    }
+    # 時間帯の途中で記録を始めたコレクタは、その時間帯を取りきることが無いので、求めない。
+    return frozenset(
+        (vc, collector) for (vc, collector), since in comparison.recorded_since.items()
+        if all((vc, collector, hour) in collected for hour in hours if since <= hour)
+    )
+
+
+async def collectors_of_types(
+    session: AsyncSession, types: Collection[tuple[UUID, str]], *, since: datetime,
+) -> dict[tuple[UUID, str], dict[str, datetime]]:
+    """``since`` から後に、その種別を出したコレクタと、最後のイベントの時刻。集計の行はコレクタを持たないので、イベントから読む。"""
+    collectors: dict[tuple[UUID, str], dict[str, datetime]] = {}
+    for batch in chunks(sorted({event_type for _, event_type in types}), _SERIES_BATCH_SIZE):
+        rows = await session.execute(
+            select(EventRecord.vcenter_id, EventRecord.event_type, EventRecord.collector_id, func.max(EventRecord.occurred_at))
+            .where(EventRecord.event_type.in_(batch), EventRecord.occurred_at >= since)
+            .group_by(EventRecord.vcenter_id, EventRecord.event_type, EventRecord.collector_id)
+        )
+        for vc, event_type, collector, latest in rows.tuples():
+            collectors.setdefault((vc, event_type), {})[collector] = as_utc(latest)
+    return collectors
+
+
+async def _read_once(
+    session: AsyncSession, settings: Settings, now: datetime,
+) -> tuple[UnusualEventTypes, tuple[Any, ...]]:
+    """1 回分の判定と、判定に使った値の全部。"""
+    tz, _ = resolve_digest_timezone(settings)
+    # ちょうど正時なら、始まっていない時間帯ではなく、終わったばかりの 2 つを見る。
+    current = hour_start(now - timedelta(microseconds=1), tz)
+    hours = [current - HOUR, current]
+    plan = plan_window(hours[0], now, tz=tz, weeks=settings.baseline_weeks, now=now)
+    assert plan is not None and [slot[0] for slot in plan.slots] == hours
+    comparison = _Comparison(session, plan, weeks=settings.baseline_weeks, vcenter_id=None)
+    usable = await comparison.usable_event_weeks()
+    covering = await _covering_now(session, comparison, hours)
+    counts = await comparison.event_counts()
+
+    # 画面と同じ式で多いもの。過去の値は、k 週前 → 件数。
+    candidates: list[tuple[UUID, str, int, int, dict[int, int]]] = []
+    for (vc, event_type, slot), value in counts[0].items():
+        past = {k: counts[k].get((vc, event_type, slot), 0) for k in usable.get((vc, slot), [])}
+        band = make_band([float(count) for count in past.values()])
+        if band is not None and count_is_unusual(value, band):
+            candidates.append((vc, event_type, slot, value, past))
+    # 最後のイベントの時刻は収集のたびに進むので、2 回の読み取りの比較に入れない。
+    collectors = {key: set(found) for key, found in (await collectors_of_types(
+        session, {(vc, kind) for vc, kind, _, _, past in candidates if 0 in past.values()}, since=hours[0],
+    )).items()}
+
+    def counted(vc: UUID, event_type: str, slot: int, k: int) -> bool:
+        """0 件の週が、本当に 0 件だったと言えるか。その種別を出したコレクタの全部が、その時間帯を取りきっていること。"""
+        done = comparison.collected[k].get((vc, comparison.past_of[k][hours[slot]]), set())
+        sources = collectors.get((vc, event_type))
+        return bool(sources) and sources <= done
+
+    found: dict[tuple[UUID, str], _Found] = {}
+    undecided: set[tuple[UUID, str]] = set()
+    for vc, event_type, slot, value, past in candidates:
+        band = make_band([float(count) for k, count in past.items() if count or counted(vc, event_type, slot, k)])
+        if band is None:
+            undecided.add((vc, event_type))
+        elif count_is_unusual(value, band):
+            _keep_largest(found, (vc, event_type), _Found(deviation(value, band, "high"), slot, value, band))
+    result = UnusualEventTypes(
+        {key: UnusualEventType(int(hit.value), hit.band, hours[hit.slot]) for key, hit in found.items()},
+        _comparable_vcenters(usable, len(hours)), frozenset(undecided - set(found)),
+        covering, frozenset(comparison.recorded_since), now - current,
+    )
+    return result, (usable, comparison.collected, counts, collectors)
+
+
+async def read_unusual_event_types(
+    session: AsyncSession, settings: Settings, *, now: datetime,
+) -> UnusualEventTypes | None:
+    """平常より多いイベント種別を、画面の一覧の上限（``LIST_LIMIT``）で切らずに全部返す。式は画面と同じ。
+
+    窓は今の時間帯と 1 つ前の時間帯。集計は最大 10 分ほど遅れるので、今の時間帯だけでは、終わり際に増えた分を見落とす。
+
+    画面と違うのは、0 件の週の選び方。画面は、記録を始める前の週を、集計の有無だけで 0 件とみなす。知らせるには根拠が
+    弱いので、その種別を出したコレクタがその時間帯を取りきった記録のある週だけを、0 件として比べる。
+
+    問い合わせは何本もあり、間に集計のジョブが確定すると、古い記録と新しい件数を組み合わせてしまう。使う値を全部、2 回続けて
+    同じに読めたときだけ返す。読む間に変わったら None（呼ぶ側が、間をおいてやり直す）。
+    """
+    now = as_utc(now)
+    first = await _read_once(session, settings, now)
+    return first[0] if await _read_once(session, settings, now) == first else None

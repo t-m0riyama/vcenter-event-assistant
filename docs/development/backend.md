@@ -118,7 +118,7 @@
 
 #### 対象と通知の規則の列
 
-イベントのスコアの対象ごとの鍵・状態のアラート・平常との比較（Issue #576 の ②③④）のために、移行 `a576b1c2d3e4` で足した列。**使うのは、対象ごとの `event_score` のルール（`config.key_by: "entity"`。PR B2b）と、[状態のアラート](#状態のアラートentity_state)（`entity_state`。PR C1b）だけ。** ほかのルールは、`registered_at` のほかは使わない（NULL のまま。`notify_seq` は 0 のまま）。使い方の正本は、計画書 [`2026-12-22-alert-conditions-and-webhook.md`](../plans/2026-12-22-alert-conditions-and-webhook.md) の 2.2 と 2.6。
+イベントのスコアの対象ごとの鍵・状態のアラート・平常との比較（Issue #576 の ②③④）のために、移行 `a576b1c2d3e4` で足した列。**使うのは、対象ごとの `event_score` のルール（`config.key_by: "entity"`。PR B2b）と、[状態のアラート](#状態のアラートentity_state)（`entity_state`。PR C1b）、[平常との比較のアラート](#平常との比較のアラートbaseline_unusual)（`baseline_unusual`。PR D1）だけ。** ほかのルールは、`registered_at` のほかは使わない（NULL のまま。`notify_seq` は 0 のまま）。使い方の正本は、計画書 [`2026-12-22-alert-conditions-and-webhook.md`](../plans/2026-12-22-alert-conditions-and-webhook.md) の 2.2 と 2.6。
 
 | 表 | 列 | 意味 |
 |---|---|---|
@@ -134,7 +134,7 @@
 - **読む側:** `vcenter_id` が NULL でない行は、種類によらず対象を列から読み、鍵を分解しない。NULL の行は上の鍵の規則のまま。
   - 通知履歴・概要の発火中の行・新着の行: `vcenter_id`・`entity_moid`・`entity_name` に列の値を入れる（`scope_*` は `null`）。`target_label`（通知に出した表記 = `resource_label`）を足す。新着の行には `condition` も、通知履歴と概要には `condition`・`stage` も、`GET /api/entities/alerts` には `condition`・`stage` だけを足す。値の無い行ではキーごと省くので、今の種類の応答は変わらない。
   - 対象の絞り込み（`GET /api/entities/alerts` とタイムラインの moid の指定）: `entity_alert_keys.entity_alert_row_condition()`。列の完全一致か、`vcenter_id` が NULL の行の鍵の完全一致。
-  - タイムラインの vCenter の絞り込み: 列の一致か、`vcenter_id` が NULL の行の今の規則（種別だけの `event_score` は残す）。行の `detail` は「イベント種別: … / 対象: …」（`event_score` 以外は「条件: …」）。`ref.event_type` は LLM の材料にそのまま渡るので、`event_score` の `condition` だけを入れ、鍵と条件の ID は入れない。`entity_type` は列に無いので、moid が `host-` で始まる行だけ `HostSystem` にし、ほかは null。
+  - タイムラインの vCenter の絞り込み: 列の一致か、`vcenter_id` が NULL の行の今の規則（種別だけの `event_score` は残す）。行の `detail` は「イベント種別: … / 対象: …」（`event_score` と `baseline_unusual` 以外は「条件: …」）。`ref.event_type` は LLM の材料にそのまま渡るので、`event_score` の `condition` だけを入れ、鍵と条件の ID は入れない。`entity_type` は列に無いので、moid が `host-` で始まる行だけ `HostSystem` にし、ほかは null。
   - 発火時の材料: 列の vCenter と moid でタイムラインを絞る（moid が無ければ vCenter だけ）。状態と影響範囲も同じ対象で集める。
   - インシデントへの写し: 列の値を写す。moid も名前も無い通知だけ、`entity_name` に表記を写す（1,024 文字まで。画面はこれをタイムラインの絞り込みに使わない）。`condition`・`stage` は、同じ名前の列（移行 `a576c1d2e3f4`、NULL 可。過去の写しは埋めない）に写す。
     - 今の種類の写しも、鍵から取り出した `vcenter_id` を持つ。写しでは `vcenter_id` ではなく `condition` の有無で見分ける。`vcenter_id` だけで条件と名前の無い通知は、鍵が出ないよう、moid を `entity_name` に写す。
@@ -142,10 +142,10 @@
     - `GET /api/incidents/{id}` の `alerts` と `incident.json` では、値の無い欄をキーごと省く。`alerts.csv` は、条件か段のある写しが 1 件でもあるときだけ、`entity_name` の後に `condition`・`stage` の列を足す。
     - LLM の材料には、どちらも送らない（`TABLE_FIELDS` の `N`）。
   - 自動スナップショット: `operator_note` は「自動スナップショット: ルール名 (表記 / 条件)」。`trigger_evidence` に `target_label`（通知に出した表記。無ければ名前、moid の順）と `condition` を、値のあるものだけ足す。調査資料の「アラートの根拠」の「対象の鍵」は、この 2 つがあれば鍵の代わりに出す。`trigger_id` と `trigger_evidence.context_key` は鍵のまま（重複の判定と、元の行との照合に使う）。障害パターンの共通の対象の鍵は表記を持つが、`vcenter_id` と `condition` の列が NULL なので、メモも根拠も鍵のまま。
-  - `GET /api/entities/alerts` の `enabled_rule_count` は、`metric_threshold`・`event_pattern` ・`entity_state` と、`key_by` が `entity` の `event_score` を数える。④ は、その種類を受け付ける PR で決める。
+  - `GET /api/entities/alerts` の `enabled_rule_count` は、`metric_threshold`・`event_pattern` ・`entity_state` と、`key_by` が `entity` の `event_score` を数える。`baseline_unusual` は対象を持たないので数えない。
   - 知らせなかった行（`notify_reason` のある行）: タイムラインの `detail` の末尾に理由を書く（LLM の材料には `detail` を送らない）。発火なら兆候（`is_signal`）に数える。概要の新着（`latest_fired_history_id`・`new_fired`）からは `cooldown` だけを除く。
   - `GET /api/alerts/history` の `resolves_silently`: 解消できる行のうち、`open_targets` が `[]`（発火をどこにも知らせていない）のときだけ `true` で入る。解消の確認の文が使う。
-- **通知の規則:** `services/alerting/notify_rules.py`（Issue #576 の PR B2a）。呼ぶのは、対象ごとの `event_score` と状態のアラートの評価、対象を列に持つ行の手動の解消、鍵の切り替えと種類の変更で残った行の始末だけ。
+- **通知の規則:** `services/alerting/notify_rules.py`（Issue #576 の PR B2a）。呼ぶのは、対象ごとの `event_score`・状態のアラート・平常との比較の評価、対象を列に持つ行の手動の解消、鍵の切り替えと種類の変更で残った行の始末だけ。
   - 状態の行は `write_state()` だけで変える。読んだ `notify_seq` のままの行だけを変えて版を 1 進め、負けたら `AlertStateChanged` を出す。評価は、この例外を `session_scope` の外まで出してルールの評価を丸ごと戻す。手動の解消は `retry_if_changed()` で、毎回新しいセッションで読み直す（最初を含めて 3 回まで）。やり直すたびに `AlertEvaluationDeps` も作り直す（使い回すと、戻した通知がキューに残り、次に登録される）。属性への代入は、id だけを条件に flush され、版の比較をすり抜けるので使わない。
   - `register_firings()` は、1 回の評価の発火を 1 度に受ける。順は、再通知の間隔、上限（1 ルール 10 分で 20 件。`registered_at` で数える）。省いた行は `notify_reason` を付けて履歴にだけ残し（`firing` のままの再通知は残さない）、件数を最後に送る 1 通の本文と `extra_context` の `omitted_count` に入れる。`load_details` を渡すと、送ると決まった分の本文だけを読む。
   - `register_closing()` は回復と `stale`、`close_silently()` は通知なしの解消。`opened_targets()`・`closing_targets()`・`silent_close_targets()`・`move_targets()` は `open_targets` の計算だけをする。NULL（分からない）の行は、発火でも解消でも NULL のまま残す。
@@ -179,6 +179,24 @@
 - **LLM に送らないもの:** 条件の ID、段、本文。種類の値 `entity_state` は、ほかの種類と同じく、種類の欄（`rule_type`・`ref.alert_rule_type`）でだけ送る（2026-12-25 の決定）。
 - **手動の解消はできない**（`MANUALLY_RESOLVABLE_RULE_TYPES` に入れない）。条件が続くかぎり、また発火するため。
 - **守り:** アラートのモジュールは状態の表を直接読まない。`tests/test_storage_nfs_not_exported.py` の `VETTED_READERS` が、読み取りのモジュールに届いてよい入口を固定する。NTP のサーバー名・データストア名・ライセンスの要素の ID と `editionKey`・センサーの名前と ID は、読み取りのモジュールから返さない。ライセンスの名前は通知の本文だけに書く。
+
+#### 平常との比較のアラート（`baseline_unusual`）
+
+平常より多いイベントの種別で発火するルール（Issue #576 の PR D1）。設計の正本は [計画書](../plans/2026-12-22-alert-conditions-and-webhook.md) の 2.4。評価は `services/alerting/alert_eval_baseline_unusual.py`、判定は `services/baseline/compare.py` の `read_unusual_event_types()`。
+
+- **設定:** `config.exclude_event_types`（除く種別。空でない文字列の配列で、200 件まで、1 件 512 文字まで。前後の空白と重複は保存のときに除く。省略は除かない）と `capture_evidence` だけ。ほかの項目と、ほかの種類のルールに付けた `exclude_event_types` は 422。DB に使えない値が残っていれば、WARNING を出し、使える分だけを使う。
+- **行:** vCenter と種別の組ごとに 1 行。鍵は `{vcenter_id}::{種別}`、`condition` は種別、`resource_label` は vCenter の名前。`entity_moid`・`entity_name`・`stage` は NULL。
+- **判定:** 今の時間帯と 1 つ前の時間帯を、タイムラインと同じ式で比べ、一覧の上限（`LIST_LIMIT`）で切らずに全部返す。ちょうど正時のときは、終わったばかりの 2 つを見る。
+  - 該当（`found`）は、どちらかの時間帯で多い種別。非該当は、`found` に無く、`UnusualEventTypes.is_usual()` が真の種別。それ以外は判定できない。
+  - `is_usual()` が真になるのは、**2 つの時間帯のどちらも**使える過去の週が 2 週以上あり（`comparable`）、**その種別を出したコレクタの全部**が、今の時間帯を取り始めていて、1 つ前の時間帯を取りきっている（`covering`。`hourly_event_coverage`）とき。`hourly_coverage` はメトリクスだけでも付くので、これだけではイベントが届いていない時間帯を 0 件と読む。コレクタは `collectors_of_types()` で `events` から調べ、無効にした・外したものは除く（`_interval_of()`）。行ごとに、最後に判定できた時刻の 2 時間前より後にイベントのあるものだけに絞る。範囲を伝えないコレクタは、今の時間帯の始まりから「収集の間隔 + 集計の間隔（10 分）」が過ぎてから、0 件を信じる。
+  - **0 件の週**は、その種別を直近の 2 時間帯に出したコレクタの全部が、その時間帯を取りきった記録のあるときだけ使う（タイムラインは、記録を始める前の週を `hourly_coverage` の有無だけで使う）。使える週が 2 週に満たない種別は `undecided` に入れ、判定できないものとして扱う。
+  - **判定に使う値の全部を、2 回続けて同じに読めたときだけ判定する**（`_read_once()`）。間に集計のジョブが確定すると、古い記録と新しい件数を組み合わせて、誤って発火・解消する。判定に使う値を増やすときは、`_read_once()` が返す組にも足す。
+  - 変わっていれば、トランザクションの外で待って読み直す（`_judge()`。0.5 秒から倍、合計は、読み取りも含めて 30 秒か `ALERT_EVAL_INTERVAL_SECONDS` の半分まで）。だめなら、対象から外れた行だけを閉じ、評価の時刻を進めず、`baseline alerts not judged: rollups kept changing rule_id=… consecutive=…` を INFO（3 回目から WARNING）で出す。ほかのルールを待たせないよう、`evaluate_all()` はこの種類を最後に評価する。
+- **移り方:** 該当で発火して知らせ、続く間は `last_judged_at` だけを進める。非該当では `close_silently()` で知らせずに解消する。判定できない間は変えず、`last_judged_at` とアプリの起動の新しいほうから 2 時間続いたら、知らせずに解消する。該当でも、`last_judged_at` から 2 時間以上あいていれば、知らせずに閉じて、新しい発火として知らせる。間隔が 1 時間を超えるコレクタの種別では、どちらの 2 時間にも、その間隔を足す。`pending` と `stale` は使わない。
+- **対象から外れた行**は、判定より先に知らせずに閉じる。vCenter の削除・無効、`BASELINE_ENABLED=false`、除いた種別、種類を変えたルールに残った行。自分の行かどうかは、鍵を作り直して比べ、`last_judged_at` があることも見る（moid の無い、対象ごとの `event_score` の行は、鍵が同じ文字列になる）。
+- **評価の間隔:** ルールごとに 600 秒おき（集計の間隔と同じ）。版が変わったときと失敗したときの扱いは、状態のアラートと同じ。判定は `AlertEvaluationDeps.shared` に置き、1 回の `evaluate_all()` の中でルールの間で使い回す。終わるたびに INFO のログ `baseline alerts evaluated rule_id=… unusual=… firings=… resolutions=… elapsed_ms=…` を出す。
+- **LLM に送るもの・送らないもの:** 種類の値 `baseline_unusual` は、ほかの種類と同じく、種類の欄（`rule_type`・`ref.alert_rule_type`）でだけ送る（2026-12-25 の利用者の決定）。種別（`condition`）、件数、平常の幅、本文は送らない。
+- **手動の解消はできない。**
 
 #### まとまりで通知するルール（`grouping`）
 

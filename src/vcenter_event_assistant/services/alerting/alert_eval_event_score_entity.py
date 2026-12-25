@@ -7,7 +7,7 @@ vCenter・主な対象・イベントの種別の組ごとに 1 行を持つ。�
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -32,6 +32,7 @@ from vcenter_event_assistant.services.alerting.alert_eval_event_score_config imp
 from vcenter_event_assistant.services.alerting.notify_rules import (
     FiringCandidate,
     close_rows_silently,
+    read_rule_states,
     register_firings,
 )
 
@@ -92,23 +93,6 @@ async def _latest_events(
     return found
 
 
-async def _read_states(session: AsyncSession, rule: AlertRule, keys: Iterable[str]) -> dict[str, AlertState]:
-    """解消していない行（種類を変えたルールに残った ``stale``・``pending`` を含む）と、``keys`` の行。
-
-    解消した行は通知履歴の保持期間まで残るので、全部は読まない。
-    """
-    rows = await session.scalars(
-        select(AlertState).where(AlertState.rule_id == rule.id, AlertState.state != "resolved").order_by(AlertState.id)
-    )
-    states = {row.context_key: row for row in rows}
-    for batch in chunks([key for key in keys if key not in states], IN_CHUNK_SIZE):
-        rows = await session.scalars(
-            select(AlertState).where(AlertState.rule_id == rule.id, AlertState.context_key.in_(batch))
-        )
-        states.update((row.context_key, row) for row in rows)
-    return states
-
-
 def _candidate(
     rule: AlertRule, key: str, unit: _Unit, state: AlertState | None, last_at: datetime, event: _LatestEvent,
 ) -> FiringCandidate:
@@ -145,7 +129,7 @@ async def evaluate_by_entity(
     async with session_scope(settings=deps.settings) as session:
         latest = await _latest_times(session, config.threshold, window_start)
         units = {entity_condition_context_key(vc, moid, kind): (vc, moid, kind) for vc, moid, kind in latest}
-        states = await _read_states(session, rule, units)
+        states = await read_rule_states(session, rule, units)
         # 解消を先にする（「ほかに N 件が発火しています」に、この評価で閉じる行を数えない）。
         # 種別ごとの行（``vcenter_id`` が NULL）は、鍵の形が合わなくなった行として同じく閉じる。
         resolutions = await close_rows_silently(
