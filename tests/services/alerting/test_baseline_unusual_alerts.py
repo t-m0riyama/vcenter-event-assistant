@@ -18,7 +18,7 @@ from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, event, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from vcenter_event_assistant_plugin_api import CollectedRange, CollectionBatch, EventInput
 from vcenter_event_assistant_plugin_api.collector import EventCollector, FetchedEvents
@@ -224,6 +224,9 @@ async def world(request, tmp_path, monkeypatch):
         async with admin.begin() as conn:
             await conn.execute(text(f"CREATE SCHEMA {schema}"))
     engine = create_async_engine(url, **options)
+    if schema is None:
+        # アプリの接続と同じく外部キーを有効にする（履歴を消すと、配送の行も消える）。
+        event.listen(engine.sync_engine, "connect", db._sqlite_enable_foreign_keys)
     monkeypatch.setattr(db, "_session_factory", async_sessionmaker(engine, expire_on_commit=False))
     world = World()
     monkeypatch.setattr(notification_outbox, "utc_now", lambda: world.now)

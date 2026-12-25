@@ -82,6 +82,8 @@ def upgrade() -> None:
             _time("last_attempt_at", nullable=True),
             _time("next_attempt_at", nullable=True),
             sa.Column("error_message", sa.Text(), nullable=True),
+            # この制約の索引を、履歴を消すときの CASCADE も使う。
+            sa.UniqueConstraint("history_id", "channel", "destination", name="uq_alert_deliveries_history_destination"),
             sqlite_autoincrement=True,
         )
     if not _has_table(_OUTBOX):
@@ -93,15 +95,15 @@ def upgrade() -> None:
             ),
             *_outbox_columns(mail_only_nullable=True),
         )
-    _create_index("ix_alert_deliveries_history_id", _DELIVERIES, ["history_id"])
     _create_index("ix_alert_delivery_outbox_due", _OUTBOX, _DUE)
     if not _has_table(_OLD_OUTBOX):
         return
     # 履歴の状態が送信待ちでない行は、起きないはずだが、前の版は送信待ちの行だけを見て送るので、同じく送る。
+    # 宛先の無い行はモックでしか作られない（前の版は、モックの行が 1 回失敗すると履歴の channel を email に変えた）。
     op.execute(sa.text(f"""
         INSERT INTO {_DELIVERIES} (history_id, channel, is_mock, destination, status, attempt_count, last_attempt_at,
             next_attempt_at, error_message)
-        SELECT h.id, 'email', h.channel = 'mock', 'email',
+        SELECT h.id, 'email', (h.channel = 'mock' OR o.to_address = '(unset)'), 'email',
             CASE WHEN h.delivery_status IN ('pending', 'retrying') THEN h.delivery_status ELSE 'pending' END,
             COALESCE(h.attempt_count, 0), h.last_attempt_at, o.next_attempt_at, h.error_message
         FROM {_OLD_OUTBOX} o JOIN alert_history h ON h.id = o.history_id

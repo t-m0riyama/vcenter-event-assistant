@@ -503,11 +503,16 @@ class DeliverySummary:
 async def _load_delivery(
     session: AsyncSession, delivery_id: int
 ) -> tuple[AlertHistory, AlertDelivery, AlertNotificationOutbox] | None:
-    """履歴・配送・送信待ちの行。どれかが消えていれば None（履歴かルールの削除は、送信待ちを取り消す）。"""
+    """履歴・配送・送信待ちの行。どれかが消えていれば None（履歴かルールの削除は、送信待ちを取り消す）。
+
+    書く前に、履歴の行の錠を取る。履歴の削除は「履歴 → CASCADE で配送」の順に錠を取るので、flush の順
+    （配送 → 履歴）に任せると、PostgreSQL でデッドロックする。SQLite は書き手が 1 つで、``FOR UPDATE`` は無視される。
+    """
     history = await session.scalar(
         select(AlertHistory)
         .join(AlertDelivery, AlertDelivery.history_id == AlertHistory.id)
         .where(AlertDelivery.id == delivery_id)
+        .with_for_update(of=AlertHistory)
     )
     delivery = await session.get(AlertDelivery, delivery_id)
     row = await session.get(AlertNotificationOutbox, delivery_id)

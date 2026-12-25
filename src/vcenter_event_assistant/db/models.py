@@ -1239,11 +1239,14 @@ class AlertDelivery(Base):
     """
 
     __tablename__ = "alert_deliveries"
-    # 消した行の ID を使い回さない。送信の間に履歴が消えたとき、結果を後の配送に書かないため。
-    __table_args__ = {"sqlite_autoincrement": True}
+    __table_args__ = (
+        UniqueConstraint("history_id", "channel", "destination", name="uq_alert_deliveries_history_destination"),
+        # 消した行の ID を使い回さない。送信の間に履歴が消えたとき、結果を後の配送に書かないため。
+        {"sqlite_autoincrement": True},
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    history_id: Mapped[int] = mapped_column(Integer, ForeignKey("alert_history.id", ondelete="CASCADE"), index=True)
+    history_id: Mapped[int] = mapped_column(Integer, ForeignKey("alert_history.id", ondelete="CASCADE"))
     channel: Mapped[str] = mapped_column(String(16))  # email / webhook（モックは is_mock で表す）
     # 登録したときのモード。後でモードを切っても、ログに書くだけにする。
     is_mock: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
@@ -1279,7 +1282,9 @@ class AlertNotificationOutbox(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
-    # 配送の行から引く、読むだけの値（列ではない）。
+    # 配送の行から引く、読むだけの値（列ではない）。使えるのは、読み込んだ行をそのまま読むときだけ。行を変えて flush
+    # すると期限切れになり、非同期のセッションでは次に読んだときに MissingGreenlet になる。変える処理では
+    # ``AlertDelivery.history_id`` を使う。
     history_id: Mapped[int] = column_property(
         select(AlertDelivery.history_id).where(AlertDelivery.id == delivery_id).scalar_subquery()
     )

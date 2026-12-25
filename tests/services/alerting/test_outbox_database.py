@@ -12,9 +12,19 @@ from alembic import command
 from fastapi import HTTPException
 from sqlalchemy import event, inspect, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.util import await_only
 
-from vcenter_event_assistant.api.routes.alerts import import_alert_rules, patch_alert_rule
-from vcenter_event_assistant.api.schemas.alerts import AlertRulesImportRequest, AlertRuleUpdate
+from vcenter_event_assistant.api.routes.alerts import (
+    bulk_delete_alert_history,
+    delete_alert_history,
+    import_alert_rules,
+    patch_alert_rule,
+)
+from vcenter_event_assistant.api.schemas.alerts import (
+    AlertHistoryBulkDeleteRequest,
+    AlertRulesImportRequest,
+    AlertRuleUpdate,
+)
 from vcenter_event_assistant.db.alembic_runner import (
     _run_with_connection,
     alembic_config,
@@ -900,6 +910,25 @@ async def test_interrupted_delivery_migration_can_be_rerun(database, monkeypatch
     assert await _rows(engine, f"SELECT * FROM {_OLD_OUTBOX} ORDER BY history_id") == old_outbox
 
 
+async def test_delivery_migration_of_unusual_waiting_rows(database):
+    """宛先の無い行は、履歴の ``channel`` が ``email`` でもモック。終わった履歴に残った送信待ちは、前の版と同じく送る。"""
+    settings, _ = database
+    engine = await _seed_before_deliveries(settings, utc_now())
+    async with engine.begin() as connection:
+        # 前の版で 1 回失敗したモックの行。宛先なしの送信待ちは、モックでしか作られない。
+        await connection.execute(text(f"UPDATE {_OLD_OUTBOX} SET to_address = '(unset)' WHERE history_id = 2"))
+        await connection.execute(text("UPDATE alert_history SET delivery_status = 'failed' WHERE id = 1"))
+    await init_db(settings=settings)
+    deliveries = await _rows(engine, "SELECT history_id, is_mock, status FROM alert_deliveries ORDER BY history_id")
+    assert [(d["history_id"], bool(d["is_mock"]), d["status"]) for d in deliveries] == [
+        (1, False, "pending"), (2, True, "retrying"), (3, True, "pending"),
+    ]
+    send = AsyncMock(return_value=NotificationDeliveryOutcome("email", True))
+    with patch.object(EmailChannel, "notify", new=send):
+        assert (await deliver_notifications(settings)).succeeded == 3
+    assert [call.args[2] for call in send.await_args_list] == ["s1"]
+
+
 async def test_delivery_tables_match_the_models(database):
     settings, _ = database
     await init_db(settings=settings)
@@ -920,7 +949,7 @@ async def test_delivery_tables_match_the_models(database):
     async with get_engine(settings=settings).connect() as connection:
         actual = await connection.run_sync(shape)
     assert actual["alert_deliveries"][1:] == (
-        {"ix_alert_deliveries_history_id"}, set(), {(("history_id",), "alert_history", "CASCADE")},
+        set(), {("history_id", "channel", "destination")}, {(("history_id",), "alert_history", "CASCADE")},
     )
     assert actual["alert_delivery_outbox"][1:] == (
         {"ix_alert_delivery_outbox_due"}, {("message_id",)}, {(("delivery_id",), "alert_deliveries", "CASCADE")},
@@ -1056,6 +1085,86 @@ async def test_delivery_row_follows_retries_and_keeps_the_result(database, monke
     for history, delivery in zip(histories, deliveries, strict=True):
         assert history.delivery_status == delivery.status
         assert [getattr(history, n) for n in names] == [getattr(delivery, n) for n in names]
+
+
+async def test_expiry_keeps_the_last_error(database, monkeypatch):
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    clock = [utc_now()]
+    monkeypatch.setattr(outbox, "utc_now", lambda: clock[0])
+    await _enqueue(settings, _pending(rule_id))
+    with patch.object(EmailChannel, "notify", new=AsyncMock(side_effect=TimeoutError("smtp down"))):
+        assert (await deliver_notifications(settings)).retrying == 1
+        clock[0] += timedelta(seconds=settings.alert_retry_ttl_seconds)
+        assert (await deliver_notifications(settings)).failed == 1
+    (history,), (delivery,) = await _history_and_deliveries(settings)
+    assert history.error_message == delivery.error_message == "retry deadline exceeded: smtp down"
+
+
+async def _wait_for_a_blocked_transaction(settings) -> None:
+    """ほかのトランザクションが行の錠を待ち始めるまで待つ。SQLite は書き手が 1 つなので、少し待つだけ。"""
+    if not settings.database_url.startswith("postgresql"):
+        await asyncio.sleep(0.2)
+        return
+    async with asyncio.timeout(10):
+        while True:
+            async with session_scope(settings=settings) as session:
+                if await session.scalar(text(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                )):
+                    return
+            await asyncio.sleep(0.02)
+
+
+@pytest.mark.parametrize("deletion", ["bulk", "single"])
+@pytest.mark.parametrize("stage", ["start", "expired", "result"])
+async def test_history_deletion_during_a_delivery_write_does_not_deadlock(database, caplog, stage, deletion):
+    """配送を書くトランザクションの最初の UPDATE の直後に、履歴の削除を重ねる。削除が錠を待ってから続ける。"""
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    await _enqueue(settings, _pending(rule_id))
+    (history,), _ = await _history_and_deliveries(settings)
+    if stage == "expired":
+        async with session_scope(settings=settings) as session:
+            row = (await session.scalars(select(AlertNotificationOutbox))).one()
+            row.expires_at = utc_now() - timedelta(seconds=1)
+    armed, reached = [stage != "result"], asyncio.Event()
+
+    def pause(_conn, _cursor, statement, *_args) -> None:
+        if armed[0] and statement.startswith("UPDATE alert_"):
+            armed[0] = False
+            reached.set()
+            await_only(_wait_for_a_blocked_transaction(settings))
+
+    async def send(*args, **kwargs):
+        armed[0] = stage == "result"
+        return NotificationDeliveryOutcome("email", True)
+
+    async def delete_history() -> None:
+        await reached.wait()
+        async with session_scope(settings=settings) as session:
+            if deletion == "bulk":
+                await bulk_delete_alert_history(AlertHistoryBulkDeleteRequest(ids=[history.id]), session)
+            else:
+                await delete_alert_history(history.id, session)
+
+    engine = get_engine(settings=settings).sync_engine
+    event.listen(engine, "after_cursor_execute", pause)
+    try:
+        with patch.object(EmailChannel, "notify", new=AsyncMock(side_effect=send)):
+            async with asyncio.timeout(30):
+                # 片方が負けても、もう片方が終わるまで待つ（送信の差し替えを外した後に送らないように）。
+                summary, deleted = await asyncio.gather(
+                    deliver_notifications(settings), delete_history(), return_exceptions=True
+                )
+    finally:
+        event.remove(engine, "after_cursor_execute", pause)
+    assert reached.is_set() and deleted is None and not isinstance(summary, BaseException), (summary, deleted)
+    # デッドロックで配送の側が負けると、例外は飲み込まれてログにだけ残る。
+    assert "Alert delivery failed" not in caplog.text
+    if stage != "start":  # 開始の後に消えたら、送る前の確かめで取り消すこともある。
+        assert (summary.succeeded, summary.failed) == ((0, 1) if stage == "expired" else (1, 0))
+    assert await _history_and_deliveries(settings) == ([], [])
 
 
 async def test_mail_job_uses_the_delivery_id_and_leaves_other_channels(database):
