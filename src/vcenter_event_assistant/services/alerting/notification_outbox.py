@@ -5,12 +5,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from email.utils import make_msgid
 from email.message import EmailMessage
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import ColumnElement, exists, func, or_, select, update
 from sqlalchemy.exc import StatementError
@@ -59,6 +59,7 @@ logger = logging.getLogger(__name__)
 _delivery_lock = asyncio.Lock()
 
 EMAIL_CHANNEL = "email"
+WEBHOOK_CHANNEL = "webhook"
 # 通知先の名前。``alert_states.open_targets`` と同じ（``notify_rules.EMAIL_TARGET``）。
 EMAIL_DESTINATION = "email"
 
@@ -589,7 +590,32 @@ async def _load_delivery(
     return history, delivery, row
 
 
-async def _deliver_one(delivery_id: int, settings: Settings) -> str | None:
+AttemptResult = Literal["succeeded", "skipped", "failed", "retry"]
+
+
+@dataclass(frozen=True)
+class DeliveryAttempt:
+    """開始を確定した 1 回の試行。"""
+
+    delivery_id: int
+    history_id: int
+    destination: str
+    number: int
+    is_mock: bool
+    row: AlertNotificationOutbox
+    pending: PendingAlertNotification
+
+
+async def start_attempt(
+    delivery_id: int,
+    settings: Settings,
+    skip_reason: Callable[[AsyncSession, AlertHistory, AlertDelivery], Awaitable[str | None]] | None = None,
+) -> DeliveryAttempt | str | None:
+    """試行の開始を確定し、履歴で最初の試行ならスナップショットを作る。メールと Webhook に共通。
+
+    送らずに終わらせたら、その結果（``failed``・``skipped``）。送るものが無ければ None（まだ期日でない、履歴かルールの
+    削除で消えた）。``skip_reason`` が理由を返したら、``skipped`` で終わらせる。履歴の錠を取った後、行を変える前に呼ぶ。
+    """
     now = utc_now()
     async with session_scope(settings=settings) as session:
         loaded = await _load_delivery(session, delivery_id)
@@ -604,6 +630,11 @@ async def _deliver_one(delivery_id: int, settings: Settings) -> str | None:
             return "failed"
         if as_utc(row.next_attempt_at) > now:
             return None
+        if skip_reason is not None and (skipped := await skip_reason(session, history, delivery)) is not None:
+            _finish(delivery, "skipped", skipped)
+            await _update_history(session, history)
+            await session.delete(row)
+            return "skipped"
         delivery.attempt_count += 1
         delivery.last_attempt_at = now
         row.next_attempt_at = min(
@@ -614,11 +645,10 @@ async def _deliver_one(delivery_id: int, settings: Settings) -> str | None:
         await _update_history(session, history)
         # この試行の時刻。ほかの配送のほうが後に試みていれば、戻さない（配送が 1 つなら、いつも now）。
         history.notified_at = history.last_attempt_at
-        history_id = history.id
         # 印は、試行の開始と一緒に確定する。作るのに失敗しても、次の試行では作らない。
         claimed = _claim_snapshot(history, now)
-        attempt = delivery.attempt_count
-        is_mock = delivery.is_mock
+        history_id, attempt, is_mock = history.id, delivery.attempt_count, delivery.is_mock
+        destination = delivery.destination
 
     pending = pending_from_outbox(row)
     if claimed:
@@ -646,19 +676,59 @@ async def _deliver_one(delivery_id: int, settings: Settings) -> str | None:
         except Exception:
             logger.exception("Snapshot transaction failed history_id=%s", history_id)
 
-    # Recheck cancellation by deletion after snapshot work and before SMTP begins.
+    # Recheck cancellation by deletion after snapshot work and before sending begins.
     async with session_scope(settings=settings) as session:
         if await session.get(AlertNotificationOutbox, delivery_id) is None:
             return None
-    rule, state = notification_models(pending)
+    return DeliveryAttempt(delivery_id, history_id, destination, attempt, is_mock, row, pending)
+
+
+async def record_result(
+    attempt: DeliveryAttempt,
+    settings: Settings,
+    result: AttemptResult,
+    error_message: str | None,
+) -> str | None:
+    """試行の結果を書き、配送の状態を返す。``retry`` は、期限の前なら次の時刻を決めて残す。消えていれば None。"""
+    finished = utc_now()
+    async with session_scope(settings=settings) as session:
+        loaded = await _load_delivery(session, attempt.delivery_id)
+        if loaded is None:
+            return None  # A send already begun cannot be recalled by deletion.
+        history, delivery, current = loaded
+        if result != "retry":
+            _finish(delivery, result, error_message)
+        elif finished >= as_utc(current.expires_at):
+            _finish(delivery, "failed", f"retry deadline exceeded: {error_message}")
+        else:
+            delivery.status = "retrying"
+            delivery.error_message = error_message
+            current.next_attempt_at = min(
+                finished + timedelta(seconds=retry_delay(settings, attempt.number)),
+                as_utc(current.expires_at),
+            )
+            delivery.next_attempt_at = current.next_attempt_at
+        await _update_history(session, history)
+        status = delivery.status
+        if status != "retrying":
+            await session.delete(current)
+    return status
+
+
+async def _deliver_one(delivery_id: int, settings: Settings) -> str | None:
+    attempt = await start_attempt(delivery_id, settings)
+    if not isinstance(attempt, DeliveryAttempt):
+        return attempt
+    row = attempt.row
+    rule, state = notification_models(attempt.pending)
     try:
-        if settings.mock_mode and not is_mock:
+        if settings.mock_mode and not attempt.is_mock:
             outcome = NotificationDeliveryOutcome(
                 "none", None, "mock mode enabled; real email skipped"
             )
         else:
             delivery_settings = (
-                settings.model_copy(update={"mock_mode": True}) if is_mock else settings
+                settings.model_copy(update={"mock_mode": True}) if attempt.is_mock else settings
             )
             outcome = await build_notification_channel(delivery_settings).notify(
                 rule,
@@ -674,41 +744,22 @@ async def _deliver_one(delivery_id: int, settings: Settings) -> str | None:
             channel=EMAIL_CHANNEL, success=False, error_message=str(exc)
         )
 
-    finished = utc_now()
-    async with session_scope(settings=settings) as session:
-        loaded = await _load_delivery(session, delivery_id)
-        if loaded is None:
-            return None  # A send already begun cannot be recalled by deletion.
-        history, delivery, current = loaded
-        if outcome.success is True:
-            _finish(delivery, "succeeded", outcome.error_message)
-        elif outcome.success is None:
-            _finish(delivery, "skipped", outcome.error_message)
-        elif finished >= as_utc(current.expires_at):
-            _finish(delivery, "failed", f"retry deadline exceeded: {outcome.error_message}")
-        else:
-            delivery.status = "retrying"
-            delivery.error_message = outcome.error_message
-            current.next_attempt_at = min(
-                finished + timedelta(seconds=retry_delay(settings, attempt)),
-                as_utc(current.expires_at),
-            )
-            delivery.next_attempt_at = current.next_attempt_at
-        await _update_history(session, history)
-        status = delivery.status
-        if status != "retrying":
-            await session.delete(current)
-    logger.info(
-        "alert delivery history_id=%s rule_id=%s attempt=%s status=%s",
-        history_id,
-        pending.rule_id,
-        attempt,
-        status,
+    result: AttemptResult = (
+        "succeeded" if outcome.success else "skipped" if outcome.success is None else "retry"
     )
+    status = await record_result(attempt, settings, result, outcome.error_message)
+    if status is not None:
+        logger.info(
+            "alert delivery history_id=%s rule_id=%s attempt=%s status=%s",
+            attempt.history_id,
+            attempt.pending.rule_id,
+            attempt.number,
+            status,
+        )
     return status
 
 
-# メールのジョブが取る行（モックを含む）。Webhook は別のジョブが送る（PR E2b）。
+# メールのジョブが取る行（モックを含む）。Webhook は別のジョブが送る（``webhook_outbox.py``）。
 # 終わった配送は保持期間だけ残って増えるので、送信待ちの行ごとに主キーで引く形にする。
 _EMAIL_ONLY = exists().where(
     AlertDelivery.id == AlertNotificationOutbox.delivery_id, AlertDelivery.channel == EMAIL_CHANNEL

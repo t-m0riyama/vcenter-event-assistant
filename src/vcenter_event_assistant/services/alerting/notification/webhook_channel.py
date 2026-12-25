@@ -1,6 +1,6 @@
 """Webhook の送信（Issue #576 の PR E2a。計画書 2.5 の「送り先の制限」「送り方」「秘密の値を漏らさない」）。
 
-まだどこからも呼ばない。配送のジョブは PR E2b、ルールからの登録は PR E3 でつなぐ。
+配送のジョブ（``webhook_outbox.py``）が呼ぶ。ルールからの登録は PR E3 でつなぐので、それまでは送るものが無い。
 """
 
 from __future__ import annotations
