@@ -65,6 +65,10 @@ export async function shots(page, { base, theme, out, save }) {
       await excluded.fill('vim.event.UserLoginSessionEvent')
       await form.getByText('知らせ方の説明').click()
       await shoot('add-baseline-help', form)
+      await form.getByText('知らせ方の説明').click()
+      await form.getByLabel('記録のある種別から探す').fill('vim.event.Left')
+      await form.getByRole('button', { name: '追加', exact: true }).click()
+      await shoot('add-baseline-candidate-left', form)
     }
     await open(page, base)
     await shoot('intro', page.locator('.alert-rules-panel > p.hint').first())
@@ -83,10 +87,25 @@ export async function shots(page, { base, theme, out, save }) {
       if (name === 'baseline') {
         await excluded.fill(`${await excluded.inputValue()}\n${LONG_TYPE}`)
         await shoot('row-baseline-adding', row)
+        await row.getByLabel(/記録のある種別から探す/).fill('vim.event.Left')
+        await row.getByRole('button', { name: '保存' }).press('Enter')
+        await shoot('row-baseline-candidate-left', row)
+        // 画面の知らない設定が残ったルールの 422（応答を差し替える）。理由は上の帯に出る。
+        await page.route('**/api/alerts/rules/*', (route) => route.fulfill({
+          status: 422, json: { detail: 'baseline_unusual config does not accept: weeks' },
+        }))
+        await row.getByLabel(/記録のある種別から探す/).fill('')
+        await row.getByRole('button', { name: '保存' }).press('Enter')
+        const banner = page.getByRole('alert').filter({ hasText: 'weeks' })
+        await banner.waitFor()
+        await page.unroute('**/api/alerts/rules/*')
+        await banner.scrollIntoViewIfNeeded()
+        await save(`${width}-banner-unknown-setting`, page)
+        await shoot('banner', banner)
       }
       if (name === 'baseline-many') {
-        await excluded.fill(`${await excluded.inputValue()}\nvim.event.One.More`)
-        await row.getByRole('button', { name: '保存' }).press('Enter')
+        await row.getByLabel(/記録のある種別から探す/).fill('vim.event.One.More')
+        await row.getByRole('button', { name: /加える/ }).click()
         await shoot('row-baseline-too-many', row)
       }
     }

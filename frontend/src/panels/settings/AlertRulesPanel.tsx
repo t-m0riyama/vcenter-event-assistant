@@ -57,12 +57,16 @@ import { AlertRuleBaselineFields } from './AlertRuleBaselineFields'
 import {
   BASELINE_FIELD_LABELS,
   BASELINE_FIELDS,
+  CANDIDATE_FIELD,
+  CANDIDATE_LEFT_MESSAGE,
   baselineErrors,
   baselineServerErrors,
+  baselineServerNotice,
   baselineSummary,
   dropUnusableExcludedTypes,
   sameExcludedTypes,
   setExcludedTypes,
+  storedExcludedTypes,
   type BaselineField,
   type BaselineValues,
 } from './alertRuleBaseline'
@@ -191,7 +195,7 @@ type ConfigValues = DurationTexts & StateValues & BaselineValues
 const CONFIG_FIELD_LABELS: Record<ConfigField, string> = { ...DURATION_LABELS, ...STATE_FIELD_LABELS, ...BASELINE_FIELD_LABELS }
 const NO_STATE: StateValues = { conditions: [], expiry_days: '', sensor_level: 'red' }
 
-const ADD_FIELDS = ['name', 'metric_key', 'cooldown', 'threshold', ...CONFIG_FIELDS] as const
+const ADD_FIELDS = ['name', 'metric_key', 'cooldown', 'threshold', ...CONFIG_FIELDS, CANDIDATE_FIELD] as const
 type AddField = (typeof ADD_FIELDS)[number]
 
 /** 追加の入力の理由（欄の直下に出す）。サーバーの AlertRuleCreate と同じ規則 */
@@ -204,13 +208,17 @@ function validateAlertRuleAdd(input: {
   durations: DurationTexts
   states: StateValues
   excludedTypes: string
+  candidate: string
 }): FieldErrors<AddField> {
   const errors: FieldErrors<AddField> = {}
   if (input.name.trim() === '') errors.name = 'ルール名を入力してください。'
   else if (input.name.trim().length > 255) errors.name = 'ルール名は 255 文字以内で入力してください。'
   if (input.type === 'metric_threshold' && input.metricKey.trim() === '') errors.metric_key = 'メトリクスキーを入力してください。'
   if (input.type === 'entity_state') return Object.assign(errors, stateErrors(input.states))
-  if (input.type === 'baseline_unusual') return Object.assign(errors, baselineErrors({ exclude_event_types: input.excludedTypes }))
+  if (input.type === 'baseline_unusual') {
+    if (input.candidate.trim() !== '') errors[CANDIDATE_FIELD] = CANDIDATE_LEFT_MESSAGE
+    return Object.assign(errors, baselineErrors({ exclude_event_types: input.excludedTypes }))
+  }
   if (input.type === 'event_pattern') {
     if (!Number.isInteger(input.cooldown) || input.cooldown < 1) errors.cooldown = '再通知間隔は 1 以上の整数（分）で入力してください。'
   } else if (!Number.isFinite(input.threshold)) {
@@ -221,6 +229,11 @@ function validateAlertRuleAdd(input: {
   if (input.type === 'metric_threshold') Object.assign(errors, durationErrors(input.durations))
   return errors
 }
+
+/** 行の除く種別の理由。変えていなければ送らないか、保存されている並びをそのまま送るので、確かめない。 */
+const rowBaselineErrors = (rule: AlertRule, draft: EditDraft): FieldErrors<BaselineField> => (
+  sameExcludedTypes(editValuesFromRule(rule).exclude_event_types, draft.exclude_event_types) ? {} : baselineErrors(draft)
+)
 
 /** サーバーの理由を出してよいか（送った値のままか）。 */
 const sameConfigValues = (left: ConfigValues, right: ConfigValues) => (
@@ -247,7 +260,7 @@ function mayMoveFocus(container: Element | null | undefined): boolean {
   return !focused || focused === document.body || !!container?.contains(focused)
 }
 
-const rowFieldId = (key: string, field: ConfigField) => `alert-rule-${key}-${field}`
+const rowFieldId = (key: string, field: ConfigField | typeof CANDIDATE_FIELD) => `alert-rule-${key}-${field}`
 
 /** レベルのバッジの色（通知履歴と同じ。クリティカルは赤、エラーは黄、警告は無彩色）。 */
 const ALERT_LEVEL_BADGE_CLASS: Record<AlertLevel, string> = {
@@ -300,6 +313,7 @@ export function AlertRulesPanel({
   const [newDurations, setNewDurations] = useState<DurationTexts>({ for_minutes: '', resolve_minutes: '' })
   const [newStates, setNewStates] = useState<StateValues>(NO_STATE)
   const [newExcludedTypes, setNewExcludedTypes] = useState('')
+  const [newCandidate, setNewCandidate] = useState('')
   /** 追加でサーバーが断った条件（`addErrors` の理由を付ける条件）。 */
   const [addRejected, setAddRejected] = useState<string[]>([])
   /** 今の追加の欄の値（応答を待つ間に変わったかを確かめる）。 */
@@ -311,6 +325,8 @@ export function AlertRulesPanel({
   const addForm = useRef<HTMLFormElement>(null)
   /** 行の保存で受けた、欄の理由にできる 422。送った値のままの間だけ出す（直せば消える）。 */
   const [rowServerErrors, setRowServerErrors] = useState<Record<string, { sent: ConfigValues; errors: FieldErrors<ConfigField>; rejected: string[] } | null>>({})
+  /** 行の、除く種別の候補の欄の文字。残したまま保存しようとしたら `refused` にして理由を出す。 */
+  const [rowCandidates, setRowCandidates] = useState<Record<string, { text: string; refused: boolean }>>({})
   /** 読み込みで材料の保存が切り替わったルールの数の文（次のファイルを選んだときに消す）。 */
   const [importNote, setImportNote] = useState<string | null>(null)
   const stopped = evidenceStopped(evidenceSettings)
@@ -319,7 +335,7 @@ export function AlertRulesPanel({
   const needsPatterns = newType === 'event_pattern' || rules.some((rule) => rule.rule_type === 'event_pattern')
   /** 記録のあるイベントの種別（除く種別の候補）。読めなければ候補を出さない（手では書ける）。 */
   const [eventTypes, setEventTypes] = useState<string[]>([])
-  const needsEventTypes = canEdit && (newType === 'baseline_unusual' || rules.some((rule) => rule.rule_type === 'baseline_unusual'))
+  const loadingEventTypes = useRef(false)
   const patternTitles = new Map(patterns.map(({ id, title }) => [id, title]))
   const [newMetricKey, setNewMetricKey] = useState<string>(DEFAULT_ALERT_METRIC_KEY)
   /** 行ごとの編集中の値（持ち方と、読み直したときの比べ方は `alertRuleDrafts.ts`）。 */
@@ -354,17 +370,18 @@ export function AlertRulesPanel({
     return () => { live = false }
   }, [needsPatterns])
 
-  useEffect(() => {
-    if (!needsEventTypes) return
-    let live = true
+  /** 除く種別の欄を開く操作のたびに呼ぶ。候補が空のときだけ読む（前に読めなかったときは、ここでやり直す）。 */
+  const loadEventTypes = () => {
+    if (!canEdit || eventTypes.length > 0 || loadingEventTypes.current) return
+    loadingEventTypes.current = true
     // 500 は API の上限（新しく起きた順）。
     void apiGet<{ event_types?: unknown }>('/api/events/event-types?limit=500')
       .then((data) => {
-        if (live) setEventTypes(asArray<unknown>(data.event_types).filter((type) => typeof type === 'string'))
+        setEventTypes(asArray<unknown>(data.event_types).filter((type) => typeof type === 'string'))
       })
       .catch(() => undefined)
-    return () => { live = false }
-  }, [needsEventTypes])
+      .finally(() => { loadingEventTypes.current = false })
+  }
 
   const {
     overwriteExisting, setOverwriteExisting,
@@ -415,6 +432,7 @@ export function AlertRulesPanel({
       durations: newDurations,
       states: newStates,
       excludedTypes: newExcludedTypes,
+      candidate: newCandidate,
     })
     if (addErrors.show(errors)) return
     setAdding(true)
@@ -525,6 +543,11 @@ export function AlertRulesPanel({
   // 一覧を読み直すたびに下書きと比べ直す（消えたルールの下書きを捨て、競合に印を付ける）。
   useEffect(() => {
     setDrafts((prev) => reconcileAlertRuleDrafts(prev, rules))
+    // 候補の欄を出していない行（種類が変わった・消えた）の文字は捨てる。
+    const shown = new Set(rules.filter((rule) => rule.rule_type === 'baseline_unusual').map(draftKey))
+    setRowCandidates((prev) => (
+      Object.keys(prev).every((key) => shown.has(key)) ? prev : Object.fromEntries(Object.entries(prev).filter(([key]) => shown.has(key)))
+    ))
   }, [rules])
 
   /** 読み直せたときに、競合した行の下書きを捨てる。 */
@@ -533,7 +556,10 @@ export function AlertRulesPanel({
     if (busyRows.has(key)) return
     setRuleBusy(key, true)
     try {
-      await fetchRules(() => discardDraft(rule))
+      await fetchRules(() => {
+        discardDraft(rule)
+        setRowCandidates((prev) => ({ ...prev, [key]: { text: '', refused: false } }))
+      })
     } finally {
       setRuleBusy(key, false)
     }
@@ -676,13 +702,18 @@ export function AlertRulesPanel({
       // 設定を送ると、触っていない時間・条件・日数・除く種別も確かめられて 422 になる。名前などだけの変更では送らないので、止めない。
       const errors: FieldErrors<ConfigField> = rule.rule_type === 'metric_threshold' ? durationErrors(draft)
         : rule.rule_type === 'entity_state' ? stateErrors(draft)
-        : rule.rule_type === 'baseline_unusual' ? baselineErrors(draft) : {}
+        : rule.rule_type === 'baseline_unusual' ? rowBaselineErrors(rule, draft) : {}
       const invalid = CONFIG_FIELDS.find((field) => errors[field])
       if (invalid) {
         document.getElementById(rowFieldId(key, invalid))?.focus()
         return
       }
       body.config = nextConfig
+    }
+    if (rule.rule_type === 'baseline_unusual' && rowCandidates[key]?.text.trim()) {
+      flushSync(() => setRowCandidates((prev) => ({ ...prev, [key]: { ...prev[key], refused: true } })))
+      document.getElementById(rowFieldId(key, CANDIDATE_FIELD))?.focus()
+      return
     }
 
     setRowServerErrors((prev) => ({ ...prev, [key]: null }))
@@ -700,8 +731,9 @@ export function AlertRulesPanel({
         setDrafts((prev) => markAlertRuleDraftConflict(prev, rule))
       } else {
         const errors = configServerErrors(e, draft)
+        const notice = baselineServerNotice(e)
         if (errors) showRowConfigErrors(rule, draft, errors, rejectedConditions(e))
-        else onError(toErrorMessage(e))
+        else onError(notice ? `${rule.name}: ${notice}` : toErrorMessage(e))
       }
     } finally {
       setRuleBusy(key, false)
@@ -811,11 +843,14 @@ export function AlertRulesPanel({
                   value={newType}
                   onChange={(e) => {
                     setNewType(e.target.value as AlertRuleType)
+                    setNewCandidate('')
+                    if (e.target.value === 'baseline_unusual') loadEventTypes()
                     // 種別で出し入れされる欄の理由だけを消す（ルール名の理由は残す）
                     addErrors.clear('metric_key')
                     addErrors.clear('cooldown')
                     addErrors.clear('threshold')
                     for (const field of CONFIG_FIELDS) addErrors.clear(field)
+                    addErrors.clear(CANDIDATE_FIELD)
                   }}
                 >
                   {RULE_TYPES.map((type) => (
@@ -895,11 +930,17 @@ export function AlertRulesPanel({
                 <AlertRuleBaselineFields
                   value={newExcludedTypes}
                   error={addErrors.errors.exclude_event_types}
+                  candidate={newCandidate}
+                  candidateError={addErrors.errors[CANDIDATE_FIELD]}
                   fieldId={addErrors.fieldId}
                   listId={EVENT_TYPE_OPTIONS_ID}
                   onChange={(text) => {
                     setNewExcludedTypes(text)
                     addErrors.clear('exclude_event_types')
+                  }}
+                  onCandidateChange={(text) => {
+                    setNewCandidate(text)
+                    addErrors.clear(CANDIDATE_FIELD)
                   }}
                 />
               ) : (
@@ -1027,6 +1068,7 @@ export function AlertRulesPanel({
                   </>
                 }
                 preview={condition}
+                onOpen={r.rule_type === 'baseline_unusual' ? loadEventTypes : undefined}
                 ariaLabel={`${r.name}、${ALERT_LEVEL_LABELS[level]}、${typeLabel}、${r.is_enabled ? '有効' : '無効'}${captures ? `、${evidenceLabel}` : ''}${conflict ? '、ほかの操作で変更あり' : ''}`}
               >
                 <div className="settings-row__fields">
@@ -1080,8 +1122,11 @@ export function AlertRulesPanel({
                   {r.rule_type === 'baseline_unusual' && (
                     <AlertRuleBaselineFields
                       value={draft.exclude_event_types}
-                      stored={editValuesFromRule(r).exclude_event_types}
-                      error={baselineErrors(draft).exclude_event_types ?? shownServerErrors.exclude_event_types}
+                      stored={storedExcludedTypes(r.config.exclude_event_types)}
+                      error={rowBaselineErrors(r, draft).exclude_event_types ?? shownServerErrors.exclude_event_types}
+                      liveError={!!rowBaselineErrors(r, draft).exclude_event_types}
+                      candidate={rowCandidates[key]?.text ?? ''}
+                      candidateError={rowCandidates[key]?.refused ? CANDIDATE_LEFT_MESSAGE : undefined}
                       fieldId={(field) => rowFieldId(key, field)}
                       listId={EVENT_TYPE_OPTIONS_ID}
                       ruleName={r.name}
@@ -1089,6 +1134,7 @@ export function AlertRulesPanel({
                       canEdit={canEdit}
                       busy={busy}
                       onChange={(exclude_event_types) => updateDraft(r, { exclude_event_types })}
+                      onCandidateChange={(text) => setRowCandidates((prev) => ({ ...prev, [key]: { text, refused: false } }))}
                     />
                   )}
                   {(r.rule_type === 'event_score' || r.rule_type === 'metric_threshold') && (

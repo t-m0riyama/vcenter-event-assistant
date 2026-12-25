@@ -14,6 +14,8 @@ type SettingsListRowProps = {
   ariaLabel: string
   /** 最初から開いておく（追加した直後の行など）。 */
   defaultOpen?: boolean
+  /** 展開したとき（中身に要るものを読む行のため）。 */
+  onOpen?: () => void
   /** 展開したときの中身（編集欄と操作）。 */
   children: ReactNode
 }
@@ -22,10 +24,14 @@ type SettingsListRowProps = {
  * 設定タブの一覧の 1 行。見出し・バッジ・要約の行を押すと展開し、中で内容を確認・編集する。
  * `<ul className="settings-list">` の中で使う（イベント種別ガイド・アラート・チャットのサンプルで共通）。
  */
-export function SettingsListRow({ title, badges, preview, ariaLabel, defaultOpen, children }: SettingsListRowProps) {
+export function SettingsListRow({ title, badges, preview, ariaLabel, defaultOpen, onOpen, children }: SettingsListRowProps) {
   return (
     <li className="settings-list__item">
-      <details className="settings-row" open={defaultOpen || undefined}>
+      <details
+        className="settings-row"
+        open={defaultOpen || undefined}
+        onToggle={onOpen && ((e) => { if (e.currentTarget.open) onOpen() })}
+      >
         <summary className="settings-row__summary" aria-label={ariaLabel}>
           <span className="settings-row__disclosure" aria-hidden="true">
             <svg

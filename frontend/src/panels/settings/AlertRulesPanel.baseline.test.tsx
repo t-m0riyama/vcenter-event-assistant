@@ -22,15 +22,16 @@ const TYPES_URL = '/api/events/event-types?limit=500'
 /** ルールの API の代わり。`reject` を入れると、保存と追加を 422 にする。`rules()` は今の一覧を差し替える。 */
 function serve(initial: Record<string, unknown>[], { types = ['vim.event.A', 'vim.event.New'] }: { types?: unknown } = {}) {
   let rules = initial
-  const server = { reject: null as string | null, stale: false }
+  const server = { reject: null as string | null, stale: false, types, wait: null as Promise<void> | null }
   const json = (data: unknown, status = 200, headers = {}) => new Response(
     JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json', ...headers } },
   )
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/metrics/catalog') return json({ metrics: [] })
     if (url === '/api/event-patterns') return json([])
-    if (url === TYPES_URL) return types === null ? json({ detail: 'offline' }, 500) : json({ event_types: types })
+    if (url === TYPES_URL) return server.types === null ? json({ detail: 'offline' }, 500) : json({ event_types: server.types })
     if (init?.method !== 'PATCH' && init?.method !== 'POST') return json(rules)
+    if (server.wait) await server.wait
     if (server.reject) return json({ detail: server.reject }, 422)
     if (server.stale) return json({ detail: 'changed' }, 409, { 'X-VEA-Error-Code': 'alert_rule_stale' })
     const { revision: sent, ...body } = JSON.parse(String(init.body))
@@ -49,6 +50,7 @@ function serve(initial: Record<string, unknown>[], { types = ['vim.event.A', 'vi
   return Object.assign(() => bodies('PATCH'), {
     server,
     posts: () => bodies('POST'),
+    typeRequests: () => fetchMock.mock.calls.filter((call) => call[0] === TYPES_URL).length,
     asked: (url: string) => fetchMock.mock.calls.some((call) => call[0] === url),
     setRules: (next: Record<string, unknown>[]) => { rules = next },
   })
@@ -67,6 +69,9 @@ const lines = (count: number) => Array.from({ length: count }, (_, i) => `t${i}`
 type Edit = ReturnType<typeof within>
 const excludedOf = (edit: Edit) => edit.getByLabelText(`Usual の${EXCLUDED}`)
 const evidenceOf = (edit: Edit) => edit.getByLabelText('Usual の発火の時点の材料を保存する')
+const candidateOf = (edit: Edit) => edit.getByLabelText('Usual の除く種別を、記録のある種別から探す')
+const addTypeOf = (edit: Edit) => edit.getByRole('button', { name: 'Usual の除く種別に加える' })
+const LEFT = /^まだ加えていない種別があります。「加える」を押すか、欄を空にしてください。/
 const saveOf = (edit: Edit) => edit.getByRole('button', { name: '保存' })
 
 afterEach(() => {
@@ -168,6 +173,57 @@ describe('平常との比較のルールの一覧と行（Issue #576 の PR D1�
     await waitFor(() => expect(patches()).toEqual([
       { revision, config: { exclude_event_types: ['a'], capture_evidence: true } },
     ]))
+  })
+
+  it('画面の知らない設定が原因の 422 は、除く種別の欄に付けず、上の帯で日本語で知らせる', async () => {
+    const patches = serve([{ ...BASELINE, config: { exclude_event_types: ['a'], weeks: 3 } }])
+    const onError = vi.fn()
+    render(<AlertRulesPanel onError={onError} />)
+    const { edit } = await openRow('Usual')
+    patches.server.reject = 'baseline_unusual config does not accept: weeks'
+    fireEvent.click(evidenceOf(edit))
+    fireEvent.click(saveOf(edit))
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(
+      'Usual: サーバーが受け付けない設定（weeks）が残っているため、保存できません。ルールを作り直してください。',
+    ))
+    // 消えたのではなく、送っている（黙って消さない）。
+    expect(patches()[0].config).toEqual({ exclude_event_types: ['a'], weeks: 3, capture_evidence: true })
+    expect(excludedOf(edit)).not.toHaveAttribute('aria-invalid')
+    expect(excludedOf(edit)).not.toHaveFocus()
+    expect(edit.queryByText(/サーバーが受け付けない設定/)).toBeNull()
+  })
+
+  it('改行を含む種別は、除く種別を変えなければ、数え方も中身もそのままにする', async () => {
+    const types = lines(150).map((type) => `${type}\n${type}b`)
+    const patches = serve([{ ...BASELINE, config: { exclude_event_types: types } }])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    const { summary, edit } = await openRow('Usual')
+    expect(summary).toHaveTextContent('除く種別 150 件')
+    expect(edit.getByText(/今は 150 件です。/)).toBeInTheDocument()
+    expect(excludedOf(edit)).not.toHaveAttribute('aria-invalid')
+    fireEvent.click(evidenceOf(edit))
+    fireEvent.click(saveOf(edit))
+    await waitFor(() => expect(patches()).toEqual([
+      { revision, config: { exclude_event_types: types, capture_evidence: true } },
+    ]))
+    // 変えると、1 行ずつの種別になる。
+    change(excludedOf(edit), 'a\nb\nc')
+    expect(edit.getByText(/今は 3 件です。/)).toBeInTheDocument()
+  })
+
+  it('保存の間は、除く種別も候補の欄も変えられない', async () => {
+    const patches = serve([BASELINE])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    const { edit } = await openRow('Usual')
+    let respond = () => {}
+    patches.server.wait = new Promise((resolve) => { respond = resolve })
+    change(excludedOf(edit), 'x')
+    fireEvent.click(saveOf(edit))
+    await waitFor(() => expect(excludedOf(edit)).toHaveAttribute('readonly'))
+    expect(candidateOf(edit)).toHaveAttribute('readonly')
+    expect(addTypeOf(edit)).toBeDisabled()
+    respond()
+    await waitFor(() => expect(excludedOf(edit)).not.toHaveAttribute('readonly'))
   })
 
   it('多すぎる種別は、理由を欄に付け、保存で欄へ移って送らない', async () => {
@@ -279,8 +335,8 @@ describe('平常との比較のルールの一覧と行（Issue #576 の PR D1�
 })
 
 describe('除く種別を、記録のある種別から加える', () => {
-  const candidate = (edit: Edit) => edit.getByLabelText('Usual の除く種別を、記録のある種別から探す')
-  const addButton = (edit: Edit) => edit.getByRole('button', { name: 'Usual の除く種別に加える' })
+  const candidate = candidateOf
+  const addButton = addTypeOf
 
   it('候補を出し、Enter とボタンで末尾に加え、結果を読み上げる', async () => {
     serve([BASELINE])
@@ -305,6 +361,131 @@ describe('除く種別を、記録のある種別から加える', () => {
     // 欄から消えたら、加えたという文も消す。
     change(excludedOf(edit), '')
     expect(edit.getByRole('status')).toBeEmptyDOMElement()
+  })
+
+  it('加えていない文字が残っていたら、保存を止めて候補の欄に理由を出し、加えると保存できる', async () => {
+    const patches = serve([BASELINE])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    const { edit } = await openRow('Usual')
+    change(candidate(edit), 'left')
+    // ほかに変更が無ければ、今までどおり保存は押せない。
+    expect(saveOf(edit)).toBeDisabled()
+    expect(candidate(edit)).not.toHaveAttribute('aria-invalid')
+    fireEvent.click(evidenceOf(edit))
+    fireEvent.click(saveOf(edit))
+    expect(candidate(edit)).toHaveFocus()
+    expect(candidate(edit)).toHaveAttribute('aria-invalid', 'true')
+    expect(candidate(edit)).toHaveAccessibleDescription(LEFT)
+    expect(edit.getByText(LEFT)).toHaveClass('field-error')
+    // 同じことを言う案内は重ねない。
+    expect(edit.getByRole('status')).toBeEmptyDOMElement()
+    expect(excludedOf(edit)).not.toHaveAttribute('aria-invalid')
+    expect(patches()).toEqual([])
+    fireEvent.click(addButton(edit))
+    expect(candidate(edit)).not.toHaveAttribute('aria-invalid')
+    fireEvent.click(saveOf(edit))
+    await waitFor(() => expect(patches()).toEqual([
+      { revision, config: { exclude_event_types: ['vim.event.A', 'vim.event.B', 'left'], capture_evidence: false } },
+    ]))
+  })
+
+  it('候補の欄を空にしても、理由が消えて保存できる', async () => {
+    const patches = serve([BASELINE])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    const { edit } = await openRow('Usual')
+    change(edit.getByLabelText('Usual のルール名'), 'Usual 2')
+    change(candidate(edit), 'left')
+    fireEvent.click(saveOf(edit))
+    expect(edit.getByText(LEFT)).toBeInTheDocument()
+    change(candidate(edit), ' ')
+    expect(edit.queryByText(LEFT)).toBeNull()
+    fireEvent.click(saveOf(edit))
+    await waitFor(() => expect(patches()).toEqual([{ revision, name: 'Usual 2' }]))
+  })
+
+  it('競合の下書きを破棄すると、候補の欄も空に戻す', async () => {
+    const patches = serve([BASELINE])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    const { edit } = await openRow('Usual')
+    change(excludedOf(edit), 'mine')
+    patches.server.stale = true
+    fireEvent.click(saveOf(edit))
+    const discard = await edit.findByRole('button', { name: '編集を破棄して読み直す' })
+    change(candidate(edit), 'left')
+    fireEvent.click(discard)
+    await waitFor(() => expect(candidate(edit)).toHaveValue(''))
+  })
+
+  it('読み直しで種類が変わったルールに、候補の欄の文字を残さない', async () => {
+    const api = serve([BASELINE])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    const { edit } = await openRow('Usual')
+    change(candidate(edit), 'left')
+    const reload = async (rule: Record<string, unknown>) => {
+      api.setRules([rule])
+      const form = within(document.querySelector<HTMLElement>('form.alert-rules-add-form')!)
+      change(form.getByLabelText('ルール名'), 'New')
+      await waitFor(() => expect(form.getByRole('button', { name: '追加' })).toBeEnabled())
+      fireEvent.click(form.getByRole('button', { name: '追加' }))
+    }
+    await reload({ ...BASELINE, rule_type: 'event_score', config: { threshold: 60 } })
+    const threshold = await edit.findByLabelText('Usual のしきい値')
+    change(threshold, '70')
+    fireEvent.click(saveOf(edit))
+    await waitFor(() => expect(api()).toHaveLength(1))
+    await reload(BASELINE)
+    await waitFor(() => expect(candidate(edit)).toHaveValue(''))
+  })
+
+  it('加えて上限を超えたら、理由をその場で知らせる（サーバーの理由は、欄へ移って読むので重ねない）', async () => {
+    const patches = serve([{ ...BASELINE, config: { exclude_event_types: lines(200) } }])
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    const { edit } = await openRow('Usual')
+    expect(edit.queryByRole('alert')).toBeNull()
+    change(candidate(edit), 'one.more')
+    fireEvent.click(addButton(edit))
+    expect(edit.getByRole('alert')).toHaveTextContent(/^除く種別は 200 件までです（今は 201 件）。/)
+    expect(edit.getByRole('status')).toHaveTextContent(/^「one.more」を加えました。$/)
+    change(excludedOf(edit), 'x')
+    expect(edit.queryByRole('alert')).toBeNull()
+    patches.server.reject = 'baseline_unusual config.exclude_event_types must be an array of non-empty strings'
+    fireEvent.click(saveOf(edit))
+    await waitFor(() => expect(excludedOf(edit)).toHaveFocus())
+    expect(edit.queryByRole('alert')).toBeNull()
+  })
+
+  it('候補は文字列だけを出す', async () => {
+    serve([BASELINE], { types: [1, null, 'ok', { a: 1 }] })
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    const { edit } = await openRow('Usual')
+    const list = document.getElementById(candidate(edit).getAttribute('list')!)!
+    await waitFor(() => expect([...list.querySelectorAll('option')].map((o) => o.value)).toEqual(['ok']))
+  })
+
+  it('候補を読めなかったら、行を開き直したときと、タイプを選んだときに 1 回ずつ読み直し、読めたら読まない', async () => {
+    const api = serve([BASELINE], { types: null })
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    const { summary, edit } = await openRow('Usual')
+    const list = document.getElementById(candidate(edit).getAttribute('list')!)!
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 20))
+    await waitFor(() => expect(api.typeRequests()).toBe(1))
+    await settled()
+    expect(api.typeRequests()).toBe(1)
+    fireEvent.click(summary)
+    await settled()
+    expect(api.typeRequests()).toBe(1)
+    fireEvent.click(summary)
+    await waitFor(() => expect(api.typeRequests()).toBe(2))
+    await settled()
+    api.server.types = ['late']
+    const type = screen.getByRole('combobox', { name: 'タイプ' })
+    change(type, 'baseline_unusual')
+    await waitFor(() => expect(list.querySelectorAll('option')).toHaveLength(1))
+    expect(api.typeRequests()).toBe(3)
+    change(type, 'event_score')
+    change(type, 'baseline_unusual')
+    await settled()
+    expect(api.typeRequests()).toBe(3)
   })
 
   it('変換の確定の Enter では加えない', async () => {
@@ -404,6 +585,66 @@ describe('平常との比較のルールの追加（Issue #576 の PR D2）', ()
     change(type(), 'event_score')
     add()
     await waitFor(() => expect(api.posts().map((body) => body.config)).toEqual([{ threshold: 60, cooldown_minutes: 10 }]))
+  })
+
+  it('加えていない文字が残っていたら、追加を止めて候補の欄に理由を出し、加えると追加できる', async () => {
+    const api = await openForm([])
+    change(type(), 'baseline_unusual')
+    change(form().getByLabelText('ルール名'), 'New')
+    const candidate = form().getByLabelText('記録のある種別から探す')
+    change(candidate, 'left')
+    add()
+    expect(candidate).toHaveFocus()
+    expect(candidate).toHaveAttribute('aria-invalid', 'true')
+    expect(candidate).toHaveAccessibleDescription(LEFT)
+    expect(api.posts()).toEqual([])
+    fireEvent.keyDown(candidate, { key: 'Enter' })
+    expect(form().queryByText(LEFT)).toBeNull()
+    add()
+    await waitFor(() => expect(api.posts().map((body) => body.config)).toEqual([{ exclude_event_types: ['left'] }]))
+    await waitFor(() => expect(form().getByLabelText(EXCLUDED)).toHaveValue(''))
+    expect(candidate).toHaveValue('')
+  })
+
+  it('種類を替えると候補の欄を空にし、ほかの種類の追加を止めない', async () => {
+    const api = await openForm([])
+    change(type(), 'baseline_unusual')
+    change(form().getByLabelText('ルール名'), 'New')
+    change(form().getByLabelText('記録のある種別から探す'), 'left')
+    change(type(), 'event_score')
+    change(type(), 'baseline_unusual')
+    expect(form().getByLabelText('記録のある種別から探す')).toHaveValue('')
+    change(form().getByLabelText('記録のある種別から探す'), 'left')
+    change(type(), 'event_score')
+    add()
+    await waitFor(() => expect(api.posts()).toHaveLength(1))
+  })
+
+  it('追加の応答を待つ間に打った除く種別は消さない', async () => {
+    const api = await openForm([])
+    change(type(), 'baseline_unusual')
+    change(form().getByLabelText('ルール名'), 'New')
+    change(form().getByLabelText(EXCLUDED), 'a')
+    let respond = () => {}
+    api.server.wait = new Promise((resolve) => { respond = resolve })
+    add()
+    await waitFor(() => expect(api.posts()).toHaveLength(1))
+    change(form().getByLabelText(EXCLUDED), 'next')
+    respond()
+    await waitFor(() => expect(form().getByLabelText('ルール名')).toHaveValue(''))
+    expect(form().getByLabelText(EXCLUDED)).toHaveValue('next')
+  })
+
+  it('追加の欄を直すと、理由が消える', async () => {
+    await openForm([])
+    change(type(), 'baseline_unusual')
+    change(form().getByLabelText('ルール名'), 'New')
+    change(form().getByLabelText(EXCLUDED), lines(201).join('\n'))
+    add()
+    expect(form().getByLabelText(EXCLUDED)).toHaveAttribute('aria-invalid', 'true')
+    change(form().getByLabelText(EXCLUDED), 'a')
+    expect(form().getByLabelText(EXCLUDED)).not.toHaveAttribute('aria-invalid')
+    expect(form().queryByText(/^除く種別は 200 件までです/)).toBeNull()
   })
 
   it('サーバーの 422 は、日本語で欄に付けて移る', async () => {

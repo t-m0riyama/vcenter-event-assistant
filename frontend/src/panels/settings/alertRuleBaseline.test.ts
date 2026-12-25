@@ -4,6 +4,7 @@ import {
   appendExcludedType,
   baselineErrors,
   baselineServerErrors,
+  baselineServerNotice,
   dropUnusableExcludedTypes,
   excludedTypesText,
   parseExcludedTypes,
@@ -65,9 +66,16 @@ describe('除く種別の欄の文字（Issue #576 の D2）', () => {
   it.each([
     ['baseline_unusual config.exclude_event_types must be an array of non-empty strings', /^サーバーが受け付けない種別があります/],
     ['baseline_unusual config.exclude_event_types must have at most 200 items of at most 512 characters', /^除く種別は 200 件まで、1 件 512 文字まで/],
-    ['baseline_unusual config does not accept: weeks', /^サーバーが受け付けない設定（weeks）が残っている/],
   ])('サーバーの 422 を日本語にする: %s', (detail, expected) => {
     expect(baselineServerErrors(new ApiError(detail, 422, null, null, detail))?.exclude_event_types).toMatch(expected)
+  })
+
+  it('除く種別のせいでない 422 は、欄の理由にせず、上の帯の文にする', () => {
+    const detail = 'baseline_unusual config does not accept: weeks'
+    const error = new ApiError(detail, 422, null, null, detail)
+    expect(baselineServerErrors(error)).toBeNull()
+    expect(baselineServerNotice(error)).toMatch(/^サーバーが受け付けない設定（weeks）が残っている/)
+    expect(baselineServerNotice(new Error('x'))).toBeNull()
   })
 
   it('ほかの理由の 422 は受け持たない', () => {

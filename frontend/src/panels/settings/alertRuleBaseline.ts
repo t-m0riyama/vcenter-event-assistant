@@ -16,6 +16,10 @@ export interface BaselineValues {
 type BaselineConfig = { exclude_event_types?: unknown }
 
 export const EXCLUDED_TYPES_LABEL = '除く種別（1 行に 1 つ）'
+/** 候補の欄。サーバーに送る値ではないので、`BASELINE_FIELDS` には入れない。 */
+export const CANDIDATE_FIELD = 'exclude_candidate'
+export const CANDIDATE_LEFT_MESSAGE = 'まだ加えていない種別があります。「加える」を押すか、欄を空にしてください。'
+
 export const BASELINE_FIELD_LABELS: Record<BaselineField, string> = { exclude_event_types: '除く種別' }
 
 const LIMIT_MESSAGE = `除く種別は ${MAX_EXCLUDED_EVENT_TYPES} 件まで、1 件 ${MAX_EXCLUDED_EVENT_TYPE_CHARS} 文字までで入力してください。`
@@ -90,8 +94,12 @@ export function baselineServerErrors(error: unknown): FieldErrors<BaselineField>
   if (error.detail.includes('config.exclude_event_types must be')) {
     return { exclude_event_types: 'サーバーが受け付けない種別があります。1 行に 1 つずつ、種別の名前を入力してください。' }
   }
-  // 新しい版で足した項目が、版を戻した後に残っているとき。
+  return null
+}
+
+/** 除く種別のせいでない 422 の文（新しい版で足した項目が、版を戻した後に残っているとき）。直せる欄が無いので、上の帯に出す。 */
+export function baselineServerNotice(error: unknown): string | null {
+  if (!(error instanceof ApiError) || error.status !== 422 || typeof error.detail !== 'string') return null
   const extra = error.detail.match(/baseline_unusual config does not accept: (.+)/)?.[1]
-  if (!extra) return null
-  return { exclude_event_types: `サーバーが受け付けない設定（${extra}）が残っているため、保存できません。ルールを作り直してください。` }
+  return extra ? `サーバーが受け付けない設定（${extra}）が残っているため、保存できません。ルールを作り直してください。` : null
 }

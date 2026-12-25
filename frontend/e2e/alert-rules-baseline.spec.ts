@@ -43,6 +43,11 @@ test('平常との比較のルールを追加し、除く種別を変え、空�
     await page.keyboard.press('Tab')
     await expect(form.getByLabel('記録のある種別から探す')).toBeFocused()
     await page.keyboard.type('vim.event.Known')
+    // 加えずに「追加」を押すと、止めて候補の欄へ戻す。
+    await form.getByRole('button', { name: '追加', exact: true }).press('Enter')
+    await expect(form.getByText('まだ加えていない種別があります。「加える」を押すか、欄を空にしてください。')).toBeVisible()
+    await expect(form.getByLabel('記録のある種別から探す')).toBeFocused()
+    expect(await stored()).toBeUndefined()
     await page.keyboard.press('Tab')
     await page.keyboard.press('Enter')
     await expect(form.getByRole('status')).toHaveText('「vim.event.Known」を加えました。')
