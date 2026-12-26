@@ -283,8 +283,8 @@ async def test_silent_close_writes_a_row_only_for_webhooks(rule, clock) -> None:
     assert [(await _state(rule, key)).open_targets for key in "ab"] == [["email"], ["email"]]
 
 
-async def test_unknown_targets_stay_unknown_so_that_later_recovery_is_sent(rule, clock) -> None:
-    """種別ごとの行（NULL）を、対象ごとへの切り替えで閉じ、種別ごとに戻した後も、手の解消で回復が届く。"""
+async def test_silently_closed_event_type_row_keeps_the_mail_for_later_recovery(rule, clock) -> None:
+    """種別ごとの行を、対象ごとへの切り替えで閉じ、種別ごとに戻した後も、手の解消で回復が届く。"""
     rule.config = {"threshold": 60, "cooldown_minutes": 5}
     key = "HostConnectionLostEvent"
     now = datetime.now(timezone.utc)
@@ -302,15 +302,18 @@ async def test_unknown_targets_stay_unknown_so_that_later_recovery_is_sent(rule,
     await event(1, now - timedelta(minutes=2))
     async with session_scope() as session:
         await close_silently(_deps(), session, rule, (await _states(session, rule))[key], extra_context={})
-    assert (await _state(rule, key)).open_targets is None
+    assert (await _state(rule, key)).open_targets == ["email"]
     await event(2, now - timedelta(minutes=1))
-    assert await _close(rule, key) == list(BOTH)
-    assert (await _state(rule, key)).open_targets is None
+    # ルールの通知先（``_close`` は Webhook も渡す）ではなく、発火を知らせた先に送る
+    assert await _close(rule, key) == ["email"]
+    assert (await _state(rule, key)).open_targets == []
     assert await _history(rule) == [(key, "firing", None), (key, "firing", None), (key, "resolved", None)]
-    # この部品で発火しても、分からないまま残す
+    # 対象を列に持つ種類は、残っていた NULL の行を発火させても、分からないまま残す
+    async with session_scope() as session:
+        await session.execute(update(AlertState).values(open_targets=None))
     clock.now += timedelta(hours=1)
     assert await _fire(rule, [key]) == 1
-    async with session_scope() as session:  # JSON の null ではなく SQL の NULL（E3 の移行が埋める行）
+    async with session_scope() as session:  # JSON の null ではなく SQL の NULL
         assert await session.scalar(select(func.count()).select_from(AlertState).where(AlertState.open_targets.is_(None))) == 1
 
 

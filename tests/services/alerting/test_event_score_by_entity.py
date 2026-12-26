@@ -396,7 +396,7 @@ async def test_switching_the_key_closes_old_rows_silently_and_notifies_again(wor
     assert await world.evaluate() == (1, 1)
     states = await world.states()
     assert {key: row.state for key, row in states.items()} == {LOST: "resolved", KEY: "firing"}
-    assert states[LOST].open_targets is None  # 「分からない」のまま残す
+    assert states[LOST].open_targets == ["email"]  # 発火を受け取ったメールには、まだ回復を知らせていない
 
     await world.config(key_by="event_type")
     await world.event(ago=1)
