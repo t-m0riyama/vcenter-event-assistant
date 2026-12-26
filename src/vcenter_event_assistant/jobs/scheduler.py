@@ -35,6 +35,7 @@ from vcenter_event_assistant.services.baseline.rollup import (
     rollup_hourly,
 )
 from vcenter_event_assistant.services.alerting.notification_outbox import deliver_notifications
+from vcenter_event_assistant.services.alerting.webhook_outbox import deliver_webhooks
 from vcenter_event_assistant.services.digest.digest_run import run_digest_once
 from vcenter_event_assistant.services.digest.digest_timezone import (
     resolve_digest_timezone,
@@ -281,6 +282,18 @@ async def deliver_alert_notifications(settings: Settings) -> None:
         logger.exception("alert notification delivery job failed")
 
 
+async def deliver_alert_webhooks(settings: Settings) -> None:
+    """Webhook の配送。メールとは別のジョブにし、互いを待たせない。"""
+    try:
+        await deliver_webhooks(settings)
+    except asyncio.CancelledError:
+        # 停止のとき（``_CANCELLED_AT_SHUTDOWN``）。ここから出すと、APScheduler が ERROR と
+        # トレースバックで記録する。
+        logger.info("webhook delivery cancelled for shutdown; unsent rows stay queued")
+    except Exception:
+        logger.exception("alert webhook delivery job failed")
+
+
 async def run_web_research(settings: Settings) -> None:
     """高スコア event_type の WEB 事前調査を 1 サイクル実行する。"""
     try:
@@ -395,6 +408,9 @@ SCHEDULER_SHUTDOWN_TIMEOUT = 10.0
 #: 取り消したジョブの後始末を待つ上限（秒）。通知の送信は、取り消されても送信中の 1 件を
 #: 送りきろうとする（notification_outbox.py）。待ちきれないものは残したまま停止を進める。
 _CANCEL_GRACE_SECONDS = 5.0
+#: 停止のとき、終わりを待たずに取り消すジョブ。取り消されても DB の処理を途中で切らないものだけを入れる。
+#: Webhook は、送信だけを取り消す（送信待ちの行が残り、起動の後に送り直す）。
+_CANCELLED_AT_SHUTDOWN = frozenset({"deliver_alert_webhooks"})
 
 
 class _DrainingAsyncIOExecutor(AsyncIOExecutor):
@@ -440,6 +456,9 @@ class _DrainingAsyncIOExecutor(AsyncIOExecutor):
         running = dict(self._running)
         if not running:
             return
+        for f, job_id in running.items():
+            if job_id in _CANCELLED_AT_SHUTDOWN:
+                f.cancel()
         _, pending = await asyncio.wait(running, timeout=timeout)
         for f in pending:
             logger.warning(
@@ -590,6 +609,15 @@ def setup_scheduler(app: "FastAPI", settings: Settings, *, registry=None) -> Asy
         "interval",
         seconds=settings.alert_delivery_interval_seconds,
         id="deliver_alert_notifications",
+        kwargs={"settings": settings},
+        **_job_options_for_interval(settings.alert_delivery_interval_seconds),
+    )
+    # 送り先の設定が無くても回す（設定から消えた送り先の行を終わらせるため）。行が無ければ問い合わせ 1 本で終わる。
+    scheduler.add_job(
+        deliver_alert_webhooks,
+        "interval",
+        seconds=settings.alert_delivery_interval_seconds,
+        id="deliver_alert_webhooks",
         kwargs={"settings": settings},
         **_job_options_for_interval(settings.alert_delivery_interval_seconds),
     )

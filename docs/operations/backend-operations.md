@@ -452,7 +452,7 @@ TLS:
 
 #### F) Webhook（準備中。今の版では送られない）
 
-アラートを Webhook にも送るための設定。**今の版では、設定しても何も送られない**（ルールから送り先を選ぶ画面と API が、まだ無い。Issue #576）。起動のときの検証だけが働くので、誤りがあると起動しない。急いで設定する必要は無い。
+アラートを Webhook にも送るための設定。**今の版では、設定しても何も送られない**（配送のジョブはあるが、ルールから送り先を選ぶ画面と API が無く、送るものが作られない。Issue #576）。起動のときの検証は働くので、誤りがあると起動しない。急いで設定する必要は無い。
 
 | 環境変数 | 内容 |
 |---|---|
@@ -494,6 +494,18 @@ APP_PUBLIC_URL=https://vea.example.com
       expected = hmac.new(secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
       return hmac.compare_digest(f"v1={expected}".encode(), signature.encode("utf-8", "replace"))
   ```
+
+配送のジョブ `deliver_alert_webhooks`（送るものが作られるようになってからの動き）:
+
+- メールのジョブとは別に動き、互いを待たせない。間隔・1 回の件数・再送の間隔・打ち切りは、メールと同じ設定（`ALERT_DELIVERY_*`・`ALERT_RETRY_*`）を使う。件数の枠は送り先ごと。
+- 送り先どうしは同時に、1 つの送り先には古い順に 1 件ずつ送る。接続の失敗・時間切れ（1 件 10 秒）・408・429・5xx は再送し、その回はその送り先の残りを送らない。ほかの 4xx と 3xx は、すぐ `failed` で終わる（設定を直しても、終わった分は送り直さない）。
+- 再送の間隔は通知ごとに数える。止まった送り先に通知がたまると、10 秒ごとに別の通知で 1 件ずつ試み続ける。相手を長く止めるときは、`ALERT_WEBHOOKS` から外す（送信待ちは `skipped` で終わる）。
+- 遅い送り先は、1 回に 30 秒で区切る（始めた 1 件は終わらせるので、最長で約 40 秒。DB の処理が詰まっていないとき）。その間は次の回が始まらないので、**ほかの送り先の新しい通知もその分だけ遅れ**、`maximum number of running instances reached` の警告が出る。メールは遅れない。
+- 同じアラートのより新しい発火か回復をすでに届けていれば、古い通知の再送は省く（`skipped`、理由「追い越された」）。新しい側の履歴を消すと、省けない。
+- `ALERT_WEBHOOKS` から消した（名前を変えた）送り先の、送信待ちの通知は `skipped` で終わる。送信待ちが残っている間は、名前を変えない。大文字と小文字も区別する。
+- 本文は登録したときのまま送る。`include_details` を `false` に変えても、送信待ちの分には効かない。
+- アプリの停止は、送信中の Webhook を待たずに取り消す。送信待ちは残り、起動した後、再送の時刻（60 秒〜1 時間後）に送り直す。受け側に届いた後に取り消されたときや、応答を受け取れなかったときは、同じ通知が 2 回届く（`delivery_id` が同じ）。
+- `webhook delivery complete destinations=… seconds=… succeeded=… retrying=… failed=… skipped=…` を、送るものがあった回だけ出す。送り先ごとの失敗は `Webhook not delivered: destination=… result=… reason=…`、DB などの異常は `Webhook delivery failed …`、ジョブ全体の異常は `alert webhook delivery job failed`。
 
 **起動の誤りの文に、`input_value=…` と `input_type=…` は出ない。** 秘密の値がログに残らないよう、どの設定の誤りでも pydantic の文から除いた。項目の名前と理由は今までどおり出る（例: `smtp_port` と `Input should be a valid integer`）ので、値は `.env` で確かめる。アプリ自身の文が書く値（`LOG_LEVEL` の誤りの値、CA のファイルのパス）は、今までどおり出る。
 

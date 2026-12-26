@@ -1,6 +1,6 @@
 """Webhook の送信（Issue #576 の PR E2a。計画書 2.5 の「送り先の制限」「送り方」「秘密の値を漏らさない」）。
 
-まだどこからも呼ばない。配送のジョブは PR E2b、ルールからの登録は PR E3 でつなぐ。
+配送のジョブ（``webhook_outbox.py``）が呼ぶ。ルールからの登録は PR E3 でつなぐので、それまでは送るものが無い。
 """
 
 from __future__ import annotations
@@ -128,7 +128,7 @@ class WebhookChannel:
         self._ssl_context = webhook_ssl_context(settings)
 
     async def send(self, target: WebhookTarget, body: str) -> WebhookOutcome:
-        """保存した本文を 1 回送る。取り消しのほかは、例外を出さずに結果で返す。"""
+        """保存した本文を 1 回送る。取り消し（応答を受ける前）のほかは、例外を出さずに結果で返す。"""
         if target.format != "json":
             return WebhookOutcome("failed", f"{target.format} の形には、まだ対応していません")
         try:
@@ -150,6 +150,9 @@ class WebhookChannel:
         try:
             async with asyncio.timeout(WEBHOOK_TIMEOUT_SECONDS):
                 await self._post(target, content, statuses)
+        except asyncio.CancelledError:
+            if not statuses:
+                raise  # 応答を受けた後の取り消しでは、届いたことを捨てない（捨てると、もう一度送る）。
         except TimeoutError:
             outcome = WebhookOutcome("retry", f"時間切れ（{WEBHOOK_TIMEOUT_SECONDS} 秒）")
         except _AddressRefused as exc:
