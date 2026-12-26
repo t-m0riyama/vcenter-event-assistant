@@ -147,13 +147,18 @@
   - `GET /api/entities/alerts` の `enabled_rule_count` は、`metric_threshold`・`event_pattern` ・`entity_state` と、`key_by` が `entity` の `event_score` を数える。`baseline_unusual` は対象を持たないので数えない。
   - 知らせなかった行（`notify_reason` のある行）: タイムラインの `detail` の末尾に理由を書く（LLM の材料には `detail` を送らない）。発火なら兆候（`is_signal`）に数える。概要の新着（`latest_fired_history_id`・`new_fired`）からは `cooldown` だけを除く。
   - `GET /api/alerts/history` の `resolves_silently`: 解消できる行のうち、`open_targets` が `[]`（発火をどこにも知らせていない）のときだけ `true` で入る。解消の確認の文が使う。
-- **通知の規則:** `services/alerting/notify_rules.py`（Issue #576 の PR B2a）。呼ぶのは、対象ごとの `event_score`・状態のアラート・平常との比較の評価、対象を列に持つ行の手動の解消、鍵の切り替えと種類の変更で残った行の始末だけ。
+- **通知の規則:** `services/alerting/notify_rules.py`（Issue #576 の PR B2a）。上限と間隔（`register_firings()`）を使うのは、対象ごとの `event_score`・状態のアラート・平常との比較の評価だけ。版の比較は、すべての種類の評価と手動の解消が使う（PR E3a）。
   - 状態の行は `write_state()` だけで変える。読んだ `notify_seq` のままの行だけを変えて版を 1 進め、負けたら `AlertStateChanged` を出す。評価は、この例外を `session_scope` の外まで出してルールの評価を丸ごと戻す。手動の解消は `retry_if_changed()` で、毎回新しいセッションで読み直す（最初を含めて 3 回まで）。やり直すたびに `AlertEvaluationDeps` も作り直す（使い回すと、戻した通知がキューに残り、次に登録される）。属性への代入は、id だけを条件に flush され、版の比較をすり抜けるので使わない。
+  - メトリクス・種別ごとの `event_score`・障害パターンの評価は、行の属性に代入してから `write_assigned()` で書く。変わった列だけを、`write_state()` と同じ条件で書く。**代入を始めてから呼ぶまでに、問い合わせ・flush・`begin_nested()` をしない**（どれも flush し、版の比較をすり抜ける）。障害パターンの単位（`alert_event_pattern_units`）は、行の後に書く。手動の解消も同じ順で、逆にすると PostgreSQL でデッドロックする。単位だけが変わったときは、その単位を引く行の鍵を `touched` に渡して版を進める。
+  - 障害パターンで発火中の単位が別の鍵の行へ移るときは、`_Handover` が `open_targets` を引き継ぐ。経路を足したら、引き継ぎも足す。
   - `register_firings()` は、1 回の評価の発火を 1 度に受ける。順は、再通知の間隔、上限（1 ルール 10 分で 20 件。`registered_at` で数える）。省いた行は `notify_reason` を付けて履歴にだけ残し（`firing` のままの再通知は残さない）、件数を最後に送る 1 通の本文と `extra_context` の `omitted_count` に入れる。`load_details` を渡すと、送ると決まった分の本文だけを読む。
-  - `register_closing()` は回復と `stale`、`close_silently()` は通知なしの解消。`opened_targets()`・`closing_targets()`・`silent_close_targets()`・`move_targets()` は `open_targets` の計算だけをする。NULL（分からない）の行は、発火でも解消でも NULL のまま残す。
+  - `register_closing()` は回復と `stale`、`close_silently()` は通知なしの解消。`opened_targets()`・`closing_targets()`・`silent_close_targets()`・`move_targets()` は `open_targets` の計算だけをする。移行 `a576e3a4b5c6` の後は、どの種類も値を入れて行を作る（NULL の行は無い）。残っていれば、`known_targets()` が移行と同じ規則で読む。
   - `close_target_rows()`（PR C1c）は、対象を列に持たない種類（`metric_threshold`・`event_pattern`・種別ごとの `event_score`）の評価が、状態の行を読んだ直後に呼ぶ。`vcenter_id` のある、解消していない行（`firing`・`stale`・`pending`）は、読み込みで種類を変えたか `key_by` を戻したルールに残ったものなので、知らせずに閉じる。行は評価が元から全部読むので、問い合わせは増えない。種類を変える道は読み込みの上書きだけ（`PATCH` は `rule_type` を受け取らない）。
   - `notify_reason` のある通知は、`enqueue_notification()` が `delivery_status = "skipped"` の履歴だけを作り、送信待ち・スナップショット・材料は作らない。`GET /api/alerts/history` は、値のある行だけに `notify_reason` を返す。
-- **配送の表**（Issue #576 の PR E1a、移行 `a576e1b2c3d4`。計画書の 2.5）: 本体が作るのは、まだメールの行だけ。Webhook の行は PR E3 から。
+- **配送の表**（Issue #576 の PR E1a、移行 `a576e1b2c3d4`。計画書の 2.5）: 本体が作るのは、まだメールの行だけ。Webhook の行は PR E3b から。
+- **ルールの通知先**（PR E3a、移行 `a576e3a4b5c6`）: `alert_rules.notify_targets`。`email` と `webhook:名前` の一覧で、NULL はメールだけ、`[]` は「送らない」。**保存するだけで、評価はまだ読まない**（どの値でもメールだけに送る）。
+  - `PATCH` と読み込みは、欄を送らなければ今の値を保ち、null なら既定に戻す（`model_fields_set` で見分ける）。形の誤りと 20 件を超えるものは 422。`ALERT_WEBHOOKS` に無い名前は断らずに保存し、読み込みの応答の `unknown_notify_targets` に入れる。
+  - 監査はイベント `alert_rule.notify_targets`。作成と変更は送った値（null は `default`、`[]` は `none`）、読み込みは変わったルールの数。
   - `alert_deliveries`: 履歴 1 行に、通知先ごとに 1 行。結果が決まった後も残り、履歴を消すと消える。`channel` は `email`・`webhook`、`destination` は通知先の名前（メールは `email`。宛先や URL は入れない）、`status` は履歴の `delivery_status` と同じ値。`notify_reason` のある履歴と、表を作る前に終わった履歴には無い。
   - `alert_delivery_outbox`: 送信待ち（主キーは `delivery_id`。クラスは `AlertNotificationOutbox`）。件名・本文・宛先・送信待ちの JSON を持ち、結果が決まったら消す。
   - `is_mock` は登録したときのモードで決め、後で変えない。モックかどうかは、履歴の `channel` ではなくこの列で判定する。
