@@ -194,12 +194,18 @@ async def test_result_by_status(status: str, expected: str) -> None:
     assert len(server.requests) == 1 and elsewhere.requests == []
 
 
-async def test_teams_and_slack_are_not_sent_yet() -> None:
-    async with serve() as server:
-        for name in ("teams", "slack"):
-            outcome = await _channel().send(_target(f"http://{NAME}:{server.port}/", format=name), BODY)
-            assert outcome.result == "failed"
-    assert server.requests == []
+@pytest.mark.parametrize("name", ["teams", "slack"])
+async def test_chat_is_sent_and_judged_by_the_status_alone(name: str, log: Callable[[], str]) -> None:
+    """Workflows は 202、Slack は 200 で受ける。応答の本文は読まず、ログにも出さない。"""
+    async with serve(_reply("202 Accepted")) as good, serve(_reply("404 Not Found")) as bad:
+        outcomes = [
+            await _channel().send(_target(f"http://{NAME}:{server.port}/", format=name), BODY) for server in (good, bad)
+        ]
+    assert outcomes == [WebhookOutcome("succeeded"), WebhookOutcome("failed", "HTTP 404")]
+    ((_, headers, body),) = good.requests
+    assert body == BODY.encode() and headers["content-type"] == "application/json"
+    assert not {"authorization", "x-vea-signature", "x-vea-timestamp"} & headers.keys()
+    assert CANARY not in log()
 
 
 @pytest.mark.parametrize(

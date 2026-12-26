@@ -105,6 +105,7 @@ async def _resolve(host: str, port: int) -> list[str]:
 
 
 def _outcome_for_status(status: int) -> WebhookOutcome:
+    """どの形でも番号だけで決め、応答の本文は読まない（製品の文書は、計画書 2.5 の「Teams と Slack の形」）。"""
     if 200 <= status < 300:
         return WebhookOutcome("succeeded")
     again = status in (408, 429) or status >= 500
@@ -129,8 +130,6 @@ class WebhookChannel:
 
     async def send(self, target: WebhookTarget, body: str) -> WebhookOutcome:
         """保存した本文を 1 回送る。取り消し（応答を受ける前）のほかは、例外を出さずに結果で返す。"""
-        if target.format != "json":
-            return WebhookOutcome("failed", f"{target.format} の形には、まだ対応していません")
         try:
             content = body.encode("utf-8")
         except UnicodeEncodeError:  # 単独のサロゲート。保存した本文は変わらないので、送り直しても直らない。

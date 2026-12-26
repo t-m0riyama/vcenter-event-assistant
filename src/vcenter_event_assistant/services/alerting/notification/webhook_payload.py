@@ -1,4 +1,4 @@
-"""Webhook の本文。自作の受け側に送る、固定の JSON（Issue #576 の PR E2a。計画書 2.5 の「送り方」）。"""
+"""Webhook の本文。自作の受け側に送る固定の JSON と、Teams・Slack の形の入口（Issue #576。計画書 2.5 の「送り方」）。"""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ from datetime import datetime
 from typing import Any
 
 from vcenter_event_assistant.services.alerting.alert_eval_common import PendingAlertNotification, as_utc
+from vcenter_event_assistant.services.alerting.notification.webhook_chat import ChatMessage, slack_body, teams_body
+from vcenter_event_assistant.services.alerting.notification.webhook_config import WebhookFormat
 
 WEBHOOK_BODY_VERSION = 1
 MAX_WEBHOOK_BODY_BYTES = 64 * 1024
@@ -29,12 +31,24 @@ def build_webhook_body(
     vcenter_name: str | None,
     include_details: bool,
     link: str | None,
+    format: WebhookFormat = "json",
 ) -> str:
-    """送信待ちに保存する本文。再送でも作り直さない。
+    """送信待ちに保存する本文。再送でも作り直さない。``format`` は送り先の設定の値。
 
     既定（``include_details`` が偽）では、対象・vCenter・イベントの本文を含みうる項目を入れず、件名もルール名だけで
     作り直す。``subject``・``text`` はメールと同じ件名と本文で、詳細を足すときだけ使う。
     """
+    resource = pending.extra_context.get("resource_label") or pending.entity_name
+    omitted_count = pending.extra_context.get("omitted_count", 0)
+    if format != "json":
+        details = (("対象", resource), ("vCenter", vcenter_name if pending.vcenter_id else None), ("件名", subject))
+        message = ChatMessage(
+            state=pending.state, reason=reason, rule_name=pending.rule_name, alert_level=pending.alert_level,
+            occurred_at=as_utc(occurred_at), omitted_count=omitted_count,
+            ids=(("通知", delivery_id), ("アラート", alert_uid), ("番号", sequence)), link=link,
+            details=details if include_details else (), text=text if include_details else "",
+        )
+        return _dump(teams_body(message) if format == "teams" else slack_body(message))
     body: dict[str, Any] = {
         "version": WEBHOOK_BODY_VERSION,
         "delivery_id": delivery_id,
@@ -47,7 +61,7 @@ def build_webhook_body(
         "alert_level": pending.alert_level,
         "fired_at": as_utc(pending.fired_at).isoformat(),
         "resolved_at": as_utc(pending.resolved_at).isoformat() if pending.resolved_at else None,
-        "omitted_count": pending.extra_context.get("omitted_count", 0),
+        "omitted_count": omitted_count,
         "subject": f"[{pending.state.upper()}] {pending.rule_name}",
     }
     if link is not None:
@@ -57,7 +71,7 @@ def build_webhook_body(
     body |= {
         "rule": {"id": pending.rule_id, "name": pending.rule_name, "type": pending.rule_type},
         "context_key": pending.context_key,
-        "resource": _clip(pending.extra_context.get("resource_label") or pending.entity_name),
+        "resource": _clip(resource),
         "vcenter": {"id": str(pending.vcenter_id), "name": _clip(vcenter_name)} if pending.vcenter_id else None,
         "subject": _clip(subject),
     }

@@ -37,16 +37,17 @@ def test_defaults_and_all_fields(monkeypatch: pytest.MonkeyPatch) -> None:
     assert load_webhook_targets(_settings([])) == ()
 
     items = [_item(), _item(
-        name="chat-1", format="slack", secret="s", authorization="Bearer x", include_details=True,
-    )]
+        name="chat-1", format="json", secret="s", authorization="Bearer x", include_details=True,
+    ), _item(name="chat-2", format="slack", secret=None, authorization=None), _item(name="chat-3", format="teams")]
     monkeypatch.setenv("ALERT_WEBHOOKS", json.dumps(items))
-    first, second = load_webhook_targets(Settings())
+    first, second, *chats = load_webhook_targets(Settings())
     assert (first.name, first.format, first.secret, first.authorization, first.include_details) == (
         "ops", "json", None, None, False,
     )
     assert first.url.get_secret_value() == URL
     assert second.secret is not None and second.authorization is not None
-    assert (second.format, second.include_details) == ("slack", True)
+    assert (second.format, second.include_details) == ("json", True)
+    assert [(c.format, c.secret, c.authorization) for c in chats] == [("slack", None, None), ("teams", None, None)]
     assert (second.secret.get_secret_value(), second.authorization.get_secret_value()) == ("s", "Bearer x")
 
 
@@ -85,6 +86,11 @@ def test_values_are_not_in_repr() -> None:
         pytest.param([_item(authorization=f"Bearer {CANARY}\r\nX: y")], "ops", id="header-injection"),
         pytest.param([_item(authorization=f"Bearer {CANARY}あ")], "ops", id="header-not-ascii"),
         pytest.param([_item(include_details="false")], "ops", id="details-not-boolean"),
+        # Teams と Slack は、署名も固定の Authorization も確かめない（Teams の「だれでも」は、付いていると失敗する）。
+        *(
+            pytest.param([_item(format=chat, **{key: CANARY})], f"ops: format が {chat} ", id=f"{chat}-{key}")
+            for chat in ("teams", "slack") for key in ("secret", "authorization")
+        ),
         # JSON の \\ud800 は、UTF-8 にできない文字になる。
         pytest.param([_item(url=f"{URL}/\ud800")], "ops", id="surrogate-in-path"),
         pytest.param([_item(url=f"{URL}?t=\ud800")], "ops", id="surrogate-in-query"),
