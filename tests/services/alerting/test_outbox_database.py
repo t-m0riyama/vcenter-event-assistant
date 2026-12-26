@@ -1864,6 +1864,8 @@ async def test_notify_targets_migration_fills_only_unknown_rows(database, monkey
         (2, "stale", None, None), (3, "resolved", None, None), (4, "pending", None, None),
         # 対象を列に持つ行は値を持つ。発火を知らせていない [] を ["email"] にしない。
         (5, "firing", "ab" * 16, "[]"), (6, "firing", "ab" * 16, '["email"]'), (7, "resolved", "ab" * 16, '["email"]'),
+        # JSON の null（SQL の NULL ではない）。アプリは書かないが、残っていれば NULL と同じに埋める。
+        (8, "firing", None, "null"), (9, "resolved", "ab" * 16, "null"),
     ]
     async with engine.begin() as connection:
         for state_id, state, vcenter_id, targets in rows:
@@ -1887,7 +1889,7 @@ async def test_notify_targets_migration_fills_only_unknown_rows(database, monkey
             return dict(found.tuples().all())
 
     before = await content()
-    filled = {1: ["email"], 2: ["email"], 3: [], 4: [], 5: [], 6: ["email"], 7: ["email"]}
+    filled = {1: ["email"], 2: ["email"], 3: [], 4: [], 5: [], 6: ["email"], 7: ["email"], 8: ["email"], 9: []}
 
     def stop(*args, **kwargs):
         raise RuntimeError("stopped")
@@ -1919,9 +1921,9 @@ async def test_notify_targets_migration_fills_only_unknown_rows(database, monkey
                 text("UPDATE alert_states SET open_targets = :value WHERE id = :id"), {"value": value, "id": state_id}
             )
     await _run(engine, settings, (command.downgrade, _SUMMARY))
-    assert await targets() == {1: None, 2: None, 3: None, 4: None, 5: [], 6: ["email"], 7: []}
+    assert await targets() == {1: None, 2: None, 3: None, 4: None, 5: [], 6: ["email"], 7: [], 8: None, 9: []}
     assert await _rows(engine, "SELECT id FROM alert_states WHERE open_targets IS NULL ORDER BY id") == [
-        {"id": 1}, {"id": 2}, {"id": 3}, {"id": 4},
+        {"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}, {"id": 8},
     ]
     assert await content() | {"alert_states": None} == before | {"alert_states": None}
 

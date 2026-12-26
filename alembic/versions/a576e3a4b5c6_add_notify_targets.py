@@ -7,7 +7,8 @@ Revises: a576e2b3c4d5
 
 - ``alert_rules.notify_targets``: NULL はメールだけ（今までと同じ）。過去のルールは埋めない。
 - ``alert_states.open_targets``: NULL の行だけを埋める。この版より前の通知先はメールしか無いので、発火中と ``stale`` は
-  ``["email"]``、ほかは ``[]``。値のある行（発火を知らせていない ``[]`` を含む）は変えない。
+  ``["email"]``、ほかは ``[]``。値のある行（発火を知らせていない ``[]`` を含む）は変えない。JSON の ``null`` の行も
+  埋める（アプリは書かないが、手で入れた行などで残ると、NULL と同じ「分からない」と読まれるため）。
 
 戻すとき、対象を列に持たない行は NULL に戻す。前の版は、この行を発火させても ``open_targets`` を書かない。``[]`` を残すと、
 通知履歴の画面が「解消しても知らせない」と誤り、もう一度上げたときに回復のメールが届かない。対象を列に持つ行は、前の版も
@@ -42,7 +43,9 @@ def upgrade() -> None:
     # SQLite は、途中で止まると足した列だけが残る。流し直せるよう、列があっても値の無い行を埋める。
     if not _has_column():
         op.add_column(_TABLE, sa.Column(_COLUMN, sa.JSON(), nullable=True))
-    unknown, open_now = _states.c.open_targets.is_(sa.null()), _states.c.state.in_(("firing", "stale"))
+    column = _states.c.open_targets
+    unknown = sa.or_(column.is_(sa.null()), sa.cast(column, sa.Text) == "null")
+    open_now = _states.c.state.in_(("firing", "stale"))
     op.execute(_states.update().where(unknown, open_now).values(open_targets=[_EMAIL]))
     op.execute(_states.update().where(unknown).values(open_targets=[]))
 

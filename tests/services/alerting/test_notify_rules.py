@@ -34,12 +34,14 @@ from vcenter_event_assistant.services.alerting.notify_rules import (
     FiringCandidate,
     close_silently,
     closing_targets,
+    mark_notified,
     move_targets,
     opened_targets,
     register_closing,
     register_firings,
     retry_if_changed,
     silent_close_targets,
+    write_assigned,
     write_state,
 )
 from vcenter_event_assistant.services.ingestion import purge_old_alert_states
@@ -530,6 +532,35 @@ async def test_losing_write_leaves_the_row_object_untouched(rule, clock) -> None
         with pytest.raises(AlertStateChanged):
             await write_state(session, state, {"state": "resolved"})
         assert (state.state, state.notify_seq) == ("firing", 1)
+
+
+async def test_assigned_rows_are_written_in_id_order(rule, clock, monkeypatch) -> None:
+    """渡した順によらず id の順に書く（順が揺れると、PostgreSQL で行の錠を互いに待ち合いうる）。"""
+    await _fire(rule, ["a", "b", "c"])
+    written: list[int] = []
+
+    async def record(session, state, values) -> None:
+        written.append(state.id)
+        await write_state(session, state, values)
+
+    monkeypatch.setattr(notify_rules, "write_state", record)
+    async with session_scope() as session:
+        states = await _states(session, rule)
+        for state in states.values():
+            state.state = "stale"
+        await write_assigned(session, [states[key] for key in ("c", "a", "b")])
+    assert written == sorted(state.id for state in states.values())
+    assert {(await _state(rule, key)).state for key in "abc"} == {"stale"}
+
+
+def test_marking_a_new_row_keeps_targets_handed_over_from_another_key() -> None:
+    """鍵の移動で引き継いだ先を、まだ保存していない行の発火で消さない。"""
+    for state, expected in (
+        (AlertState(state="firing"), ["email"]), (AlertState(open_targets=["ops"]), ["ops", "email"]),
+        (AlertState(open_targets=["email"]), ["email"]),
+    ):
+        mark_notified(state)
+        assert state.open_targets == expected
 
 
 # --- 古い状態の行の削除 ---

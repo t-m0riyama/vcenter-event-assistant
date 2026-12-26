@@ -378,9 +378,14 @@ async def import_alert_rules(
         _audit_capture_evidence(actor, "import", enabled=enabled, disabled=disabled)
     if deleted:
         _audit_capture_evidence(actor, "delete", deleted=deleted)
+    # 知らせるのは、この読み込みで書いた値だけ（飛ばしたルールと、欄の無いルールに前から入っている値は含めない）。
+    written = [
+        rule.notify_targets for rule in body.rules
+        if NOTIFY_TARGETS in rule.model_fields_set and (body.overwrite_existing or rule.name not in targets_before)
+    ]
     return AlertRulesImportResponse(
         rules_count=rules_count, capture_evidence_enabled=enabled, capture_evidence_disabled=disabled,
-        unknown_notify_targets=_unknown_targets(targets_after.values(), settings),
+        unknown_notify_targets=_unknown_targets(written, settings),
     )
 
 

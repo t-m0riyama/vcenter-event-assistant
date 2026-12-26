@@ -75,11 +75,12 @@ def _should_notify(state: AlertState | AlertEventPatternUnit, now: datetime, coo
 
 def _judge(
     states: dict[str, _S], by_key: Mapping[str, list[PatternDetection]], create: Callable[[str], _S],
-    now: datetime, cooldown: int, resolvable: Callable[[str], bool],
+    now: datetime, cooldown: int, resolvable: Callable[[str], bool], before_firing: Callable[[_S], None] | None = None,
 ) -> tuple[list[str], int]:
     """ホストの鍵ごとに、発火・再通知・クールダウン中の吸収・無通知の解消を決め、通知する鍵と解消の数を返す。
 
     ``host`` と ``shared`` のルールが共有する。入力は評価の始めの ``states`` だけで、ほかの鍵の結果は読まない。
+    ``before_firing`` は、通知する鍵の状態を発火に変える直前に呼ぶ。
     """
     notified: list[str] = []
     for key, matches in by_key.items():
@@ -93,6 +94,8 @@ def _judge(
             if not _should_notify(state, now, cooldown):
                 state.fired_at = last_utc
                 continue
+        if before_firing is not None:
+            before_firing(state)
         state.state = "firing"
         state.fired_at = last_utc
         state.last_notified_at = now
@@ -318,6 +321,8 @@ async def _restore_host_rows(
             handover.move(unit.group_key, unit.context_key, row)
         _copy_state(unit, row)
         row.resource_label = None
+        # 守り。単位を消すので、手動の解消がその単位を引く行の版を進める。今は、手動の解消が行を先に書くので、これが
+        # 無くても、解消した行を発火に戻すことも、消えた単位を書くことも起きない（結果を変えるテストは無い）。
         touched |= {key for key in (unit.context_key, unit.group_key) if key is not None}
         await session.delete(unit)
     handover.close(states)
@@ -488,9 +493,8 @@ async def evaluate_event_pattern_rule(
         restored, touched = await _restore_host_rows(session, rule, states, now)
         notified, resolutions = _judge(
             states, by_key, lambda key: AlertState(rule_id=rule.id, context_key=key), now, cooldown, resolvable,
+            mark_notified,
         )
-        for key in notified:
-            mark_notified(states[key])
         _clear_reused_rows(states)
         await write_assigned(session, states.values(), touched=touched)
         if notified:

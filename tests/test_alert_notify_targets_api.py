@@ -120,6 +120,24 @@ async def test_unknown_names_are_saved_and_reported_by_import(client: AsyncClien
     assert (await _create(client, name="t", notify_targets=["webhook:gone"]))["notify_targets"] == ["webhook:gone"]
 
 
+async def test_import_reports_only_the_names_it_saved(client: AsyncClient) -> None:
+    """飛ばしたルールと、欄の無いルールに前から入っている名前は、ファイルに無いので知らせない。"""
+    await _create(client, name="a", notify_targets=["webhook:gone"])
+    result = await _import(
+        client, RULE | {"name": "a", "notify_targets": ["webhook:other"]},
+        RULE | {"name": "n", "notify_targets": ["webhook:new"]}, overwrite_existing=False,
+    )
+    assert result["unknown_notify_targets"] == ["webhook:new"]
+    assert (await _import(client, RULE | {"name": "a"}))["unknown_notify_targets"] == []
+    assert await _saved(client) == {"a": ["webhook:gone"], "n": ["webhook:new"]}
+
+
+async def test_openapi_says_the_targets_are_not_used_yet(client: AsyncClient) -> None:
+    schemas = create_app().openapi()["components"]["schemas"]
+    for name in ("AlertRuleCreate", "AlertRuleUpdate", "AlertRuleRead"):
+        assert "まだ使われない" in schemas[name]["properties"]["notify_targets"]["description"]
+
+
 async def test_import_keeps_omitted_resets_null_and_skips_existing(client: AsyncClient) -> None:
     for name in ("a", "b", "c"):
         await _create(client, name=name, notify_targets=TARGETS)

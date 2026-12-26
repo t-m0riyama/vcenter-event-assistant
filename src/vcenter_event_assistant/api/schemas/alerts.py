@@ -55,6 +55,11 @@ def _validate_notify_targets(targets: list[str]) -> list[str]:
 
 
 NotifyTargets = Annotated[list[str], AfterValidator(_validate_notify_targets)]
+# OpenAPI に出る説明。PR E3b で「まだ使われない」を外す。
+_NOTIFY_TARGETS_DESCRIPTION = (
+    "通知先の一覧（`email` と `webhook:名前`）。null はメールだけ、[] は送らない。"
+    "**保存するだけで、まだ使われない。** どの値でもメールだけに送る。Webhook を送る版に上げると、保存した値が効き始める。"
+)
 
 
 class AlertRuleCreate(BaseModel):
@@ -63,8 +68,8 @@ class AlertRuleCreate(BaseModel):
     is_enabled: bool = True
     alert_level: Literal["critical", "error", "warning"]
     config: dict = Field(default_factory=dict)
-    # null はメールだけ、[] は「送らない」。読み込みでは、欄が無ければ今の値を保つ（``model_fields_set`` で見分ける）。
-    notify_targets: NotifyTargets | None = None
+    # 読み込みでは、欄が無ければ今の値を保つ（``model_fields_set`` で見分ける）。
+    notify_targets: NotifyTargets | None = Field(default=None, description=_NOTIFY_TARGETS_DESCRIPTION)
 
 
 def ensure_alert_rule_config_json(config: dict) -> None:
@@ -184,7 +189,7 @@ class AlertRuleUpdate(BaseModel):
     alert_level: Literal["critical", "error", "warning"] | None = None
     config: dict | None = None
     # 送らなければ今の値を保ち、null なら既定（メールだけ）に戻す。
-    notify_targets: NotifyTargets | None = None
+    notify_targets: NotifyTargets | None = Field(default=None, description=_NOTIFY_TARGETS_DESCRIPTION)
 
 
 class AlertRuleRead(BaseModel):
@@ -196,7 +201,7 @@ class AlertRuleRead(BaseModel):
     is_enabled: bool
     alert_level: Literal["critical", "error", "warning"]
     config: dict
-    notify_targets: list[str] | None = None
+    notify_targets: list[str] | None = Field(default=None, description=_NOTIFY_TARGETS_DESCRIPTION)
     created_at: datetime
     revision: UUID4
 
@@ -216,7 +221,7 @@ class AlertRulesImportResponse(BaseModel):
     # 材料を集める設定（Issue #577 の config.capture_evidence）が、この読み込みで入った・外れたルールの数。
     capture_evidence_enabled: int = 0
     capture_evidence_disabled: int = 0
-    # 読み込んだルールの通知先のうち、``ALERT_WEBHOOKS`` に無い名前（``webhook:名前``。名前の順）。保存はしている。
+    # この読み込みで保存した通知先のうち、``ALERT_WEBHOOKS`` に無い名前（``webhook:名前``。名前の順）。
     unknown_notify_targets: list[str] = Field(default_factory=list)
 
 

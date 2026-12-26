@@ -45,8 +45,12 @@ def known_targets(state: AlertState) -> list[str]:
 
 
 def mark_notified(state: AlertState) -> None:
-    """今の種類の発火を、メールに知らせた。行を発火に変える前に呼ぶ（まだ保存していない行は、どこにも開いていない）。"""
-    before = [] if state.id is None else known_targets(state)
+    """今の種類の発火を、メールに知らせた。今ある行では、発火に変える前に呼ぶ（NULL を、変える前の状態で読む）。
+
+    まだ保存していない行は、鍵の移動で引き継いだ先が無ければ、どこにも開いていない。
+    """
+    fresh = state.id is None and state.open_targets is None
+    before = [] if fresh else known_targets(state)
     state.open_targets = opened_targets(before, (EMAIL_TARGET,), configured=())
 
 

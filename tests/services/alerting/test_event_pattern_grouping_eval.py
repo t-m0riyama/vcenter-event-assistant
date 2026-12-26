@@ -1777,6 +1777,35 @@ async def test_evaluation_is_deferred_when_a_manual_resolution_commits_first(set
     assert {state for state, _ in (await world.units()).values()} == {"resolved"}
     assert await world.evaluate() == 1  # 新しい検知は、次の評価で知らせる
     assert [state for _, state, *_ in await world.sends()] == ["firing", "resolved", "firing"]
+    # 新しい検知は host-100 だけなので、自分の鍵で知らせ、知らせた先を足す。
+    assert await _opened(world) == {_C1: ("resolved", []), _A: ("firing", ["email"])}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grouping", ["host", "shared"])
+async def test_refiring_after_a_manual_resolution_opens_the_mail_again(settings, monkeypatch, grouping) -> None:
+    """2 台を知らせて手で解消した後、1 台だけが再発火する。知らせた先は、行を発火に変える前に足す。"""
+    world = await _world(settings, grouping=grouping)
+    for host in (_A, _B):
+        await world.pdl(host, 10)
+    assert await world.evaluate() == (1 if grouping == "shared" else 2)
+    for middle in list(await _opened(world)):
+        await world.resolve(middle)
+    await world.drop_events(_A, _B)
+    await world.pdl(_A, 1)
+    seen: list[str | None] = []
+    original = alert_eval_event_pattern.mark_notified
+
+    def record(row: AlertState) -> None:
+        seen.append(row.state)
+        original(row)
+
+    monkeypatch.setattr(alert_eval_event_pattern, "mark_notified", record)
+    assert await world.evaluate() == 1
+    # まとめるルールでは、ホストの鍵の行はここで初めて作る。
+    assert seen == ([None] if grouping == "shared" else ["resolved"])
+    closed = _C1 if grouping == "shared" else _B
+    assert await _opened(world) == {_A: ("firing", ["email"]), closed: ("resolved", [])}
 
 
 @pytest.mark.asyncio
