@@ -686,6 +686,30 @@ async def test_teams_window_leaves_the_rest_for_later(database, clock, monkeypat
         assert _counts(await deliver_webhooks(settings)) == (5, 0, 0, 0)
 
 
+async def test_pause_ends_by_itself():
+    async with asyncio.timeout(WAIT_SECONDS):
+        assert await webhook_outbox._Job(Settings())._pause(0) is None
+
+
+@sqlite_only
+async def test_error_while_pacing_does_not_stop_the_other_targets(database, clock, monkeypatch):
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    for name in ("broken", "ops"):
+        await _queue(settings, rule_id, name)
+    ready = webhook_outbox._Job._ready
+
+    async def fail_for_one(self, name: str) -> bool:
+        if name == "broken":
+            raise RuntimeError("pace")
+        return await ready(self, name)
+
+    monkeypatch.setattr(webhook_outbox._Job, "_ready", fail_for_one)
+    async with serve() as server:
+        _configure(settings, broken=server.port, ops=server.port)
+        assert _counts(await deliver_webhooks(settings)) == (1, 0, 0, 0)
+
+
 @sqlite_only
 async def test_stop_ends_the_pause_between_posts(database, clock, monkeypatch):
     settings, _ = database

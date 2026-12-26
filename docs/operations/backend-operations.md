@@ -497,7 +497,7 @@ APP_PUBLIC_URL=https://vea.example.com
 
 **Teams と Slack**（2026-12-26 に公式の文書で確かめた。実際の投稿では確かめていない）:
 
-- **Teams** は、Workflows の「When a Teams webhook request is received」で受ける。Teams のチャネルの「ワークフロー」で、Webhook を受けてチャネルに投稿するテンプレートから作り、出てきた URL を `url` に書く。認証は「Anyone」（だれでも）にする。ほかの認証は、期限のあるトークンが要るので使えない。作り方は [Microsoft の文書](https://learn.microsoft.com/en-us/microsoftteams/platform/webhooks-and-connectors/how-to/add-incoming-webhook)。旧来の Incoming Webhook（Office 365 コネクタ）は 2026 年 5 月に終わったので、その URL は使えない。
+- **Teams** は、Workflows の「When a Teams webhook request is received」で受ける。Teams のチャネルのメニューの「Workflows」で、Webhook を受けてチャネルに投稿するテンプレートから作り、出てきた URL を `url` に書く。認証は「Anyone」（だれでも）にする。ほかの認証は、期限のあるトークンが要るので使えない。作り方は [Microsoft の文書](https://learn.microsoft.com/en-us/microsoftteams/platform/webhooks-and-connectors/how-to/add-incoming-webhook)。旧来の Incoming Webhook（Office 365 コネクタ）は 2026 年 5 月に終わったので、その URL は使えない。
 - **Slack** は、Slack アプリの Incoming Webhooks で URL を作る。作り方は [Slack の文書](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks)。
 - **`secret` と `authorization` は使えない。** どちらかがあると起動しない。URL を知っていれば誰でも投稿できるので、URL を鍵と同じように守る。
 - **Teams で `succeeded` でも、投稿されたとは限らない。** Workflows が受け付けた所までしか分からない。投稿の失敗は、Power Automate の実行の履歴で確かめる。流れは、90 日間使われない・失敗が 14 日続くなどで止まることがあり、持ち主が組織を離れると管理する人がいなくなる。共同の所有者を足しておく。

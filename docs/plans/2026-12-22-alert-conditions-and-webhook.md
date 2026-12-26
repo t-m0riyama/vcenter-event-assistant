@@ -844,7 +844,7 @@
 | 項目 | 分かったこと | 確かめられなかったこと |
 |---|---|---|
 | Teams の提供の状態 | Office 365 コネクタと、それを使う旧来の Incoming Webhook は、2026 年 5 月に終わった（T1・T2・T3。5 月 18 日に始め、22 日に終える予定と書かれていた）。今は **Workflows** の「When a Teams webhook request is received」で受ける（T1・T4） | 旧来の URL が、今どの応答を返すか |
-| Teams の本文と場所 | `type` は `message`、`attachments` に Adaptive Card（`contentUrl` は null）。例の版は 1.2（T2・T4）。チャネルとチャットに投稿できる。Markdown を読むのは `TextBlock.text`・`Fact.title`・`Fact.value`（T5）。`TextRun` は「Markdown is not supported」で、1.2 からある（T6・T7）。呼びかけには、`<at>` のほかに `msteams` の対象の一覧が要る（T5） | プライベートチャネル（T1 は投稿できる、T4 の制限の表はできないと書く）。`TextRun` の中の改行の扱い。受ける版の上限 |
+| Teams の本文と場所 | `type` は `message`、`attachments` に Adaptive Card（`contentUrl` は null）。例の版は 1.2（T2・T4）。チャネルとチャットに投稿できる。Markdown を読むのは `TextBlock.text`・`Fact.title`・`Fact.value`（T5）。`TextRun` は「Markdown is not supported」で、1.2 からある（T6・T7）。呼びかけには、`<at>` のほかに `msteams` の対象の一覧が要る（T5） | プライベートチャネル（T1 は投稿できる、T4 の制限の表はできないと書く）。`TextRun` の中の改行の扱いと、日付の関数（`{{DATE(…)}}`。T6 は `TextBlock` の説明だけ）が働くか（働いても、日付の表記が変わるだけ）。受ける版の上限 |
 | Slack の本文 | `blocks` があるとき、外側の `text` は通知に使う代わりの文（S4。`chat.postMessage` の文書で、Webhook の文書には書かれていない）。`& < >` を実体参照にする。`<!here>`・`<!channel>`・`<!everyone>` が全員への呼びかけ。書式を切るのは、ブロックでは `plain_text`、外側の `text` では `mrkdwn: false`（S3） | `plain_text` の中で、`&lt;` が `<` に戻って見えるか、`<!here>` が必ず文字のままか（書式を読まないとだけある） |
 | 大きさ | Teams は約 28 KB（T1・T4）。Slack は、見出しのブロックが 150 文字、文字の欄が 3,000 文字、1 通に 50 ブロックまで（S5〜S7） | 28 KB の測り方（UTF-8 か UTF-16 か）。Slack の本文の全体の上限 |
 | 頻度 | Slack は 1 つのチャンネルに 1 秒 1 件で、短い間なら超えてよい。超えると 429 と `Retry-After`（秒）（S2）。Teams は、Workflows が Flow bot で投稿する操作が、接続ごとに 300 秒で 25 件。受ける側は 5 分で 4,500 件から（T4）。T2 には「1 秒に 4 件、30 秒に 60 件、1 時間に 100 件」の表もある | T2 の表が Workflows にも当たるか（見出しは「コネクタの頻度の制限」）。Workflows の受ける側が 429 に `Retry-After` を付けるか |
@@ -988,7 +988,7 @@
 移行なし。本文は `notification/webhook_chat.py`、頻度と待ちは `webhook_outbox.py`。**E3 まで本体は Webhook の配送の行を作らないので、実際には 1 通も送られない。**
 
 - **入口は 1 つ。** `build_webhook_body()` に `format` を足した（既定は `json`）。E3 は、送り先の `format`・`include_details` を渡して呼ぶだけでよい。
-- **Teams は Workflows だけに対応する。** Adaptive Card 1.2 を 1 枚送る。変わる値は `TextRun` だけに入れ、Markdown を読む `TextBlock`・`FactSet` は使わない。エスケープが要らず、`<at>` と `{{DATE(…)}}` も働かない。1 行を 1 つの `RichTextBlock` にする（`TextRun` の中の改行の扱いを確かめられなかったため）。
+- **Teams は Workflows だけに対応する。** Adaptive Card 1.2 を 1 枚送る。変わる値は `TextRun` だけに入れ、Markdown を読む `TextBlock`・`FactSet` は使わない。Markdown のエスケープは要らない。呼びかけは、対象の一覧（`msteams`）を付けないので成り立たない。1 行を 1 つの `RichTextBlock` にする（`TextRun` の中の改行の扱いを確かめられなかったため）。
 - **Slack** は、変わる値を `plain_text` に入れ、`& < >` も実体参照にする（働かないと文書だけでは言い切れないので、二重に防ぐ）。弱点は、実体参照が戻らなければ `&gt;` のように見えること。リンクの展開は切る。
 - **投稿に出すもの。** 見出し、ルール名、重大度、時刻（UTC）、省いた件数、照合用の ID と番号、リンク。詳細を足すと、対象・vCenter・メールの件名と本文が増える。**ルールの ID・種類・`context_key` は、詳細を足しても出さない**（人が読むもので、鍵には UUID が入る。上の「出す情報の範囲」の表と違う）。`fired_at`・`resolved_at` も出さない。理由の無い・知らない `resolved` の見出しは「解消」。
 - **大きさ。** 本文は 3,000 文字（UTF-16 で数え、実体参照にした後）、ルール名などは 300 文字で切る。Teams は本文を 40 行までにする。最も長い値でも、UTF-8 と UTF-16 のどちらで測っても 28,000 バイトに収まる（テストで固定）。2,000 文字を超えるリンクは省く。
@@ -1003,6 +1003,7 @@
   - Workflows の実行は既定で同時に走る（T10）ので、近い時刻の発火と回復が、逆の順で投稿されうる（推測。送る側は順に 1 件ずつ送る）。
   - 頻度は送り先の名前ごとに数える。同じチャンネルや、同じ持ち主の接続を使う送り先が 2 つ以上あると、合計では上限を超えうる。
   - Teams に一度に多く出ると、20 件ごとに約 5 分遅れる（100 件なら約 20 分）。古い順なので、後の重大な通知も待つ。
+  - 1 件だけがいつも 5xx になる通知でも、試みるたびに、同じ送り先のほかの通知を約 60 秒待たせる。
   - Slack の列は 20 件で約 20 秒かかり、その間はほかの送り先の次の回も始まらない。
 - **後の PR への申し送り。**
   - E3: `format` を変えると、前の形の本文が新しい設定で送られる。登録したときの `format` は行に残らないので、見分けられない。運用の文書には、送信待ちが無いときに変えるよう書いた。

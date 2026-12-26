@@ -163,11 +163,11 @@ class _Job:
             logger.exception("Webhook delivery failed destination=%s", name)
             return
         for delivery_id in [*expired, *due]:
-            if delivery_id in due and not await self._ready(name):
-                return
-            if self._stopping.is_set() or time.monotonic() - started >= COLUMN_SECONDS:
-                return
             try:
+                if delivery_id in due and not await self._ready(name):
+                    return
+                if self._stopping.is_set() or time.monotonic() - started >= COLUMN_SECONDS:
+                    return
                 go_on = await self._deliver(delivery_id)
             except Exception:
                 logger.exception("Webhook delivery failed delivery_id=%s; continuing", delivery_id)
