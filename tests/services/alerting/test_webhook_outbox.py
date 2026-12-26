@@ -645,6 +645,44 @@ async def test_clock_set_back_does_not_extend_the_wait(database, clock):
 
 
 @sqlite_only
+@pytest.mark.parametrize("delivered", [True, False], ids=["delivered-meanwhile", "only-looked"])
+async def test_old_wait_does_not_come_back_when_the_clock_catches_up(database, clock, delivered):
+    """時計を戻して消えた待ちは、時計が追いついても復活しない。"""
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    start = clock[0]
+    webhook_outbox._holds["ops"] = (start, 3600)
+    clock[0] = start - timedelta(minutes=30)
+    async with serve() as server:
+        _configure(settings, ops=server.port)
+        if delivered:
+            await _queue(settings, rule_id)
+            assert _counts(await deliver_webhooks(settings)) == (1, 0, 0, 0)
+        else:
+            assert not webhook_outbox._held("ops")
+        clock[0] = start + timedelta(minutes=1)
+        await _queue(settings, rule_id)
+        assert _counts(await deliver_webhooks(settings)) == (1, 0, 0, 0)
+
+
+@sqlite_only
+async def test_success_clears_the_wait(database, clock, monkeypatch):
+    """送る間に時計が戻っても、届いた送り先の前の待ちを残さない。"""
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    await _queue(settings, rule_id)
+
+    async def reply(writer) -> None:
+        webhook_outbox._holds["ops"] = (clock[0], 3600)
+        writer.write(OK)
+
+    async with serve(reply) as server:
+        _configure(settings, ops=server.port)
+        assert _counts(await deliver_webhooks(settings)) == (1, 0, 0, 0)
+    assert webhook_outbox._holds == {}
+
+
+@sqlite_only
 @pytest.mark.parametrize(("chat", "gap"), [("json", None), ("slack", 1.0), ("teams", 0.5)])
 async def test_posts_are_spaced_by_format(database, clock, monkeypatch, chat, gap):
     settings, _ = database
@@ -676,14 +714,21 @@ async def test_teams_window_leaves_the_rest_for_later(database, clock, monkeypat
     monkeypatch.setattr(webhook_outbox._Job, "_pause", pause)
     settings.alert_delivery_batch_size = 100
     start = clock[0]
-    async with serve() as server:
+    replies = [REFUSED, OK] * 10
+
+    async def reply(writer) -> None:
+        writer.write(replies.pop(0) if replies else OK)
+
+    async with serve(reply) as server:
         _configure(settings, chat="teams", ops=server.port)
-        assert _counts(await deliver_webhooks(settings)) == (20, 0, 0, 0)
+        assert _counts(await deliver_webhooks(settings)) == (10, 0, 10, 0)  # 失敗した送信も数える。
         assert [attempts for _, status, attempts in await _statuses(settings) if status == "pending"] == [0] * 5
         clock[0] = start + timedelta(seconds=299)
         assert _counts(await deliver_webhooks(settings)) == (0, 0, 0, 0)
+        clock[0] = start + timedelta(seconds=300)  # 最初の 1 件だけが、ちょうど窓から出る。
+        assert _counts(await deliver_webhooks(settings)) == (1, 0, 0, 0)
         clock[0] = start + timedelta(seconds=310)
-        assert _counts(await deliver_webhooks(settings)) == (5, 0, 0, 0)
+        assert _counts(await deliver_webhooks(settings)) == (4, 0, 0, 0)
 
 
 async def test_pause_ends_by_itself():

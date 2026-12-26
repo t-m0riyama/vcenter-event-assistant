@@ -49,7 +49,7 @@ class _Pace:
 _WINDOW_SECONDS = 300
 _PACES: dict[WebhookFormat, _Pace] = {"slack": _Pace(1), "teams": _Pace(0.5, 20)}
 # 送り先の名前ごとの、待ちの始まりと秒数、送った時刻。プロセスの中だけに持つので、再起動で忘れる。始まりより前の
-# 時刻では待たない（時計を戻したときに、待ちが延びないようにする）。
+# 時刻では待たず、捨てる（時計を戻したときに待ちが延びず、時計が追いついても復活しないようにする）。
 _holds: dict[str, tuple[datetime, int]] = {}
 _sent_at: dict[str, list[datetime]] = {}
 
@@ -58,7 +58,10 @@ def _held(name: str) -> bool:
     if name not in _holds:
         return False
     start, seconds = _holds[name]
-    return 0 <= (outbox.utc_now() - start).total_seconds() < seconds
+    if 0 <= (outbox.utc_now() - start).total_seconds() < seconds:
+        return True
+    del _holds[name]
+    return False
 
 
 def _due_destinations(due: ColumnElement[bool]) -> Select[tuple[str]]:
@@ -237,6 +240,8 @@ class _Job:
             _holds[attempt.destination] = (
                 outbox.utc_now(), max(self._settings.alert_retry_initial_seconds, retry_after or 0)
             )
+        else:
+            _holds.pop(attempt.destination, None)
         try:
             async with self._database:
                 status = await outbox.record_result(attempt, self._settings, result, message, retry_after)

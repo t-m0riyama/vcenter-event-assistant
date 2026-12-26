@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-import unicodedata
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -18,12 +18,18 @@ from vcenter_event_assistant.alert_levels import alert_level_label_ja
 
 _CUT_MARK = "\n…（長いため、ここで切りました）"
 _LINK_TITLE = "通知履歴を開く"
-# Slack の 1 つの文字の欄の上限。Teams は全体で約 28 KB なので、同じ長さで切れば収まる。UTF-16 の単位で数える。
+# Slack の 1 つの文字の欄の上限。UTF-16 の単位で数える。
 _MAX_TEXT = 3000
+# Teams は全体で約 28 KB。引用符は JSON で 2 文字になり、UTF-16 で測ると 4 バイトなので、Slack より短くする。
+_MAX_TEAMS_TEXT = 2000
 _MAX_LABEL = 300
 _MAX_LINK = 2000
 # Teams は 1 行を 1 つのブロックにする（``TextRun`` の中の改行の扱いは、文書に無い）。
 _MAX_TEAMS_LINES = 40
+# 改行のほかの制御文字。JSON で 6 バイトになり、大きさの上限を超えうる。
+_CONTROLS = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
+# 文字の向きを変える文字。見える順を偽れる。絵文字の結合（U+200D）などは残す。
+_BIDI_CONTROLS = re.compile(r"[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 _HEADINGS = {
     ("firing", "moved"): "継続中（まとめ先が変わった）",
     ("resolved", "recovered"): "回復",
@@ -77,7 +83,7 @@ class ChatMessage:
 def teams_body(message: ChatMessage) -> dict[str, Any]:
     """Workflows の Webhook が受ける、Adaptive Card 1 枚。"""
     title = {"text": f"{message.heading}{message.rule}", "size": "large", "weight": "bolder"}
-    text = [line for line in _clip(_printable(message.text), _MAX_TEXT).splitlines() if line.strip()]
+    text = [line for line in _clip(_printable(message.text), _MAX_TEAMS_TEXT).splitlines() if line.strip()]
     if len(text) > _MAX_TEAMS_LINES:
         text[_MAX_TEAMS_LINES:] = [_CUT_MARK.strip()]
     card: dict[str, Any] = {
@@ -102,15 +108,15 @@ def slack_body(message: ChatMessage) -> dict[str, Any]:
         {"type": "header", "text": _slack_text(message.heading)},
         {"type": "section", "text": _slack_text("\n".join([f"ルール: {message.rule}", *message.lines()]))},
     ]
-    if text := _printable(message.text).strip():
+    if text := _printable(message.text):
         blocks.append({"type": "section", "text": _slack_text(text)})
-    if message.link is not None and len(message.link) <= _MAX_LINK:
-        url = _clip(message.link.replace("|", "%7C"), _MAX_TEXT - 50, entities=True)
+    # 切ると別の URL になるので、長すぎれば省く。
+    if message.link is not None and len(url := _escape(message.link.replace("|", "%7C"))) <= _MAX_LINK:
         blocks.append({"type": "section", "text": {
             "type": "mrkdwn", "text": f"<{url}|{_LINK_TITLE}>", "verbatim": True,
         }})
     return {
-        "text": _clip(f"{message.heading}{message.rule}（{message.level}）", _MAX_TEXT, entities=True),
+        "text": _escape(f"{message.heading}{message.rule}（{message.level}）"),
         "mrkdwn": False,
         "unfurl_links": False,
         "unfurl_media": False,
@@ -123,32 +129,36 @@ def _teams_line(run: dict[str, Any], **block: Any) -> dict[str, Any]:
 
 
 def _slack_text(text: str) -> dict[str, Any]:
-    return {"type": "plain_text", "text": _clip(text, _MAX_TEXT, entities=True), "emoji": False}
+    return {"type": "plain_text", "text": _escape(_clip(text, _MAX_TEXT, entities=True)), "emoji": False}
+
+
+def _escape(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def _printable(text: str) -> str:
-    """改行のほかの制御文字を空白にする（JSON で 6 バイトになり、大きさの上限を超えうる）。"""
-    return "".join(
-        " " if unicodedata.category(character) == "Cc" and character != "\n" else character
-        for character in text[:_MAX_TEXT + 1].replace("\r\n", "\n")
-    )
+    """改行をそろえ、ほかの制御文字を空白にし、向きを変える文字と前後の空白を除く。
+
+    切る前に通すこと（後で縮むと、切ったのに上限に収まって見え、印が付かない）。
+    """
+    return _CONTROLS.sub(" ", _BIDI_CONTROLS.sub("", text.replace("\r\n", "\n"))).strip()
 
 
 def _one_line(value: str) -> str:
-    """改行で、別の項目に見える行を作らせない。"""
-    return _clip(" ".join(_printable(value).split()), _MAX_LABEL, mark="…")
+    """改行で、別の項目に見える行を作らせない。長さは実体参照にした後で測る（後ろの行を押し出さない）。"""
+    return _clip(" ".join(_printable(value).split()), _MAX_LABEL, mark="…", entities=True)
 
 
 def _clip(text: str, limit: int, *, mark: str = _CUT_MARK, entities: bool = False) -> str:
-    """UTF-16 の単位で ``limit`` までにする。``entities`` なら ``& < >`` を実体参照にし、その途中では切らない。"""
-    pieces: list[str] = []
+    """UTF-16 の単位で ``limit`` までに切る。``entities`` なら、``& < >`` を実体参照にした後の長さで数える。
+
+    実体参照にするのは切った後（``_escape()``）なので、その途中では切れない。
+    """
     used = keep = 0  # ``keep`` は、印を足しても収まる文字の数。
-    for character in text:
-        piece = {"&": "&amp;", "<": "&lt;", ">": "&gt;"}.get(character, character) if entities else character
-        used += len(piece) + (ord(character) > 0xFFFF)
+    for position, character in enumerate(text, start=1):
+        used += len(_escape(character) if entities else character) + (ord(character) > 0xFFFF)
         if used > limit:
-            return "".join(pieces[:keep]) + mark
-        pieces.append(piece)
+            return text[:keep] + mark
         if used <= limit - len(mark):
-            keep = len(pieces)
-    return "".join(pieces)
+            keep = position
+    return text
