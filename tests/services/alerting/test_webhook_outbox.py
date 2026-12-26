@@ -106,6 +106,13 @@ async def database(request, tmp_path, monkeypatch):
         await admin.dispose()
 
 
+@pytest.fixture(autouse=True)
+def forget_targets():
+    """送り先ごとの待ちと投稿の時刻は、プロセスの中に持つ。"""
+    webhook_outbox._holds.clear()
+    webhook_outbox._sent_at.clear()
+
+
 # DB の違いに関わらない確かめは、SQLite だけで流す（PostgreSQL は表を作るのに時間がかかり、CI の時間を使う）。
 sqlite_only = pytest.mark.parametrize("database", ["sqlite"], indirect=True)
 
@@ -125,8 +132,8 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> list:
     return now
 
 
-def _configure(settings, **ports: int) -> None:
-    items = [{"name": name, "url": f"http://{NAME}:{port}/{CANARY}"} for name, port in ports.items()]
+def _configure(settings, *, chat: str = "json", **ports: int) -> None:
+    items = [{"name": name, "url": f"http://{NAME}:{port}/{CANARY}", "format": chat} for name, port in ports.items()]
     settings.alert_webhooks = SecretStr(json.dumps(items))
     settings.alert_webhook_allow_loopback = True
 
@@ -236,9 +243,12 @@ async def test_stopped_target_does_not_hold_back_the_others(database, clock):
         with patch.object(EmailChannel, "notify", new=AsyncMock(return_value=_MAIL_SENT)):
             assert _counts(await deliver_notifications(settings)) == (1, 0, 0, 0)
         assert (len(stopped.requests), len(server.requests)) == (1, 20)
-        assert _counts(await deliver_webhooks(settings)) == (1, 1, 0, 0)
+        # 止まった送り先は、待ちの間は別の行でも試みない。
+        assert _counts(await deliver_webhooks(settings)) == (1, 0, 0, 0)
+        clock[0] += timedelta(seconds=60)
+        assert _counts(await deliver_webhooks(settings)) == (0, 1, 0, 0)
     sent = [json.loads(body)["delivery_id"] for _, _, body in stopped.requests + server.requests]
-    assert sent[:2] == [1, 2] and sent[2:] == list(range(101, 122))  # 古い順。
+    assert sent[:2] == [1, 1] and sent[2:] == list(range(101, 122))  # 古い順。
 
 
 @sqlite_only
@@ -389,6 +399,7 @@ async def test_retry_of_firing_after_a_newer_notification(database, clock, newer
         _configure(settings, ops=server.port)
         assert _counts(await deliver_webhooks(settings)) == (0, 1, 0, 0)
         await _queue(settings, rule_id, state=newer, sequence=6)
+        webhook_outbox._holds.clear()  # 新しい側が先に届いた場面（再起動の後や、別の行の再送の時刻が先のとき）。
         assert _counts(await deliver_webhooks(settings)) == (1, 0, 0, 0)
         clock[0] += timedelta(seconds=60)
         expected = (0, 0, 0, 1) if newer == "resolved" else (1, 0, 0, 0)
@@ -557,6 +568,213 @@ async def test_slow_target_is_cut_off_and_continues_next_time(database, clock, m
         _configure(settings, ops=server.port)
         assert (await deliver_webhooks(settings)).succeeded == 4
         assert (await deliver_webhooks(settings)).succeeded == 1
+
+
+# --- 送り先ごとの待ちと頻度 ---
+
+
+async def test_retry_after_delays_the_row_and_the_target(database, clock):
+    """429 の間は、同じ送り先のどの行も試みない。ほかの送り先は待たない。自分の間隔より短い値では早めない。"""
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    await _queue(settings, rule_id, "busy", count=3)
+    busy = "HTTP/1.1 429 x\r\nRetry-After: {}\r\nContent-Length: 0\r\n\r\n"
+    replies = [busy.format(300).encode(), busy.format(5).encode()]
+
+    async def reply(writer) -> None:
+        writer.write(replies.pop(0) if replies else OK)
+
+    async with serve(reply) as limited, serve() as server:
+        _configure(settings, busy=limited.port, ops=server.port)
+        assert _counts(await deliver_webhooks(settings)) == (0, 1, 0, 0)
+        _, (first, *_) = await _history_and_deliveries(settings)
+        assert outbox.as_utc(first.next_attempt_at) == clock[0] + timedelta(seconds=300)
+        clock[0] += timedelta(seconds=299)
+        await _queue(settings, rule_id, "ops")
+        assert _counts(await deliver_webhooks(settings)) == (1, 0, 0, 0)
+        assert (len(limited.requests), len(server.requests)) == (1, 1)
+        clock[0] += timedelta(seconds=1)
+        assert _counts(await deliver_webhooks(settings)) == (0, 1, 0, 0)
+        _, (first, *_) = await _history_and_deliveries(settings)
+        assert outbox.as_utc(first.next_attempt_at) == clock[0] + timedelta(seconds=120)
+        clock[0] += timedelta(seconds=59)
+        assert _counts(await deliver_webhooks(settings)) == (0, 0, 0, 0)
+        clock[0] += timedelta(seconds=1)
+        assert _counts(await deliver_webhooks(settings)) == (2, 0, 0, 0)
+
+
+@sqlite_only
+async def test_stopped_target_is_tried_once_a_minute(database, clock, caplog):
+    """行がたまっていても、10 秒ごとに別の行で試み続けない。待つだけの回は、終わりの行をログに出さない。"""
+    settings, _ = database
+    await _queue(settings, await _new_rule(settings), count=30)
+    async with serve(BUSY) as server:
+        _configure(settings, ops=server.port)
+        with caplog.at_level(logging.INFO):
+            for _ in range(30):
+                await deliver_webhooks(settings)
+                clock[0] += timedelta(seconds=10)
+    assert len(server.requests) == 5 and caplog.text.count("webhook delivery complete") == 5
+
+
+@sqlite_only
+async def test_waiting_target_still_ends_what_is_not_sent(database, clock):
+    """待ちの間も、期限切れと、設定から消えた名前の行は終わらせる。"""
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    await _queue(settings, rule_id, count=2)
+    async with serve(BUSY) as server:
+        _configure(settings, ops=server.port)
+        assert _counts(await deliver_webhooks(settings)) == (0, 1, 0, 0)
+        await _queue(settings, rule_id, expired=True)
+        assert _counts(await deliver_webhooks(settings)) == (0, 0, 1, 0)
+        _configure(settings, other=server.port)
+        assert _counts(await deliver_webhooks(settings)) == (0, 0, 0, 1)
+    assert len(server.requests) == 1
+
+
+@sqlite_only
+async def test_clock_set_back_does_not_extend_the_wait(database, clock):
+    settings, _ = database
+    await _queue(settings, await _new_rule(settings))
+    async with serve() as server:
+        _configure(settings, chat="teams", ops=server.port)
+        webhook_outbox._holds["ops"] = (clock[0] + timedelta(hours=5), 60)
+        webhook_outbox._sent_at["ops"] = [clock[0] + timedelta(hours=5)] * 20
+        assert _counts(await deliver_webhooks(settings)) == (1, 0, 0, 0)
+
+
+@sqlite_only
+@pytest.mark.parametrize("delivered", [True, False], ids=["delivered-meanwhile", "only-looked"])
+async def test_old_wait_does_not_come_back_when_the_clock_catches_up(database, clock, delivered):
+    """時計を戻して消えた待ちは、時計が追いついても復活しない。"""
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    start = clock[0]
+    webhook_outbox._holds["ops"] = (start, 3600)
+    clock[0] = start - timedelta(minutes=30)
+    async with serve() as server:
+        _configure(settings, ops=server.port)
+        if delivered:
+            await _queue(settings, rule_id)
+            assert _counts(await deliver_webhooks(settings)) == (1, 0, 0, 0)
+        else:
+            assert not webhook_outbox._held("ops")
+        clock[0] = start + timedelta(minutes=1)
+        await _queue(settings, rule_id)
+        assert _counts(await deliver_webhooks(settings)) == (1, 0, 0, 0)
+
+
+@sqlite_only
+async def test_success_clears_the_wait(database, clock, monkeypatch):
+    """送る間に時計が戻っても、届いた送り先の前の待ちを残さない。"""
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    await _queue(settings, rule_id)
+
+    async def reply(writer) -> None:
+        webhook_outbox._holds["ops"] = (clock[0], 3600)
+        writer.write(OK)
+
+    async with serve(reply) as server:
+        _configure(settings, ops=server.port)
+        assert _counts(await deliver_webhooks(settings)) == (1, 0, 0, 0)
+    assert webhook_outbox._holds == {}
+
+
+@sqlite_only
+@pytest.mark.parametrize(("chat", "gap"), [("json", None), ("slack", 1.0), ("teams", 0.5)])
+async def test_posts_are_spaced_by_format(database, clock, monkeypatch, chat, gap):
+    settings, _ = database
+    await _queue(settings, await _new_rule(settings), count=3)
+    pauses: list[float] = []
+
+    async def pause(self, seconds: float) -> None:
+        assert not self._database.locked()  # 待つ間、ほかの送り先の DB の処理を止めない。
+        pauses.append(seconds)
+        clock[0] += timedelta(seconds=seconds)
+
+    monkeypatch.setattr(webhook_outbox._Job, "_pause", pause)
+    async with serve() as server:
+        _configure(settings, chat=chat, ops=server.port)
+        assert _counts(await deliver_webhooks(settings)) == (3, 0, 0, 0)
+    assert pauses == ([] if gap is None else [gap, gap])
+    assert len(webhook_outbox._sent_at.get("ops", [])) == (0 if gap is None else 3)  # 使わない時刻をためない。
+
+
+@sqlite_only
+async def test_teams_window_leaves_the_rest_for_later(database, clock, monkeypatch):
+    """Teams は 5 分で 20 件まで。残りは試行に数えず、枠が空いてから送る。"""
+    settings, _ = database
+    await _queue(settings, await _new_rule(settings), count=25)
+
+    async def pause(self, seconds: float) -> None:
+        clock[0] += timedelta(seconds=seconds)
+
+    monkeypatch.setattr(webhook_outbox._Job, "_pause", pause)
+    settings.alert_delivery_batch_size = 100
+    start = clock[0]
+    replies = [REFUSED, OK] * 10
+
+    async def reply(writer) -> None:
+        writer.write(replies.pop(0) if replies else OK)
+
+    async with serve(reply) as server:
+        _configure(settings, chat="teams", ops=server.port)
+        assert _counts(await deliver_webhooks(settings)) == (10, 0, 10, 0)  # 失敗した送信も数える。
+        assert [attempts for _, status, attempts in await _statuses(settings) if status == "pending"] == [0] * 5
+        clock[0] = start + timedelta(seconds=299)
+        assert _counts(await deliver_webhooks(settings)) == (0, 0, 0, 0)
+        clock[0] = start + timedelta(seconds=300)  # 最初の 1 件だけが、ちょうど窓から出る。
+        assert _counts(await deliver_webhooks(settings)) == (1, 0, 0, 0)
+        clock[0] = start + timedelta(seconds=310)
+        assert _counts(await deliver_webhooks(settings)) == (4, 0, 0, 0)
+
+
+async def test_pause_ends_by_itself():
+    async with asyncio.timeout(WAIT_SECONDS):
+        assert await webhook_outbox._Job(Settings())._pause(0) is None
+
+
+@sqlite_only
+async def test_error_while_pacing_does_not_stop_the_other_targets(database, clock, monkeypatch):
+    settings, _ = database
+    rule_id = await _new_rule(settings)
+    for name in ("broken", "ops"):
+        await _queue(settings, rule_id, name)
+    ready = webhook_outbox._Job._ready
+
+    async def fail_for_one(self, name: str) -> bool:
+        if name == "broken":
+            raise RuntimeError("pace")
+        return await ready(self, name)
+
+    monkeypatch.setattr(webhook_outbox._Job, "_ready", fail_for_one)
+    async with serve() as server:
+        _configure(settings, broken=server.port, ops=server.port)
+        assert _counts(await deliver_webhooks(settings)) == (1, 0, 0, 0)
+
+
+@sqlite_only
+async def test_stop_ends_the_pause_between_posts(database, clock, monkeypatch):
+    settings, _ = database
+    await _queue(settings, await _new_rule(settings), count=2)
+    monkeypatch.setitem(webhook_outbox._PACES, "slack", webhook_outbox._Pace(1000))
+    pausing, pause = asyncio.Event(), webhook_outbox._Job._pause
+
+    async def watched(self, seconds: float) -> None:
+        pausing.set()
+        await pause(self, seconds)
+
+    monkeypatch.setattr(webhook_outbox._Job, "_pause", watched)
+    async with serve() as server:
+        _configure(settings, chat="slack", ops=server.port)
+        job = asyncio.create_task(deliver_webhooks(settings))
+        async with asyncio.timeout(WAIT_SECONDS):
+            await pausing.wait()
+            job.cancel()
+            await asyncio.wait([job])
+    assert job.cancelled() and await _statuses(settings) == [("ops", "succeeded", 1), ("ops", "pending", 0)]
 
 
 # --- 重なり ---

@@ -194,12 +194,47 @@ async def test_result_by_status(status: str, expected: str) -> None:
     assert len(server.requests) == 1 and elsewhere.requests == []
 
 
-async def test_teams_and_slack_are_not_sent_yet() -> None:
-    async with serve() as server:
-        for name in ("teams", "slack"):
-            outcome = await _channel().send(_target(f"http://{NAME}:{server.port}/", format=name), BODY)
-            assert outcome.result == "failed"
-    assert server.requests == []
+@pytest.mark.parametrize("name", ["teams", "slack"])
+async def test_chat_is_sent_and_judged_by_the_status_alone(name: str, log: Callable[[], str]) -> None:
+    """Workflows は 202、Slack は 200 で受ける。応答の本文は読まず、ログにも出さない。"""
+    async with serve(_reply("202 Accepted")) as good, serve(_reply("404 Not Found")) as bad:
+        outcomes = [
+            await _channel().send(_target(f"http://{NAME}:{server.port}/", format=name), BODY) for server in (good, bad)
+        ]
+    assert outcomes == [WebhookOutcome("succeeded"), WebhookOutcome("failed", "HTTP 404")]
+    ((_, headers, body),) = good.requests
+    assert body == BODY.encode() and headers["content-type"] == "application/json"
+    assert not {"authorization", "x-vea-signature", "x-vea-timestamp"} & headers.keys()
+    assert CANARY not in log()
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("30", 30), (" 7 ", 7), ("0", 0), ("0" * 50 + "9", 9), ("9" * 5000, 3600), ("3601", 3600),
+        ("Sat, 26 Dec 2026 00:02:00 GMT", 120), ("Sat, 26 Dec 2026 00:02:00 -0000", 120),
+        ("Fri, 31 Dec 9999 23:59:59 GMT", 3600), ("Fri, 25 Dec 2026 00:00:00 GMT", None),
+        ("-5", None), ("1.5", None), ("٣", None), ("", None), (CANARY, None), ("Sat, 99 Dec 2026 00:02:00 GMT", None),
+    ],
+    ids=["seconds", "spaces", "zero", "leading-zeros", "huge", "over-the-limit", "date", "date-without-zone", "far-date",
+         "past-date", "negative", "fraction", "other-digits", "empty", "broken", "broken-date"],
+)
+def test_retry_after_value(monkeypatch: pytest.MonkeyPatch, value: str, expected: int | None) -> None:
+    now = datetime(2026, 12, 26, tzinfo=timezone.utc).timestamp()
+    monkeypatch.setattr(webhook_channel.time, "time", lambda: now)
+    assert webhook_channel._retry_after(value, 3600) == expected
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [("429 x", 90), ("503 x", 90), ("500 x", None), ("400 x", None), ("200 x", None)], ids=lambda v: str(v)[:3],
+)
+async def test_retry_after_is_read_from_429_and_503(status: str, expected: int | None) -> None:
+    async with serve(_reply(status, "Retry-After: 90\r\n")) as server:
+        target = _target(f"http://{NAME}:{server.port}/")
+        assert (await _channel().send(target, BODY)).retry_after == expected
+        if expected:  # 上限は、再送の間隔の上限。
+            assert (await _channel(alert_retry_max_seconds=60).send(target, BODY)).retry_after == 60
 
 
 @pytest.mark.parametrize(

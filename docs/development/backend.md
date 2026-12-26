@@ -165,6 +165,7 @@
   - `alert_uid`・`sequence` は、登録したときの `alert_states` の `alert_uid` と `notify_seq`。API には出さない。
 - **Webhook の部品**（Issue #576 の PR E2a。計画書 2.5 の「E2a で決めたこと」。設定は [運用ガイドの F)](../operations/backend-operations.md#f-webhook準備中今の版では送られない)）: `services/alerting/notification/` の `webhook_*.py`。呼ぶのは、下の配送のジョブと、起動のときの設定の検証だけ。
   - 設定の読み取りは `load_webhook_targets()`、本文は `build_webhook_body()`、送信は `WebhookChannel.send()`。送信は例外を出さず、`succeeded`・`retry`・`failed` を返す。
+  - Teams・Slack の本文（PR E2c）は `webhook_chat.py`。`build_webhook_body()` に送り先の `format` を渡す。ルール名・対象・イベントの本文は、Teams では `TextRun`、Slack では `plain_text`（`& < >` は実体参照）だけに入れる。`TextBlock`・`FactSet`・`mrkdwn` に入れると、全員への呼びかけやリンクとして働く。確かめた公式の文書は、計画書 2.5 の「Teams と Slack の形」。
   - URL・`secret`・`authorization` は `SecretStr` で持つ。例外の文・ログ・画面には、送り先の名前、応答の番号、例外の型、固定の文だけを書く。値を持つ例外を連鎖させない。
   - 秘密の値を含む URL へ httpx で送るときは、クライアントを作る前から閉じた後までを `http_client_logs_hidden()` で囲む。`httpx`・`httpcore` の記録を捨てるフィルターは、`logging_config.py` の全部のハンドラに付ける（ロガーに付けると、子のロガーの記録に効かない）。
   - vCenter への接続と共通のアドレスの判定は `services/address_checks.py`。プライベートのアドレスを許すかなどの条件は、使う側に置く。
@@ -172,6 +173,7 @@
   - 試行の開始（期限切れ・スナップショットを含む）は `start_attempt()`、結果は `record_result()` で、メールと共通。通知先の種類ごとに違うのは送り方だけ。この 2 つの外で配送の行を書かない。
   - 送り先の名前ごとに 1 列（タスク）を作り、列の中は 1 件ずつ送る。DB の処理は、列どうしで 1 つずつにする（`_Job._database`）。HTTP を待つ間は、DB のセッションも、この錠も持たない。
   - 追い越しの判定（`_overtaken()`）は、開始のトランザクションで、履歴の錠を取った後、行を変える前に行う。`alert_uid` に索引が無いので、履歴の `context_key` の索引から引く。
+  - 送り先ごとの待ち（`_holds`）と、送った時刻（`_sent_at`。頻度の上限 `_PACES` に使う）は、プロセスの中に持つ。間隔を空ける待ち（`_Job._ready()`）は、試行の開始の前に、`_Job._database` を持たずに行う。どちらもモジュールの値なので、テストでは毎回空にする。
   - 停止で取り消すのは HTTP の送信だけにし、DB の処理は途中で取り消さない（SQLite で読み取りの錠が残り、ほかのジョブの確定が失敗する）。ジョブの本体は別のタスクで流し、取り消しを受けた側（`deliver_webhooks()`）は `_Job.stop()` で送信だけを取り消して、終わりを待つ。停止のときに待たずに取り消すジョブは、`jobs/scheduler.py` の `_CANCELLED_AT_SHUTDOWN` に書く。DB の処理を途中で切るジョブは入れない。
 - **古い状態の行の削除:** 保持期間のジョブの `purge_old_alert_states()`。`vcenter_id` が NULL でなく、`resolved`・`stale`・`pending` で、行の時刻（`fired_at`・`resolved_at`・`last_notified_at`・`last_judged_at`・`candidate_since`）がどれも `ALERT_HISTORY_RETENTION_DAYS` より古いものを消す。評価の窓（`ALERT_EVENT_EVAL_LOOKBACK_HOURS`）のほうが長ければ、窓を使う。0 なら消さない。
 - **`stale` の理由:** テンプレートの変数 `stale_reason`。渡さなければ `metric data is outdated`。メトリクスでない種類は `extra_context` で渡す。

@@ -190,6 +190,10 @@ def _problem(item: dict[str, Any], settings: Settings) -> str | None:
     authorization = item.get("authorization")
     if authorization is not None and not (isinstance(authorization, str) and _HEADER_VALUE.fullmatch(authorization)):
         return "authorization に使えない文字があります（ASCII だけ。改行と前後の空白は使えません）"
+    if (chat := item.get("format", "json")) != "json" and (secret is not None or authorization is not None):
+        # Teams の「だれでも」は Authorization が付いていると失敗し、ほかの認証は期限のあるトークンが要る。Slack の
+        # 文書には、どちらを確かめるとも書かれていない。守られていると思わせないよう、黙って送らずに断る。
+        return f"format が {chat} の送り先では、secret と authorization は使えません（URL だけで送る。項目ごと消す）"
     if not isinstance(item.get("include_details", False), bool):
         return "include_details は true か false にしてください"
     return None

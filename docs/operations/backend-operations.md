@@ -467,9 +467,9 @@ TLS:
 |---|---|---|
 | `name` | ○ | 送り先の名前。英数字で始まる 64 文字までの英数字・`.`・`_`・`-`。画面・ログ・起動の誤りの文に出るので、秘密の値を書かない |
 | `url` | ○ | 送り先。`https://` で始める（`http://` は `APP_ENV` が `production` でないときだけ） |
-| `format` | | `json`（既定）・`teams`・`slack`。`teams` と `slack` の形は、まだ無い |
-| `secret` | | 署名の鍵 |
-| `authorization` | | `Authorization` ヘッダーの値（例 `Bearer …`） |
+| `format` | | `json`（既定）・`teams`・`slack`（下の「Teams と Slack」） |
+| `secret` | | 署名の鍵。`json` だけ |
+| `authorization` | | `Authorization` ヘッダーの値（例 `Bearer …`）。`json` だけ |
 | `include_details` | | 既定は `false` で、対象・vCenter・イベントの本文を送らない。`true` で、メールと同じ件名・本文と対象を足す |
 
 ```dotenv
@@ -495,17 +495,27 @@ APP_PUBLIC_URL=https://vea.example.com
       return hmac.compare_digest(f"v1={expected}".encode(), signature.encode("utf-8", "replace"))
   ```
 
+**Teams と Slack**（2026-12-26 に公式の文書で確かめた。実際の投稿では確かめていない）:
+
+- **Teams** は、Workflows の「When a Teams webhook request is received」で受ける。Teams のチャネルのメニューの「Workflows」で、Webhook を受けてチャネルに投稿するテンプレートから作り、出てきた URL を `url` に書く。認証は「Anyone」（だれでも）にする。ほかの認証は、期限のあるトークンが要るので使えない。作り方は [Microsoft の文書](https://learn.microsoft.com/en-us/microsoftteams/platform/webhooks-and-connectors/how-to/add-incoming-webhook)。旧来の Incoming Webhook（Office 365 コネクタ）は 2026 年 5 月に終わったので、その URL は使えない。
+- **Slack** は、Slack アプリの Incoming Webhooks で URL を作る。作り方は [Slack の文書](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks)。
+- **`secret` と `authorization` は使えない。** どちらかがあると起動しない。URL を知っていれば誰でも投稿できるので、URL を鍵と同じように守る。
+- **Teams で `succeeded` でも、投稿されたとは限らない。** Workflows が受け付けた所までしか分からない。投稿の失敗は、Power Automate の実行の履歴で確かめる。流れは、90 日間使われない・失敗が 14 日続くなどで止まることがあり、持ち主が組織を離れると管理する人がいなくなる。共同の所有者を足しておく。
+- **頻度。** 製品の上限に合わせ、Slack は 1 秒に 1 件、Teams は 5 分に 20 件までにする。一度に多く出ると、Teams では 20 件ごとに約 5 分遅れる。送り先の名前ごとに数えるので、同じチャンネルや、同じ持ち主の流れを、2 つの名前で使わない。
+- **同じ投稿が 2 回出ることがある。** 届いたのに応答を受け取れなかったときは、もう一度送る。チャットは、同じ通知や古い通知を番号で捨てない。投稿の「照合用」の通知の番号が同じなら、同じ通知である。
+- `format` は、その送り先の送信待ちが無いときに変える。前の形の本文が、そのまま送られるため。
+
 配送のジョブ `deliver_alert_webhooks`（送るものが作られるようになってからの動き）:
 
 - メールのジョブとは別に動き、互いを待たせない。間隔・1 回の件数・再送の間隔・打ち切りは、メールと同じ設定（`ALERT_DELIVERY_*`・`ALERT_RETRY_*`）を使う。件数の枠は送り先ごと。
 - 送り先どうしは同時に、1 つの送り先には古い順に 1 件ずつ送る。接続の失敗・時間切れ（1 件 10 秒）・408・429・5xx は再送し、その回はその送り先の残りを送らない。ほかの 4xx と 3xx は、すぐ `failed` で終わる（設定を直しても、終わった分は送り直さない）。
-- 再送の間隔は通知ごとに数える。止まった送り先に通知がたまると、10 秒ごとに別の通知で 1 件ずつ試み続ける。相手を長く止めるときは、`ALERT_WEBHOOKS` から外す（送信待ちは `skipped` で終わる）。
-- 遅い送り先は、1 回に 30 秒で区切る（始めた 1 件は終わらせるので、最長で約 40 秒。DB の処理が詰まっていないとき）。その間は次の回が始まらないので、**ほかの送り先の新しい通知もその分だけ遅れ**、`maximum number of running instances reached` の警告が出る。メールは遅れない。
+- 再送になる失敗の後は、`ALERT_RETRY_INITIAL_SECONDS`（既定 60 秒）の間、その送り先のほかの通知も送らない。429・503 の応答に `Retry-After` があれば、長いほうを待つ（`ALERT_RETRY_MAX_SECONDS` まで）。待ちはアプリの中に持ち、再起動で忘れる。相手を長く止めるときは、`ALERT_WEBHOOKS` から外す（送信待ちは `skipped` で終わる）。
+- 遅い送り先は、1 回に 30 秒で区切る（始めた 1 件は終わらせるので、最長で約 40 秒。DB の処理が詰まっていないとき）。その間は次の回が始まらないので、**ほかの送り先の新しい通知もその分だけ遅れ**、`maximum number of running instances reached` の警告が出る。Slack は 1 秒に 1 件なので、20 件たまると正常でも約 20 秒かかり、同じことが起きる。メールは遅れない。
 - 同じアラートのより新しい発火か回復をすでに届けていれば、古い通知の再送は省く（`skipped`、理由「追い越された」）。新しい側の履歴を消すと、省けない。
 - `ALERT_WEBHOOKS` から消した（名前を変えた）送り先の、送信待ちの通知は `skipped` で終わる。送信待ちが残っている間は、名前を変えない。大文字と小文字も区別する。
 - 本文は登録したときのまま送る。`include_details` を `false` に変えても、送信待ちの分には効かない。
 - アプリの停止は、送信中の Webhook を待たずに取り消す。送信待ちは残り、起動した後、再送の時刻（60 秒〜1 時間後）に送り直す。受け側に届いた後に取り消されたときや、応答を受け取れなかったときは、同じ通知が 2 回届く（`delivery_id` が同じ）。
-- `webhook delivery complete destinations=… seconds=… succeeded=… retrying=… failed=… skipped=…` を、送るものがあった回だけ出す。送り先ごとの失敗は `Webhook not delivered: destination=… result=… reason=…`、DB などの異常は `Webhook delivery failed …`、ジョブ全体の異常は `alert webhook delivery job failed`。
+- `webhook delivery complete destinations=… seconds=… succeeded=… retrying=… failed=… skipped=…` を、結果が 1 件以上あった回だけ出す。Teams の 5 分の枠が埋まっている間は `Webhook target waits for its rate limit: destination=…` を出す。送り先ごとの失敗は `Webhook not delivered: destination=… result=… reason=…`、DB などの異常は `Webhook delivery failed …`、ジョブ全体の異常は `alert webhook delivery job failed`。
 
 **起動の誤りの文に、`input_value=…` と `input_type=…` は出ない。** 秘密の値がログに残らないよう、どの設定の誤りでも pydantic の文から除いた。項目の名前と理由は今までどおり出る（例: `smtp_port` と `Input should be a valid integer`）ので、値は `.env` で確かめる。アプリ自身の文が書く値（`LOG_LEVEL` の誤りの値、CA のファイルのパス）は、今までどおり出る。
 
