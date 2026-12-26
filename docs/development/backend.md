@@ -156,9 +156,6 @@
   - `close_target_rows()`（PR C1c）は、対象を列に持たない種類（`metric_threshold`・`event_pattern`・種別ごとの `event_score`）の評価が、状態の行を読んだ直後に呼ぶ。`vcenter_id` のある、解消していない行（`firing`・`stale`・`pending`）は、読み込みで種類を変えたか `key_by` を戻したルールに残ったものなので、知らせずに閉じる。行は評価が元から全部読むので、問い合わせは増えない。種類を変える道は読み込みの上書きだけ（`PATCH` は `rule_type` を受け取らない）。
   - `notify_reason` のある通知は、`enqueue_notification()` が `delivery_status = "skipped"` の履歴だけを作り、送信待ち・スナップショット・材料は作らない。`GET /api/alerts/history` は、値のある行だけに `notify_reason` を返す。
 - **配送の表**（Issue #576 の PR E1a、移行 `a576e1b2c3d4`。計画書の 2.5）: 本体が作るのは、まだメールの行だけ。Webhook の行は PR E3b から。
-- **ルールの通知先**（PR E3a、移行 `a576e3a4b5c6`）: `alert_rules.notify_targets`。`email` と `webhook:名前` の一覧で、NULL はメールだけ、`[]` は「送らない」。**保存するだけで、評価はまだ読まない**（どの値でもメールだけに送る）。
-  - `PATCH` と読み込みは、欄を送らなければ今の値を保ち、null なら既定に戻す（`model_fields_set` で見分ける）。形の誤りと 20 件を超えるものは 422。`ALERT_WEBHOOKS` に無い名前は断らずに保存し、読み込みの応答の `unknown_notify_targets` に入れる。
-  - 監査はイベント `alert_rule.notify_targets`。作成と変更は送った値（null は `default`、`[]` は `none`）、読み込みは変わったルールの数。
   - `alert_deliveries`: 履歴 1 行に、通知先ごとに 1 行。結果が決まった後も残り、履歴を消すと消える。`channel` は `email`・`webhook`、`destination` は通知先の名前（メールは `email`。宛先や URL は入れない）、`status` は履歴の `delivery_status` と同じ値。`notify_reason` のある履歴と、表を作る前に終わった履歴には無い。
   - `alert_delivery_outbox`: 送信待ち（主キーは `delivery_id`。クラスは `AlertNotificationOutbox`）。件名・本文・宛先・送信待ちの JSON を持ち、結果が決まったら消す。
   - `is_mock` は登録したときのモードで決め、後で変えない。モックかどうかは、履歴の `channel` ではなくこの列で判定する。
@@ -168,6 +165,9 @@
   - 配送を書くトランザクションの中で、履歴の行を 2 回 UPDATE しない。PostgreSQL では 2 回目に外部キーの確認が走ってルールの行の錠を取り、ルールの削除とデッドロックする。
   - 保持期間の削除（`purge_old_alert_history()`）は、まとめが終わった値でも、送信待ちの行が残る履歴を消さない。
   - `alert_uid`・`sequence` は、登録したときの `alert_states` の `alert_uid` と `notify_seq`。API には出さない。
+- **ルールの通知先**（PR E3a、移行 `a576e3a4b5c6`）: `alert_rules.notify_targets`。`email` と `webhook:名前` の一覧で、NULL はメールだけ、`[]` は「送らない」。**保存するだけで、評価はまだ読まない**（どの値でもメールだけに送る）。
+  - `PATCH` と読み込みは、欄を送らなければ今の値を保ち、null なら既定に戻す（`model_fields_set` で見分ける）。形の誤りと 20 件を超えるものは 422。`ALERT_WEBHOOKS` に無い名前は断らずに保存し、読み込みの応答の `unknown_notify_targets` に入れる。
+  - 監査はイベント `alert_rule.notify_targets`。作成と変更は送った値（null は `default`、`[]` は `none`）、読み込みは変わったルールの数。
 - **Webhook の部品**（Issue #576 の PR E2a。計画書 2.5 の「E2a で決めたこと」。設定は [運用ガイドの F)](../operations/backend-operations.md#f-webhook準備中今の版では送られない)）: `services/alerting/notification/` の `webhook_*.py`。呼ぶのは、下の配送のジョブと、起動のときの設定の検証だけ。
   - 設定の読み取りは `load_webhook_targets()`、本文は `build_webhook_body()`、送信は `WebhookChannel.send()`。送信は例外を出さず、`succeeded`・`retry`・`failed` を返す。
   - Teams・Slack の本文（PR E2c）は `webhook_chat.py`。`build_webhook_body()` に送り先の `format` を渡す。ルール名・対象・イベントの本文は、Teams では `TextRun`、Slack では `plain_text`（`& < >` は実体参照）だけに入れる。`TextBlock`・`FactSet`・`mrkdwn` に入れると、全員への呼びかけやリンクとして働く。確かめた公式の文書は、計画書 2.5 の「Teams と Slack の形」。
