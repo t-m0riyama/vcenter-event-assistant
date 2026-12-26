@@ -209,6 +209,35 @@ async def test_chat_is_sent_and_judged_by_the_status_alone(name: str, log: Calla
 
 
 @pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("30", 30), (" 7 ", 7), ("0", 0), ("0" * 50 + "9", 9), ("9" * 5000, 3600), ("3601", 3600),
+        ("Sat, 26 Dec 2026 00:02:00 GMT", 120), ("Sat, 26 Dec 2026 00:02:00 -0000", 120),
+        ("Fri, 31 Dec 9999 23:59:59 GMT", 3600), ("Fri, 25 Dec 2026 00:00:00 GMT", None),
+        ("-5", None), ("1.5", None), ("٣", None), ("", None), (CANARY, None), ("Sat, 99 Dec 2026 00:02:00 GMT", None),
+    ],
+    ids=["seconds", "spaces", "zero", "leading-zeros", "huge", "over-the-limit", "date", "date-without-zone", "far-date",
+         "past-date", "negative", "fraction", "other-digits", "empty", "broken", "broken-date"],
+)
+def test_retry_after_value(monkeypatch: pytest.MonkeyPatch, value: str, expected: int | None) -> None:
+    now = datetime(2026, 12, 26, tzinfo=timezone.utc).timestamp()
+    monkeypatch.setattr(webhook_channel.time, "time", lambda: now)
+    assert webhook_channel._retry_after(value, 3600) == expected
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [("429 x", 90), ("503 x", 90), ("500 x", None), ("400 x", None), ("200 x", None)], ids=lambda v: str(v)[:3],
+)
+async def test_retry_after_is_read_from_429_and_503(status: str, expected: int | None) -> None:
+    async with serve(_reply(status, "Retry-After: 90\r\n")) as server:
+        target = _target(f"http://{NAME}:{server.port}/")
+        assert (await _channel().send(target, BODY)).retry_after == expected
+        if expected:  # 上限は、再送の間隔の上限。
+            assert (await _channel(alert_retry_max_seconds=60).send(target, BODY)).retry_after == 60
+
+
+@pytest.mark.parametrize(
     "addresses",
     [["169.254.169.254"], ["127.0.0.1", "169.254.169.254"], ["127.0.0.1", "fd00:ec2::254"], ["127.0.0.1", "::ffff:169.254.169.254"]],
     ids=["metadata", "one-of-two", "one-of-two-ipv6", "one-of-two-mapped"],

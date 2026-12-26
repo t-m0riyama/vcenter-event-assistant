@@ -688,8 +688,12 @@ async def record_result(
     settings: Settings,
     result: AttemptResult,
     error_message: str | None,
+    retry_after: int | None = None,
 ) -> str | None:
-    """試行の結果を書き、配送の状態を返す。``retry`` は、期限の前なら次の時刻を決めて残す。消えていれば None。"""
+    """試行の結果を書き、配送の状態を返す。``retry`` は、期限の前なら次の時刻を決めて残す。消えていれば None。
+
+    ``retry_after`` は、受け側が求めた待ちの秒数（上限で切った後の値）。自分の間隔より長いときだけ使う。
+    """
     finished = utc_now()
     async with session_scope(settings=settings) as session:
         loaded = await _load_delivery(session, attempt.delivery_id)
@@ -704,7 +708,7 @@ async def record_result(
             delivery.status = "retrying"
             delivery.error_message = error_message
             current.next_attempt_at = min(
-                finished + timedelta(seconds=retry_delay(settings, attempt.number)),
+                finished + timedelta(seconds=max(retry_delay(settings, attempt.number), retry_after or 0)),
                 as_utc(current.expires_at),
             )
             delivery.next_attempt_at = current.next_attempt_at

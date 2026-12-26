@@ -11,7 +11,7 @@ from __future__ import annotations
 import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from vcenter_event_assistant.alert_levels import alert_level_label_ja
@@ -66,7 +66,7 @@ class ChatMessage:
 
     def lines(self) -> Iterator[str]:
         yield f"重大度: {self.level}"
-        yield f"時刻: {self.occurred_at:%Y-%m-%d %H:%M:%S} UTC"
+        yield f"時刻: {self.occurred_at.astimezone(timezone.utc):%Y-%m-%d %H:%M:%S} UTC"
         if self.omitted_count:
             yield f"ほかに {self.omitted_count} 件が発火しています。画面で確かめてください"
         yield from (f"{name}: {_one_line(value)}" for name, value in self.details if value)

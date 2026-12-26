@@ -10,11 +10,15 @@ import hashlib
 import hmac
 import ipaddress
 import logging
+import math
+import re
 import socket
 import ssl
 import threading
 import time
 from dataclasses import dataclass
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from typing import Literal
 
 import httpx
@@ -39,11 +43,13 @@ _lookup_slots = threading.BoundedSemaphore(MAX_NAME_LOOKUPS)
 class WebhookOutcome:
     """1 回の送信の結果。``failed`` は、送り直しても届かないもの。
 
-    ``error_message`` は通知履歴で viewer が読むので、応答の番号・例外の型・固定の文だけにする。
+    ``error_message`` は通知履歴で viewer が読むので、応答の番号・例外の型・固定の文だけにする。``retry_after`` は、
+    受け側が求めた待ちの秒数（``ALERT_RETRY_MAX_SECONDS`` まで）。
     """
 
     result: Literal["succeeded", "retry", "failed"]
     error_message: str | None = None
+    retry_after: int | None = None
 
 
 class _AddressRefused(Exception):
@@ -104,12 +110,28 @@ async def _resolve(host: str, port: int) -> list[str]:
     return await found
 
 
-def _outcome_for_status(status: int) -> WebhookOutcome:
+def _retry_after(value: str, longest: int) -> int | None:
+    """``Retry-After`` の秒数か日付を、``longest`` 秒までの待ちにする。負・過去・壊れた値は None。"""
+    value = value.strip()
+    if re.fullmatch(r"[0-9]+", value):
+        digits = value.lstrip("0") or "0"
+        return min(int(digits), longest) if len(digits) < 10 else longest  # 長すぎる数字は、int() が断る。
+    try:
+        at = parsedate_to_datetime(value)
+        seconds = (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).timestamp() - time.time()
+    except (ValueError, TypeError, IndexError, OverflowError):
+        return None
+    return min(math.ceil(seconds), longest) if seconds >= 0 else None
+
+
+def _outcome_for_response(response: httpx.Response, longest_wait: int) -> WebhookOutcome:
     """どの形でも番号だけで決め、応答の本文は読まない（製品の文書は、計画書 2.5 の「Teams と Slack の形」）。"""
+    status = response.status_code
     if 200 <= status < 300:
         return WebhookOutcome("succeeded")
     again = status in (408, 429) or status >= 500
-    return WebhookOutcome("retry" if again else "failed", f"HTTP {status}")
+    wait = _retry_after(response.headers.get("Retry-After", ""), longest_wait) if status in (429, 503) else None
+    return WebhookOutcome("retry" if again else "failed", f"HTTP {status}", wait)
 
 
 def _is_certificate_error(exc: BaseException) -> bool:
@@ -127,6 +149,7 @@ class WebhookChannel:
     def __init__(self, settings: Settings) -> None:
         self._allow_loopback = settings.alert_webhook_allow_loopback
         self._ssl_context = webhook_ssl_context(settings)
+        self._longest_wait = settings.alert_retry_max_seconds
 
     async def send(self, target: WebhookTarget, body: str) -> WebhookOutcome:
         """保存した本文を 1 回送る。取り消し（応答を受ける前）のほかは、例外を出さずに結果で返す。"""
@@ -145,12 +168,12 @@ class WebhookChannel:
         return outcome
 
     async def _attempt(self, target: WebhookTarget, content: bytes) -> WebhookOutcome:
-        statuses: list[int] = []  # 応答を受けた後に、閉じる所で失敗や時間切れになっても、結果は応答で決める。
+        responses: list[WebhookOutcome] = []  # 応答を受けた後に、閉じる所で失敗や時間切れになっても、結果は応答で決める。
         try:
             async with asyncio.timeout(WEBHOOK_TIMEOUT_SECONDS):
-                await self._post(target, content, statuses)
+                await self._post(target, content, responses)
         except asyncio.CancelledError:
-            if not statuses:
+            if not responses:
                 raise  # 応答を受けた後の取り消しでは、届いたことを捨てない（捨てると、もう一度送る）。
         except TimeoutError:
             outcome = WebhookOutcome("retry", f"時間切れ（{WEBHOOK_TIMEOUT_SECONDS} 秒）")
@@ -167,7 +190,7 @@ class WebhookChannel:
                 )
             else:
                 outcome = WebhookOutcome("retry", f"送信に失敗しました（{type(exc).__name__}）")
-        return _outcome_for_status(statuses[0]) if statuses else outcome
+        return responses[0] if responses else outcome
 
     async def _addresses(self, host: str, port: int) -> list[str]:
         """つないでよいアドレス。1 つでも送ってはいけないものがあれば、全部を断る。"""
@@ -182,7 +205,7 @@ class WebhookChannel:
                 raise _AddressRefused(reason)
         return found
 
-    async def _post(self, target: WebhookTarget, content: bytes, statuses: list[int]) -> None:
+    async def _post(self, target: WebhookTarget, content: bytes, responses: list[WebhookOutcome]) -> None:
         url = httpx.URL(target.url.get_secret_value())
         host = url.raw_host.decode("ascii")
         addresses = await self._addresses(host, url.port or (443 if url.scheme == "https" else 80))
@@ -204,7 +227,7 @@ class WebhookChannel:
                         "POST", url.copy_with(host=address), content=content, headers=headers,
                         extensions={"sni_hostname": host.rstrip(".")}, follow_redirects=False,
                     ) as response:
-                        statuses.append(response.status_code)
+                        responses.append(_outcome_for_response(response, self._longest_wait))
                         return
                 except (httpx.ConnectError, httpx.ConnectTimeout):
                     # 要求を送る前の失敗だけ、次のアドレスを試す。

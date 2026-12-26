@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from datetime import timedelta, timezone
 from typing import Any
 
 import pytest
@@ -165,6 +166,10 @@ def test_long_values_stay_within_the_limits(name: str, character: str) -> None:
 @pytest.mark.parametrize("name", CHATS)
 def test_link_that_is_too_long_is_left_out(name: str) -> None:
     assert "vea.example.test" not in _build(format=name, link=f"https://vea.example.test/{'a' * 3000}")
+
+
+def test_time_is_shown_in_utc() -> None:
+    assert "時刻: 2026-12-26 01:02:03 UTC" in _build(format="slack", occurred_at=AT.astimezone(timezone(timedelta(hours=9))))
 
 
 def test_json_is_the_default_format() -> None:
