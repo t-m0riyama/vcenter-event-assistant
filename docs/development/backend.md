@@ -118,7 +118,7 @@
 
 #### 対象と通知の規則の列
 
-イベントのスコアの対象ごとの鍵・状態のアラート・平常との比較（Issue #576 の ②③④）のために、移行 `a576b1c2d3e4` で足した列。**使うのは、対象ごとの `event_score` のルール（`config.key_by: "entity"`。PR B2b）と、[状態のアラート](#状態のアラートentity_state)（`entity_state`。PR C1b）、[平常との比較のアラート](#平常との比較のアラートbaseline_unusual)（`baseline_unusual`。PR D1）だけ。** ほかのルールは、`registered_at`・`alert_uid`・`snapshot_claimed_at` のほかは使わない（NULL のまま。`notify_seq` は 0 のまま）。使い方の正本は、計画書 [`2026-12-22-alert-conditions-and-webhook.md`](../plans/2026-12-22-alert-conditions-and-webhook.md) の 2.2 と 2.6。
+イベントのスコアの対象ごとの鍵・状態のアラート・平常との比較（Issue #576 の ②③④）のために、移行 `a576b1c2d3e4` で足した列。**全部を使うのは、対象ごとの `event_score` のルール（`config.key_by: "entity"`。PR B2b）と、[状態のアラート](#状態のアラートentity_state)（`entity_state`。PR C1b）、[平常との比較のアラート](#平常との比較のアラートbaseline_unusual)（`baseline_unusual`。PR D1）だけ。** ほかの種類（`metric_threshold`・種別ごとの `event_score`・`event_pattern`）が書くのは、`registered_at`・`alert_uid`・`snapshot_claimed_at` と、PR E3a からの `open_targets`・`notify_seq` だけ（残りは NULL のまま）。使い方の正本は、計画書 [`2026-12-22-alert-conditions-and-webhook.md`](../plans/2026-12-22-alert-conditions-and-webhook.md) の 2.2 と 2.6。
 
 | 表 | 列 | 意味 |
 |---|---|---|
