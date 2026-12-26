@@ -1845,8 +1845,9 @@ async def test_rows_are_written_before_units(settings) -> None:
 
 
 @pytest.mark.asyncio
-async def test_overlapping_evaluation_and_manual_resolution_do_not_deadlock(settings) -> None:
-    """手の解消が行を書いた直後に評価を重ね、評価が行の錠を待ってから続ける。どちらも例外にならない。"""
+async def test_overlapping_evaluation_and_manual_resolution_do_not_deadlock(settings, caplog) -> None:
+    """手の解消が行を書いた直後に評価を重ね、評価が行の錠を待ってから続ける。評価は版の比較で負け、例外にならない。"""
+    caplog.set_level(logging.INFO)
     if "postgres" not in settings.database_url:
         pytest.skip("SQLite は書き手が 1 つで、行の錠が無い")
     world = await _world(settings, grouping="shared")
@@ -1885,5 +1886,9 @@ async def test_overlapping_evaluation_and_manual_resolution_do_not_deadlock(sett
             assert await asyncio.gather(world.resolve(_C1), evaluate()) == [None, 0]
     finally:
         event.remove(engine, "after_cursor_execute", pause)
+    # デッドロックで評価の側が負けても、評価は例外を飲み込んで 0 件を返し、ログにだけ残る。
+    records = [r for r in caplog.records if r.name.endswith("alerting.alert_eval")]
+    assert any("alert state changed during evaluation; deferred" in r.getMessage() for r in records)
+    assert not [r.getMessage() for r in records if r.levelno >= logging.ERROR]
     assert await _opened(world) == {_C1: ("resolved", [])}
     assert await world.evaluate() == 1
