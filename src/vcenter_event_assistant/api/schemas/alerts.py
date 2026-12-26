@@ -6,13 +6,14 @@ import json
 import uuid
 from datetime import datetime
 from math import inf
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, UUID4, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, UUID4, model_validator
 
 from vcenter_event_assistant.services.alerting.alert_eval_common import EVENT_PATTERN_GROUPINGS
 from vcenter_event_assistant.services.alerting.alert_eval_event_score_config import EVENT_SCORE_KEY_BY
 from vcenter_event_assistant.services.alerting.metric_run import MAX_DURATION_MINUTES, METRIC_DURATION_KEYS
+from vcenter_event_assistant.services.alerting.notification.webhook_config import is_webhook_name
 from vcenter_event_assistant.services.entity_state_judgement import (
     EXPIRY_CONDITIONS,
     MAX_EXPIRY_DAYS,
@@ -35,12 +36,35 @@ MAX_EXCLUDED_EVENT_TYPES = 200
 MAX_EXCLUDED_EVENT_TYPE_CHARS = 512
 
 
+# 通知先の一覧（Issue #576 の計画書 2.5）。メールと、``webhook:`` に ``ALERT_WEBHOOKS`` の名前を続けたもの。
+EMAIL_NOTIFY_TARGET = "email"
+WEBHOOK_NOTIFY_PREFIX = "webhook:"
+# 設定の送り先は 10 件まで。設定から消えた名前も残せるように、余らせる。
+MAX_NOTIFY_TARGETS = 20
+
+
+def _validate_notify_targets(targets: list[str]) -> list[str]:
+    """形だけを確かめ、重複を除く。設定に無い名前は断らない（設定から消えた名前を持つルールも、直して保存できるように）。"""
+    for target in targets:
+        prefix, name = target[:len(WEBHOOK_NOTIFY_PREFIX)], target[len(WEBHOOK_NOTIFY_PREFIX):]
+        if target != EMAIL_NOTIFY_TARGET and not (prefix == WEBHOOK_NOTIFY_PREFIX and is_webhook_name(name)):
+            raise ValueError('notify_targets must contain only "email" or "webhook:<name>"')
+    if len(unique := list(dict.fromkeys(targets))) > MAX_NOTIFY_TARGETS:
+        raise ValueError(f"notify_targets must have at most {MAX_NOTIFY_TARGETS} items")
+    return unique
+
+
+NotifyTargets = Annotated[list[str], AfterValidator(_validate_notify_targets)]
+
+
 class AlertRuleCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     rule_type: AlertRuleType
     is_enabled: bool = True
     alert_level: Literal["critical", "error", "warning"]
     config: dict = Field(default_factory=dict)
+    # null はメールだけ、[] は「送らない」。読み込みでは、欄が無ければ今の値を保つ（``model_fields_set`` で見分ける）。
+    notify_targets: NotifyTargets | None = None
 
 
 def ensure_alert_rule_config_json(config: dict) -> None:
@@ -159,6 +183,8 @@ class AlertRuleUpdate(BaseModel):
     is_enabled: bool | None = None
     alert_level: Literal["critical", "error", "warning"] | None = None
     config: dict | None = None
+    # 送らなければ今の値を保ち、null なら既定（メールだけ）に戻す。
+    notify_targets: NotifyTargets | None = None
 
 
 class AlertRuleRead(BaseModel):
@@ -170,6 +196,7 @@ class AlertRuleRead(BaseModel):
     is_enabled: bool
     alert_level: Literal["critical", "error", "warning"]
     config: dict
+    notify_targets: list[str] | None = None
     created_at: datetime
     revision: UUID4
 
@@ -189,6 +216,8 @@ class AlertRulesImportResponse(BaseModel):
     # 材料を集める設定（Issue #577 の config.capture_evidence）が、この読み込みで入った・外れたルールの数。
     capture_evidence_enabled: int = 0
     capture_evidence_disabled: int = 0
+    # 読み込んだルールの通知先のうち、``ALERT_WEBHOOKS`` に無い名前（``webhook:名前``。名前の順）。保存はしている。
+    unknown_notify_targets: list[str] = Field(default_factory=list)
 
 
 class AlertHistoryRead(BaseModel):

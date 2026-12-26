@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  alertRuleRowSchema,
   alertRulesFileSchema,
   buildAlertRulesExportPayload,
 } from './schemas'
@@ -249,4 +250,24 @@ describe('状態の条件（conditions。Issue #576 の PR C1b）', () => {
     expect(buildAlertRulesExportPayload([row({ conditions: [] })]).rules[0].config.conditions).toEqual([])
     expect(buildAlertRulesExportPayload([row({ conditions: ['x'] })]).rules[0].config.conditions).toEqual(['x'])
   })
+})
+
+it('通知先（notify_targets）を往復させ、欄の無い応答とファイルも読む', () => {
+  const row = {
+    id: 1, name: 'R', rule_type: 'event_score', is_enabled: true, alert_level: 'warning', config: { threshold: 60 },
+    created_at: '2026-12-26T00:00:00Z', revision: '81d535f3-9d2b-4050-a276-284566833a48',
+  }
+  const roundTrip = (extra: object) => {
+    const exported = buildAlertRulesExportPayload([alertRuleRowSchema.parse({ ...row, ...extra })])
+    return alertRulesFileSchema.parse(JSON.parse(JSON.stringify(exported))).rules[0]
+  }
+  for (const targets of [['email', 'webhook:ops'], [], null]) {
+    expect(roundTrip({ notify_targets: targets }).notify_targets).toEqual(targets)
+  }
+  // 欄が無ければ、足さずに送る（サーバーは今の値を保つ）。
+  expect('notify_targets' in JSON.parse(JSON.stringify(roundTrip({})))).toBe(false)
+  const bad = alertRulesFileSchema.safeParse({
+    format: 'vea-alert-rules', version: 1, rules: [{ ...row, notify_targets: 'email' }],
+  })
+  expect(bad.error?.issues[0].path).toEqual(['rules', 0, 'notify_targets'])
 })

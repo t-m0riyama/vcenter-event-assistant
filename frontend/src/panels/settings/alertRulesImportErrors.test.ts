@@ -145,3 +145,16 @@ describe('続いた時間の条件のエラー（Issue #576 の A2）', () => {
     )
   })
 })
+
+it('通知先（notify_targets）の誤りを、ファイルの検証と HTTP 422 のどちらでも日本語にする', () => {
+  const message = 'notify_targets（通知先）は、"email" か "webhook:名前" の配列（20 件まで）か null で指定してください。'
+  expect(describeAlertRulesZodIssues([
+    { code: 'invalid_type', expected: 'array', message: 'x', path: ['rules', 0, 'notify_targets'], input: 'email' },
+  ] as never)).toBe(message)
+  // サーバーの文は tests/test_alert_notify_targets_api.py で固定している。
+  const detail = [{
+    type: 'value_error', loc: ['body', 'rules', 0, 'notify_targets'],
+    msg: 'Value error, notify_targets must contain only "email" or "webhook:<name>"',
+  }]
+  expect(formatAlertRulesImportApiError(new ApiError('m', 422, null, null, detail))).toBe(message)
+})
