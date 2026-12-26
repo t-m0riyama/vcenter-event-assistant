@@ -42,7 +42,8 @@
 | E1b | ⑤ 履歴のまとめと錠、スナップショットの印、保持期間の削除 | PR #735 |
 | E2a | ⑤ Webhook のチャネル（設定、送り先の制限、本文、署名、秘密の値の対策）。まだ送らない | PR #736 |
 | E2b | ⑤ Webhook の配送のジョブ（送り先ごとの列、再送、追い越し、停止）。まだ送るものが無い | PR #737 |
-| E2c・E3・E4 | ⑤ Teams と Slack の形、ルールごとの通知先 | 未着手 |
+| E2c | ⑤ Teams と Slack の形（文書の確かめ、描画、認証の組、頻度と送り先ごとの待ち）。まだ送るものが無い | PR 作成待ち |
+| E3・E4 | ⑤ ルールごとの通知先 | 未着手 |
 
 ## Context
 
@@ -827,7 +828,7 @@
 
 #### Teams と Slack の形（PR E2c）
 
-製品が今受け付ける形は、**確かめていない**。着手のときに公式の文書で確かめ、結果をこの節に書いてから実装する。
+製品が今受け付ける形を、2026-12-26 に公式の文書で確かめた。**実際の Webhook には送っていない**ので、表示は確かめていない。
 
 | 確かめる項目 | 設計への影響 |
 |---|---|
@@ -838,7 +839,40 @@
 | 両方: 成功と失敗の応答。2xx でも本文に失敗を書くことがあるか | 成否の判定。本文を読むときも、保存はしない |
 | 両方: URL だけで投稿できるか、独自のヘッダーを受けるか、断るか | 認証（下） |
 
-- **認証（決定 19 との違い）。** 署名は受け側が検証して初めて意味を持つので、製品の側で検証できなければ使えない。その場合、URL を知っていることだけが認証になる。案: `format` が `teams`・`slack` の送り先に `secret` か `authorization` があれば、起動のときに断る。文書で使えると分かれば、使える組だけを許す。
+**確かめた結果**（文書は 2026-12-26 の時点のもの。番号は下の URL）
+
+| 項目 | 分かったこと | 確かめられなかったこと |
+|---|---|---|
+| Teams の提供の状態 | Office 365 コネクタと、それを使う旧来の Incoming Webhook は、2026 年 5 月に終わった（T1・T2・T3。5 月 18 日に始め、22 日に終える予定と書かれていた）。今は **Workflows** の「When a Teams webhook request is received」で受ける（T1・T4） | 旧来の URL が、今どの応答を返すか |
+| Teams の本文と場所 | `type` は `message`、`attachments` に Adaptive Card（`contentUrl` は null）。例の版は 1.2（T2・T4）。チャネルとチャットに投稿できる。Markdown を読むのは `TextBlock.text`・`Fact.title`・`Fact.value`（T5）。`TextRun` は「Markdown is not supported」で、1.2 からある（T6・T7）。呼びかけには、`<at>` のほかに `msteams` の対象の一覧が要る（T5） | プライベートチャネル（T1 は投稿できる、T4 の制限の表はできないと書く）。`TextRun` の中の改行の扱い。受ける版の上限 |
+| Slack の本文 | `blocks` があるとき、外側の `text` は通知に使う代わりの文（S4。`chat.postMessage` の文書で、Webhook の文書には書かれていない）。`& < >` を実体参照にする。`<!here>`・`<!channel>`・`<!everyone>` が全員への呼びかけ。書式を切るのは、ブロックでは `plain_text`、外側の `text` では `mrkdwn: false`（S3） | `plain_text` の中で、`&lt;` が `<` に戻って見えるか、`<!here>` が必ず文字のままか（書式を読まないとだけある） |
+| 大きさ | Teams は約 28 KB（T1・T4）。Slack は、見出しのブロックが 150 文字、文字の欄が 3,000 文字、1 通に 50 ブロックまで（S5〜S7） | 28 KB の測り方（UTF-8 か UTF-16 か）。Slack の本文の全体の上限 |
+| 頻度 | Slack は 1 つのチャンネルに 1 秒 1 件で、短い間なら超えてよい。超えると 429 と `Retry-After`（秒）（S2）。Teams は、Workflows が Flow bot で投稿する操作が、接続ごとに 300 秒で 25 件。受ける側は 5 分で 4,500 件から（T4）。T2 には「1 秒に 4 件、30 秒に 60 件、1 時間に 100 件」の表もある | T2 の表が Workflows にも当たるか（見出しは「コネクタの頻度の制限」）。Workflows の受ける側が 429 に `Retry-After` を付けるか |
+| 成功と失敗 | Slack は 200 だけが成功で、失敗は 400・403・404・410・500（S1・S8。番号の対応は 2016 年の文書）。Workflows の土台の Logic Apps は、応答の動作が無い流れでは、受けた時点で 202 を返す（T8）。**投稿の失敗は、送る側に伝わらない** | Teams のトリガーの文書には、応答の番号が書かれていない。2xx の本文に失敗を書く例は T2 にあるが、終わったコネクタの節のもの |
+| 認証 | Teams は、トリガーの認証が「Anyone」のとき、認証のヘッダーを付けると**失敗する**。ほかの 2 つ（テナントの利用者・特定の利用者）では、Entra のトークンが要る（T4・T9）。Slack は URL が秘密の値で、ヘッダーの説明は無い（S1） | Slack が知らないヘッダーを無視するか |
+
+- T1 `https://learn.microsoft.com/en-us/microsoftteams/platform/webhooks-and-connectors/how-to/add-incoming-webhook`
+- T2 `https://learn.microsoft.com/en-us/microsoftteams/platform/webhooks-and-connectors/how-to/connectors-using`
+- T3 `https://devblogs.microsoft.com/microsoft365dev/retirement-of-office-365-connectors-within-microsoft-teams/`
+- T4 `https://learn.microsoft.com/en-us/connectors/teams/`
+- T5 `https://learn.microsoft.com/en-us/microsoftteams/platform/task-modules-and-cards/cards/cards-format`
+- T6 `https://learn.microsoft.com/en-us/adaptive-cards/authoring-cards/text-features`
+- T7 `https://learn.microsoft.com/en-us/adaptive-cards/schema-explorer/text-run`
+- T8 `https://learn.microsoft.com/en-us/azure/connectors/connectors-native-reqres`
+- T9 `https://learn.microsoft.com/en-us/power-automate/oauth-authentication`
+- T10 `https://learn.microsoft.com/en-us/power-automate/limits-and-config`（流れが止まる条件、同時の実行）
+- S1 `https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks`
+- S2 `https://docs.slack.dev/apis/web-api/rate-limits`
+- S3 `https://docs.slack.dev/messaging/formatting-message-text`（リンクの展開は `https://docs.slack.dev/messaging/unfurling-links-in-messages`）
+- S4 `https://docs.slack.dev/reference/methods/chat.postMessage`
+- S5 `https://docs.slack.dev/reference/block-kit/composition-objects/text-object`
+- S6 `https://docs.slack.dev/reference/block-kit/blocks/header-block`
+- S7 `https://docs.slack.dev/reference/block-kit/blocks`
+- S8 `https://docs.slack.dev/changelog/2016-05-17-changes-to-errors-for-incoming-webhooks/`
+
+**設計**（実装して変えた点は、下の「E2c で決めたこと」）
+
+- **認証（決定 19 との違い）。** 署名は受け側が検証して初めて意味を持つので、製品の側で検証できなければ使えない。その場合、URL を知っていることだけが認証になる。`format` が `teams`・`slack` の送り先に `secret` か `authorization` があれば、起動のときに断る。使える組は無かった。
 - **番号で捨ててもらえない。** 自作の受け側には `sequence` の扱いを頼めるが、チャットには頼めない。そこで**送る側でも**、同じ送り先・同じ `alert_uid` で、より大きい番号の `resolved` か `firing` をすでに届けていれば、古い番号は送らず `skipped`（理由「追い越された」）にする。最後の投稿が「発火」になるのを防ぐ。`stale` を届けただけなら省かない（③ は `stale` から戻るときに通知しないので、発火が一度も届かなくなる）。全部の形に使い、E2b に入れる。番号は配送の行に持つ（E1a）。
 - **二重の投稿は残る。** 届いたのに応答を受け取れなかったときは、再送でもう一度投稿される。`delivery_id` で見分けられないので、利用者ガイドに書く。
 - **見出し**は状態と理由で変える: 発火、回復（`recovered`）、手動で解消（`manual`）、新しい発生なし（`quiet`）、対象から外れた（`out_of_scope`）、まとめ先が変わった（`moved` の解消）、継続中・まとめ先が変わった（`moved` の発火）、データが途切れた（`stale`）。
@@ -948,6 +982,33 @@
   - E2c: 再送の間隔は行ごとなので、止まった送り先に行がたまると、10 秒ごとに別の行で 1 件ずつ送り続ける（30 行で 30 回続いた。応答が無い相手なら、毎回約 10 秒、ほかの送り先も待たせる）。`Retry-After` と合わせて、行ごとではなく**送り先ごとの待ち**にする。
   - E2c・E3: 本文は登録のときの `format`・`include_details` で決まる。登録の後に設定を変えると、本文と送り先の形が食い違う（`format` を変えると、前の形の本文が新しい設定で送られる）。
   - E3: `notification` の JSON はメールの行と同じ形で入れる（スナップショットが使う）。同じ状態の行の配送には、`context_key` が同じ履歴を使う（追い越しの判定が、鍵で引く）。Webhook の `skipped` の理由（追い越し・設定に無い名前は日本語、モックは英語）は、履歴の `error_message` に出る。
+
+#### E2c で決めたこと
+
+移行なし。本文は `notification/webhook_chat.py`、頻度と待ちは `webhook_outbox.py`。**E3 まで本体は Webhook の配送の行を作らないので、実際には 1 通も送られない。**
+
+- **入口は 1 つ。** `build_webhook_body()` に `format` を足した（既定は `json`）。E3 は、送り先の `format`・`include_details` を渡して呼ぶだけでよい。
+- **Teams は Workflows だけに対応する。** Adaptive Card 1.2 を 1 枚送る。変わる値は `TextRun` だけに入れ、Markdown を読む `TextBlock`・`FactSet` は使わない。エスケープが要らず、`<at>` と `{{DATE(…)}}` も働かない。1 行を 1 つの `RichTextBlock` にする（`TextRun` の中の改行の扱いを確かめられなかったため）。
+- **Slack** は、変わる値を `plain_text` に入れ、`& < >` も実体参照にする（働かないと文書だけでは言い切れないので、二重に防ぐ）。弱点は、実体参照が戻らなければ `&gt;` のように見えること。リンクの展開は切る。
+- **投稿に出すもの。** 見出し、ルール名、重大度、時刻（UTC）、省いた件数、照合用の ID と番号、リンク。詳細を足すと、対象・vCenter・メールの件名と本文が増える。**ルールの ID・種類・`context_key` は、詳細を足しても出さない**（人が読むもので、鍵には UUID が入る。上の「出す情報の範囲」の表と違う）。`fired_at`・`resolved_at` も出さない。理由の無い・知らない `resolved` の見出しは「解消」。
+- **大きさ。** 本文は 3,000 文字（UTF-16 で数え、実体参照にした後）、ルール名などは 300 文字で切る。Teams は本文を 40 行までにする。最も長い値でも、UTF-8 と UTF-16 のどちらで測っても 28,000 バイトに収まる（テストで固定）。2,000 文字を超えるリンクは省く。
+- **成否は、応答の番号だけで決める。** 2xx の本文に失敗を書くのは、終わったコネクタの例だけだったので、本文は読まない（E2a のまま）。
+- **頻度。** 送り先の名前ごとに、Slack は 1 秒、Teams は 0.5 秒の間隔を空ける。Teams は、さらに 5 分で 20 件まで（上限は 25 件。超えた分は Teams の側で失われても分からないので、余らせる）。間隔は列の中で待ち、5 分の枠が埋まったら待たずに後の回に回す（試行に数えない）。T2 の「1 時間に 100 件」は、Workflows に当たるか分からないので合わせていない。
+- **`Retry-After`** は、429 と 503 で読む。秒数か日付を受け、負・過去・壊れた値は無視する。上限は `ALERT_RETRY_MAX_SECONDS`（既定 1 時間）。行の次の時刻は、自分の間隔と長いほうにする。`json` の送り先にも効く。
+- **送り先ごとの待ち。** 再送になる失敗の後は、`ALERT_RETRY_INITIAL_SECONDS`（既定 60 秒）と `Retry-After` の長いほうの間、その送り先のどの行も試みない。待ちは失敗を重ねても延ばさない（直った後に、新しい通知を長く待たせないため）。30 行たまった止まった送り先への試みは、5 分で 30 回から 5 回になる。待ちの間も、期限切れと、設定から消えた名前の行は終わらせる。
+- **持つ場所はプロセスの中**（移行なし）。待ちと送った時刻は、再起動で忘れる。直後に 1 回多く試み、Teams の 5 分の枠も数え直す。時計を戻したときは、待たない側に倒す。
+- **ログ。** 待つだけの回は「webhook delivery complete」を出さない。
+- **限界。**
+  - Teams の `succeeded` は「Workflows が受け付けた」で、投稿されたことではない。
+  - Workflows の実行は既定で同時に走る（T10）ので、近い時刻の発火と回復が、逆の順で投稿されうる（推測。送る側は順に 1 件ずつ送る）。
+  - 頻度は送り先の名前ごとに数える。同じチャンネルや、同じ持ち主の接続を使う送り先が 2 つ以上あると、合計では上限を超えうる。
+  - Teams に一度に多く出ると、20 件ごとに約 5 分遅れる（100 件なら約 20 分）。古い順なので、後の重大な通知も待つ。
+  - Slack の列は 20 件で約 20 秒かかり、その間はほかの送り先の次の回も始まらない。
+- **後の PR への申し送り。**
+  - E3: `format` を変えると、前の形の本文が新しい設定で送られる。登録したときの `format` は行に残らないので、見分けられない。運用の文書には、送信待ちが無いときに変えるよう書いた。
+  - E3: `reason` を渡す（見出しに使う）。渡さなければ、回復も「解消」になる。
+  - E3: 実際の Teams と Slack での見え方（改行、実体参照、見出し）を、利用者が送り先を用意できたら確かめる。
+  - E4: 送り先の待ちと、頻度で待っていることは、通知履歴に出ない（行は `pending` のまま、次の時刻が過ぎて見える）。
 
 #### ルールごとの通知先
 
@@ -1068,7 +1129,7 @@ Webhook の受け側は、発火でチケットや通知を**開いたままに�
 | 障害パターンの 16 台が、1 つのまとまりに変わる（上限なし） | 1 | 16 | 17 |
 | 今の種類（メトリクス）で 100 台が超え、戻る（**上限なし**） | 100 | 100 | 200。収集が止まれば `stale` も最大 100 |
 
-- 送る側は、10 秒ごとに 1 つの送り先へ 20 件まで送る（`settings.py:629-630`）。製品の頻度の上限のほうが低ければ、それに合わせて間隔を空ける（E2c で確かめる）。
+- 送る側は、10 秒ごとに 1 つの送り先へ 20 件まで送る（`settings.py:629-630`）。Teams と Slack では、製品の上限に合わせて間隔を空ける（2.5 の「E2c で決めたこと」）。
 
 #### B2a で決めたこと
 
@@ -1296,4 +1357,4 @@ Webhook の受け側は、発火でチケットや通知を**開いたままに�
 - 2.6 の筋書き。(9)・(10) の行の動き（SQLite）のほかは、机上で追っただけ。
 - 評価の負荷と、履歴の行数。点数と行数は計算で出した見込みである。
 - 2.1 の切れ目の幅。式を写して計算しただけで、実際の点の列では試していない。
-- Teams・Slack が今受け付ける形（2.5 の表）、実機のセンサーの値（C4 の後も。2.3 の「C4 で決めたこと」）、サーバーから外へ直接つながるか。
+- Teams・Slack での実際の投稿と見え方（受け付ける形は、E2c で公式の文書だけで確かめた。2.5 の表）、実機のセンサーの値（C4 の後も。2.3 の「C4 で決めたこと」）、サーバーから外へ直接つながるか。

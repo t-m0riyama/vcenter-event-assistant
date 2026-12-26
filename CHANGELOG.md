@@ -64,6 +64,8 @@
 
 ### 追加
 
+- Webhook の `format` の `teams`（Workflows の Webhook）と `slack`（Incoming Webhook）の本文と、投稿の頻度の調整を足した（Issue #576 の PR E2c、移行なし）。**まだ送られない。** ルールから送り先を選べないので、送るものが作られない。[バックエンド運用ガイドの F)](docs/operations/backend-operations.md#f-webhook準備中今の版では送られない)
+  - **`format` が `teams` か `slack` の送り先に `secret` か `authorization` があると、起動しなくなった。** 製品が使えないため。項目ごと消す。
 - Webhook の配送のジョブ（`deliver_alert_webhooks`）を足した（Issue #576 の PR E2b、移行なし）。**まだ送られない。** ルールから送り先を選べないので、送るものが作られない。メール・API・画面は変わらない。[バックエンド運用ガイドの F)](docs/operations/backend-operations.md#f-webhook準備中今の版では送られない)
 - アラートを Webhook に送るための、サーバー側の設定（`ALERT_WEBHOOKS`・`ALERT_WEBHOOK_CA_BUNDLE`・`ALERT_WEBHOOK_ALLOW_LOOPBACK`・`APP_PUBLIC_URL`）と送信の部品を足した（Issue #576 の PR E2a、移行なし）。**まだ送られない。** 設定しなければ何も変わらず、設定しても、起動のときに形を確かめるだけで、メール・API・画面は変わらない。[バックエンド運用ガイドの F)](docs/operations/backend-operations.md#f-webhook準備中今の版では送られない)
 - 平常より多いイベントの種別で発火するアラートルール（`rule_type` が `baseline_unusual`）を足した（Issue #576 の PR D1、移行なし）。このルールを作らなければ、今のアラートの動き・通知と、タイムラインの平常との比較は変わらない。インシデントの LLM の要約には、ルールの種類の値（`baseline_unusual`）だけを送り、種別・件数・平常の幅は送らない。[アラート機能の使い方](docs/userguide/alerts.md#平常との比較型)
