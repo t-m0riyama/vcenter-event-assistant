@@ -45,6 +45,7 @@ from vcenter_event_assistant.services.alerting.notify_rules import (
     AlertStateChanged,
     register_closing,
     retry_if_changed,
+    write_state,
 )
 from vcenter_event_assistant.settings import Settings
 
@@ -153,8 +154,8 @@ class AlertEvaluator:
     async def resolve_event_alert_manually(self, rule_id: int, context_key: str) -> None:
         """イベントの発火中アラートを手動で解消し、回復通知を登録する。
 
-        対象を列に持つ行（Issue #576）では、評価と重なったら読み直してやり直す。3 回続けて重なったら
-        ``AlertStateChanged`` を出す。発火を知らせていない行では、回復を送らずに履歴だけを残す。
+        評価と重なったら読み直してやり直す（計画書 2.6 の版の比較）。3 回続けて重なったら ``AlertStateChanged`` を
+        出す。対象を列に持つ行（Issue #576）で、発火を知らせていなければ、回復を送らずに履歴だけを残す。
         """
         await retry_if_changed(lambda: self._resolve_once(rule_id, context_key))
 
@@ -191,8 +192,8 @@ class AlertEvaluator:
                 return
 
             now = datetime.now(timezone.utc)
-            state.state = "resolved"
-            state.resolved_at = now
+            # 行を先に、単位を後に変える（評価と同じ順。``write_assigned``）。
+            await write_state(session, state, {"state": "resolved", "resolved_at": now, "open_targets": []})
             # まとめるルール（Issue #573 の PR F2）では、この行に写した発火中の単位をすべて解消する。host の
             # ルールのホストの鍵と同じく、単位は新しい検知が無いかぎり解消のまま。守りとして、行の鍵と同じホストの
             # 鍵の単位も拾う（写した鍵が欠けていても、ホストの鍵の行の手動の解消が単位に届く）。

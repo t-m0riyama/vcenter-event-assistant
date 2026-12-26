@@ -30,7 +30,12 @@ from vcenter_event_assistant.services.alerting.metric_run import (
     measure_run,
     next_action,
 )
-from vcenter_event_assistant.services.alerting.notify_rules import close_target_rows, stale_already_notified
+from vcenter_event_assistant.services.alerting.notify_rules import (
+    close_target_rows,
+    mark_notified,
+    stale_already_notified,
+    write_assigned,
+)
 from vcenter_event_assistant.services.metric_vcenter_filter import metric_vcenter_clause, pin_metric_covering_index
 
 logger = logging.getLogger("vcenter_event_assistant.services.alerting.alert_eval")
@@ -209,10 +214,14 @@ async def evaluate_metric_threshold_rule(
         # 測るはずの点が消えていた系列。続いたかが分からないので、この回は発火も解消もさせない。
         vanished = {sample.id for sample, _ in needs} - runs.keys()
 
-        seen_keys: set[str] = set()
+        gone = [st for key, st in states.items() if key not in latest_samples and st.state == "firing"]
+        # 通知なしで firing に戻すのは解消に時間を置くルールだけなので、ほかのルールでは履歴を読まない。
+        already_notified = await stale_already_notified(
+            session, rule.id, gone, batch_size=_SERIES_PER_QUERY,
+        ) if gone and resolve_time else set()
 
+        # ここから ``write_assigned`` までは、行の属性に代入するだけで、問い合わせも flush もしない。
         for context_key, sample in latest_samples.items():
-            seen_keys.add(context_key)
             if sample.id in vanished:
                 continue
             is_above = sample.value >= threshold
@@ -232,14 +241,15 @@ async def evaluate_metric_threshold_rule(
                         context_key=context_key,
                         fired_at=sample.sampled_at,
                     )
-                    session.add(notify_state)
+                    mark_notified(notify_state)
+                    states[context_key] = notify_state
                 else:
+                    mark_notified(current)
                     current.state = "firing"
                     current.fired_at = sample.sampled_at
                     current.resolved_at = None
                     clear_alert_target(current)
                     notify_state = current
-                await session.flush()
                 deps.queue_notify(
                     rule,
                     notify_state,
@@ -254,7 +264,7 @@ async def evaluate_metric_threshold_rule(
             elif action == "resolve" and current:
                 current.state = "resolved"
                 current.resolved_at = sample.sampled_at
-                await session.flush()
+                current.open_targets = []
                 deps.queue_notify(
                     rule,
                     current,
@@ -270,16 +280,10 @@ async def evaluate_metric_threshold_rule(
                 # 点は届いているので stale をやめ、解消を待つ発火に戻す。通知はしない。
                 current.state = "firing"
 
-        gone = [st for key, st in states.items() if key not in seen_keys and st.state == "firing"]
-        # 通知なしで firing に戻すのは解消に時間を置くルールだけなので、ほかのルールでは履歴を読まない。
-        already_notified = await stale_already_notified(
-            session, rule.id, gone, batch_size=_SERIES_PER_QUERY,
-        ) if gone and resolve_time else set()
         for current in gone:
             context_key = current.context_key
             current.state = "stale"
             current.resolved_at = None
-            await session.flush()
             if context_key in already_notified:
                 continue
             deps.queue_notify(
@@ -294,6 +298,7 @@ async def evaluate_metric_threshold_rule(
                 },
             )
 
+        await write_assigned(session, states.values())
         await deps.persist_pending(session)
 
     return firings, resolutions

@@ -16,6 +16,7 @@ PDL で場面を作る。``mpx.`` のデバイスはホストをまたいで共�
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -26,8 +27,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from alembic import command
-from sqlalchemy import delete, func, select, text, update
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy import delete, event, func, select, text, update
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.util import await_only
 
 from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
 from vcenter_event_assistant.db.models import (
@@ -46,7 +48,7 @@ from vcenter_event_assistant.db.models import (
     InventorySyncState,
     VCenter,
 )
-from vcenter_event_assistant.db.session import reset_db, session_scope
+from vcenter_event_assistant.db.session import get_engine, reset_db, session_scope
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.alerting.alert_eval_common import as_utc, parse_event_pattern_context_key
 from vcenter_event_assistant.services.alerting import alert_eval_event_pattern
@@ -1656,3 +1658,232 @@ async def test_notifications_never_read_datastore_names(settings, monkeypatch) -
     monkeypatch.setattr(alert_eval_event_pattern, "read_group_relations_safely", spy)
     assert await _step(world, host_rule) == (2, 1)
     assert seen and all(flag is False and names == {} for flag, names in seen)
+
+
+# --- 発火を知らせた先の引き継ぎと、版の比較（Issue #576 の計画書 2.6 の (f-1)〜(f-3)・(9)・(10)。PR E3a） ---
+
+_C1, _A, _B, _D = "@cluster/domain-c1", "host-100", "host-101", "host-102"
+
+
+async def _opened(world: World, rule_id: int | None = None) -> dict[str, tuple[str, list[str] | None]]:
+    async with session_scope(settings=world.settings) as session:
+        rows = await session.scalars(select(AlertState).where(AlertState.rule_id == (rule_id or world.rule_id)))
+        return {row.context_key.split(":", 1)[1].removesuffix(":pdl"): (row.state, row.open_targets) for row in rows}
+
+
+async def _version(world: World, middle: str) -> int:
+    async with session_scope(settings=world.settings) as session:
+        return await session.scalar(select(AlertState.notify_seq).where(AlertState.context_key == world.key(middle)))
+
+
+async def _resolves_by_mail(world: World, middle: str) -> None:
+    """手の解消が 1 通だけメールで届き、その行がどこにも開いていない形になる。"""
+    before = await world.sends()
+    await world.resolve(middle)
+    assert [(key, state) for key, state, *_ in (await world.sends())[len(before):]] == [(f"{middle}:pdl", "resolved")]
+    assert (await _opened(world))[middle] == ("resolved", [])
+
+
+@pytest.mark.asyncio
+async def test_mail_is_handed_over_when_hosts_join_and_leave_a_group(settings) -> None:
+    """(f-1)・(f-2)。鍵が移っても、発火を受け取ったメールへ、手の解消の回復が届く。"""
+    world = await _world(settings, grouping="shared")
+    await world.pdl(_A, 10)
+    assert await world.evaluate() == 1
+    assert await _opened(world) == {_A: ("firing", ["email"])}
+    # 期限の内の延長（host-100 は吸収）と、新しい 2 台。まとまりの鍵に移る。
+    for host in (_B, _D):
+        await world.pdl(host, 9)
+    assert await world.evaluate() == 1
+    assert await _opened(world) == {_A: ("resolved", []), _C1: ("firing", ["email"])}
+    # host-100 だけが別のクラスタへ移る。まとまりは残り、host-100 は自分の鍵へ引き継ぐ。
+    await world.move_hosts("domain-c2", _A)
+    assert await world.evaluate() == 0
+    assert await _opened(world) == {_A: ("firing", ["email"]), _C1: ("firing", ["email"])}
+    await _resolves_by_mail(world, _A)
+    await _resolves_by_mail(world, _C1)
+    assert await world.evaluate() == 0
+
+
+@pytest.mark.asyncio
+async def test_mail_is_handed_over_without_any_notification(settings) -> None:
+    """(f-1)・(f-3)。まとまる時も分かれる時も知らせない評価だけで、引き継ぐ。"""
+    world = await _world(settings)
+    for host in (_A, _B):
+        await world.pdl(host, 10)
+    assert await world.evaluate() == 2
+    # ホストごとから、まとめるルールへ（_read_units が行から単位を起こす経路）。
+    await world.configure(grouping="shared")
+    assert await world.evaluate() == 0
+    assert await _opened(world) == {_A: ("resolved", []), _B: ("resolved", []), _C1: ("firing", ["email"])}
+    # 2 台のまとまりが分かれ、どちらも自分の鍵へ戻る。
+    await world.move_hosts("domain-c2", _A)
+    assert await world.evaluate() == 0
+    split = {_A: ("firing", ["email"]), _B: ("firing", ["email"]), _C1: ("resolved", [])}
+    assert await _opened(world) == split
+    # もう一度まとめ、今度はルールをホストごとに戻す（_restore_host_rows の経路）。
+    await world.move_hosts("domain-c1", _A)
+    assert await world.evaluate() == 0
+    await world.configure(grouping="host")
+    assert await world.evaluate() == 0
+    assert await _opened(world) == split
+    await _resolves_by_mail(world, _A)
+    await _resolves_by_mail(world, _B)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grouping", ["host", "shared"])
+async def test_silent_resolution_keeps_the_mail_open(settings, grouping) -> None:
+    """検知が窓から消えた解消はメールに知らせないので、開いたまま残す。変わらない評価では版を進めない。"""
+    world = await _world(settings, grouping=grouping)
+    await world.pdl(_A, 10)
+    assert await world.evaluate() == 1
+    assert await _version(world, _A) == 1
+    assert await world.evaluate() == 0
+    assert await _version(world, _A) == 1
+    await world.drop_events(_A)
+    assert await world.evaluate() == 0
+    assert (await _opened(world), await _version(world, _A)) == ({_A: ("resolved", ["email"])}, 2)
+
+
+def _after_reading(monkeypatch, table: str, action) -> None:
+    """``table`` を最初に読んだ直後（書く前）に、``action`` を別のセッションで確定させる。"""
+    original, pending = AsyncSession.execute, [action]
+
+    async def execute(self, statement, *args, **kwargs):
+        result = await original(self, statement, *args, **kwargs)
+        if pending and str(statement).startswith(f"SELECT {table}."):
+            await pending.pop()()
+        return result
+
+    monkeypatch.setattr(AsyncSession, "execute", execute)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("table", ["alert_states", "alert_event_pattern_units"])
+async def test_evaluation_is_deferred_when_a_manual_resolution_commits_first(settings, monkeypatch, table) -> None:
+    """(9)。評価が読んだ後に解消が確定したら、評価を丸ごと戻す。発火の通知も、単位の変化も残さない。"""
+    world = await _world(settings, grouping="shared")
+    for host in (_A, _B):
+        await world.pdl(host, 10)
+    assert await world.evaluate() == 1
+    await world.cooldown_passes()
+    await world.pdl(_A, 1)
+    with monkeypatch.context() as patch:
+        _after_reading(patch, table, lambda: world.resolve(_C1))
+        assert await world.evaluate() == 0
+    assert [state for _, state, *_ in await world.sends()] == ["firing", "resolved"]
+    assert await _opened(world) == {_C1: ("resolved", [])}
+    assert {state for state, _ in (await world.units()).values()} == {"resolved"}
+    assert await world.evaluate() == 1  # 新しい検知は、次の評価で知らせる
+    assert [state for _, state, *_ in await world.sends()] == ["firing", "resolved", "firing"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["renotify", "units_only"])
+async def test_manual_resolution_reads_again_when_an_evaluation_commits_first(settings, monkeypatch, change) -> None:
+    """(10)。解消が読んだ後に評価が確定したら、読み直して解消する。行の値が変わらず単位だけが変わる評価も含む。"""
+    world = await _world(settings, grouping="shared")
+    await world.pdl(_A, 10)
+    await world.pdl(_B, 6)
+    assert await world.evaluate() == 1
+    if change == "renotify":
+        await world.cooldown_passes()
+        await world.pdl(_A, 1)
+    else:
+        # host-100 の延長（吸収）は host-101 より古いので、行の時刻は変わらない。
+        await world.pdl(_A, 8)
+    before = await _version(world, _C1)
+    _after_reading(monkeypatch, "alert_states", world.evaluate)
+    await world.resolve(_C1)
+    assert await _version(world, _C1) == before + 2  # 評価と解消
+    states = [state for _, state, *_ in await world.sends()]
+    assert states == ["firing", *(["firing"] if change == "renotify" else []), "resolved"]
+    assert {state for state, _ in (await world.units()).values()} == {"resolved"}
+    assert await world.evaluate() == 0
+
+
+@pytest.mark.asyncio
+async def test_rows_are_written_before_units(settings) -> None:
+    """評価も手の解消も、行 → 単位の順に書く（逆だと、PostgreSQL で互いを待ち合う）。"""
+    world = await _world(settings, grouping="shared")
+    await world.pdl(_A, 10)
+    await world.pdl(_B, 9)
+    assert await world.evaluate() == 1
+    writes: list[str] = []
+
+    def record(_conn, _cursor, statement, *_args) -> None:
+        for table in ("alert_states", "alert_event_pattern_units"):
+            if statement.startswith((f"UPDATE {table} SET", f"DELETE FROM {table}")) and "alert_uid=" not in statement:
+                writes.append(table)
+
+    engine = get_engine(settings=settings).sync_engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        for step in ("join", "split", "resolve", "restore"):
+            writes.clear()
+            if step == "join":  # 新しい行と新しい単位、今ある行と単位の更新が混ざる
+                await world.cooldown_passes()
+                await world.pdl("host-201", 1)
+                await world.pdl(_A, 1)
+                writes.clear()
+                await world.evaluate()
+            elif step == "split":
+                await world.move_hosts("domain-c2", _A)
+                writes.clear()
+                await world.evaluate()
+            elif step == "resolve":
+                await world.resolve(next(k for k, (state, _) in (await _opened(world)).items() if state == "firing"))
+            else:
+                await world.configure(grouping="host")
+                await world.evaluate()
+            rows, units = "alert_states", "alert_event_pattern_units"
+            assert rows in writes and units in writes, (step, writes)
+            assert writes == sorted(writes, key=[rows, units].index), (step, writes)
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+
+@pytest.mark.asyncio
+async def test_overlapping_evaluation_and_manual_resolution_do_not_deadlock(settings) -> None:
+    """手の解消が行を書いた直後に評価を重ね、評価が行の錠を待ってから続ける。どちらも例外にならない。"""
+    if "postgres" not in settings.database_url:
+        pytest.skip("SQLite は書き手が 1 つで、行の錠が無い")
+    world = await _world(settings, grouping="shared")
+    for host in (_A, _B):
+        await world.pdl(host, 10)
+    assert await world.evaluate() == 1
+    await world.cooldown_passes()
+    await world.pdl(_A, 1)
+    reached, armed = asyncio.Event(), [True]
+
+    async def blocked() -> None:
+        async with asyncio.timeout(10):
+            while True:
+                async with session_scope(settings=settings) as session:
+                    if await session.scalar(text(
+                        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                        "AND wait_event_type = 'Lock'"
+                    )):
+                        return
+                await asyncio.sleep(0.02)
+
+    def pause(_conn, _cursor, statement, *_args) -> None:
+        if armed[0] and statement.startswith("UPDATE alert_states"):
+            armed[0] = False
+            reached.set()
+            await_only(blocked())
+
+    async def evaluate() -> int:
+        await reached.wait()
+        return await world.evaluate()
+
+    engine = get_engine(settings=settings).sync_engine
+    event.listen(engine, "after_cursor_execute", pause)
+    try:
+        async with asyncio.timeout(30):
+            assert await asyncio.gather(world.resolve(_C1), evaluate()) == [None, 0]
+    finally:
+        event.remove(engine, "after_cursor_execute", pause)
+    assert await _opened(world) == {_C1: ("resolved", [])}
+    assert await world.evaluate() == 1

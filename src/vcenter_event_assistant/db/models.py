@@ -1034,6 +1034,9 @@ class AlertRule(Base):
     # critical / error / warning（運用上の重大度）
     alert_level: Mapped[str] = mapped_column(String(32), nullable=False, default="warning", index=True)
     config: Mapped[dict] = mapped_column(JSON, default=dict)
+    # 通知先（``email`` と ``webhook:名前``）。NULL はメールだけ、[] は「送らない」（Issue #576 の計画書 2.5）。
+    # 保存するだけで、評価はまだ読まない（PR E3b から）。
+    notify_targets: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     revision: Mapped[uuid.UUID] = mapped_column(Uuid(), default=uuid.uuid4)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -1080,9 +1083,9 @@ class AlertState(Base):
     last_judged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     candidate_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # 発火を知らせて、まだ回復を知らせていない通知先の名前（同 2.6）。NULL は「分からない」、[] は「どこにも開いて
-    # いない」。None を代入しても JSON の null にせず、SQL の NULL にする。
+    # いない」。None を代入しても JSON の null にせず、SQL の NULL にする。移行 a576e3a4b5c6 の後は、どの行も値を持つ。
     open_targets: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
-    # 行の版。この版を使う評価と手動の解消は、行を変えるたびに 1 増やす（同 2.6）。使うのは対象を列に持つ行だけ。
+    # 行の版。評価と手動の解消は、行を変えるたびに 1 増やす（同 2.6）。
     notify_seq: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     # 通知の受け側が、同じアラートの発火と回復を対応付ける ID（同 2.6）。最初に配送を登録したときに 1 回だけ入れる。
     alert_uid: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)

@@ -36,7 +36,15 @@ from vcenter_event_assistant.services.alerting.alert_eval_common import (
     event_pattern_scope_key,
     parse_event_pattern_context_key,
 )
-from vcenter_event_assistant.services.alerting.notify_rules import close_target_rows
+from vcenter_event_assistant.services.alerting.notify_rules import (
+    EMAIL_TARGET,
+    close_target_rows,
+    known_targets,
+    mark_notified,
+    move_targets,
+    silent_close_targets,
+    write_assigned,
+)
 from vcenter_event_assistant.services.event_patterns import grouping as event_grouping
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
@@ -256,30 +264,64 @@ def _is_host_key(key: str) -> bool:
     return parsed is not None and not parsed[1].startswith("@")
 
 
+class _Handover:
+    """発火中の単位が別の鍵の行へ移るとき、発火を知らせた先（``open_targets``）を引き継ぐ（計画書 2.6 の「鍵が移っただけのとき」）。
+
+    移ったことは知らせない。引き継がないと、移った先の行を手で解消したときに、発火を受け取ったメールへ回復が届かない。
+    行を変える前に作る（元の行は、行き先が 2 つ以上でも、変える前の値で渡す）。
+    """
+
+    def __init__(self, states: Mapping[str, AlertState]) -> None:
+        self._before = {key: known_targets(row) for key, row in states.items()}
+        self._sources: set[str] = set()
+
+    def move(self, source: str | None, key: str, row: AlertState) -> None:
+        """``source`` の行に写していた発火中の単位を、``key`` の行に写す。"""
+        if source == key:
+            return
+        # 元の行が無ければ、メールに知らせたものとして扱う（単位が発火したときは、必ず知らせている）。
+        opened = [EMAIL_TARGET] if source is None else self._before.get(source, [EMAIL_TARGET])
+        _, row.open_targets = move_targets(opened, row.open_targets or [], configured=())
+        if source is not None:
+            self._sources.add(source)
+
+    def close(self, states: Mapping[str, AlertState]) -> None:
+        """移った後に解消した元の行から、引き継いだ先を外す。"""
+        for key in self._sources:
+            if (row := states.get(key)) is not None and row.state == "resolved":
+                _, row.open_targets = silent_close_targets(self._before[key], configured=(), moved=True)
+
+
 async def _restore_host_rows(
     session: AsyncSession, rule: AlertRule, states: dict[str, AlertState], now: datetime,
-) -> int:
+) -> tuple[int, set[str]]:
     """``shared`` から ``host`` に戻したルールの単位を、ホストの鍵の行に戻して消す（送り直さない）。
 
     発火中のまとまりの行は、通知せずに解消する（単位はホストの鍵の行に移した）。打ち切りで評価できないパターンの
-    行も解消する（ホストの鍵の行と、まとまりの行の両方が発火中のまま残らない）。解消した行の数を返す。
+    行も解消する（ホストの鍵の行と、まとまりの行の両方が発火中のまま残らない）。解消した行の数と、消した単位に
+    当たる行の鍵（版を進める）を返す。
     """
+    units = (await session.scalars(select(AlertEventPatternUnit).where(AlertEventPatternUnit.rule_id == rule.id))).all()
+    # ここから ``write_assigned`` までは、代入するだけで、問い合わせも flush もしない。
+    handover, touched = _Handover(states), set[str]()
     resolved = 0
     for key, row in states.items():
         if row.state == "firing" and not _is_host_key(key):
             row.state = "resolved"
             row.resolved_at = now
             resolved += 1
-    units = (await session.scalars(select(AlertEventPatternUnit).where(AlertEventPatternUnit.rule_id == rule.id))).all()
     for unit in units:
         row = states.get(unit.context_key)
         if row is None:
             row = states[unit.context_key] = AlertState(rule_id=rule.id, context_key=unit.context_key)
-            session.add(row)
+        if unit.state == "firing":
+            handover.move(unit.group_key, unit.context_key, row)
         _copy_state(unit, row)
         row.resource_label = None
+        touched |= {key for key in (unit.context_key, unit.group_key) if key is not None}
         await session.delete(unit)
-    return resolved
+    handover.close(states)
+    return resolved, touched
 
 
 async def _read_units(
@@ -343,11 +385,14 @@ def _targets(
 
 
 def _map_rows(
-    session: AsyncSession, rule: AlertRule, states: dict[str, AlertState], units: dict[str, AlertEventPatternUnit],
-    owner: dict[str, str], now: datetime, resolvable: Callable[[str], bool],
+    rule: AlertRule, states: dict[str, AlertState], units: dict[str, AlertEventPatternUnit],
+    owner: dict[str, str], now: datetime, resolvable: Callable[[str], bool], notified_units: set[str],
 ) -> dict[str, list[AlertEventPatternUnit]]:
     """単位の状態を ``alert_states`` の行に写す（送らない）。鍵ごとに、写した単位を返す。"""
     assigned: defaultdict[str, list[AlertEventPatternUnit]] = defaultdict(list)
+    handover = _Handover(states)
+    # 書き換える前の鍵。発火中の単位が、どの行から移ってきたかが分かる。
+    sources = {unit_key: units[unit_key].group_key for unit_key in owner}
     for unit_key, key in owner.items():
         units[unit_key].group_key = key
         assigned[key].append(units[unit_key])
@@ -361,7 +406,10 @@ def _map_rows(
             continue
         if row is None:
             row = states[key] = AlertState(rule_id=rule.id, context_key=key)
-            session.add(row)
+        if any(unit.context_key in notified_units for unit in firing):
+            mark_notified(row)
+        for unit in firing:
+            handover.move(sources[unit.context_key], key, row)
         notified = [as_utc(unit.last_notified_at) for unit in firing if unit.last_notified_at is not None]
         fired_at = max(as_utc(unit.fired_at) for unit in firing)
         # 発火中の行の fired_at は減らさない（単位が抜けても、概要の並び〔fired_at の新しい順〕が戻らない）。
@@ -375,6 +423,7 @@ def _map_rows(
         if row.state == "firing" and key not in assigned and resolvable(key):
             row.state = "resolved"
             row.resolved_at = now
+    handover.close(states)
     return assigned
 
 
@@ -436,15 +485,14 @@ async def evaluate_event_pattern_rule(
             await deps.persist_pending(session)
             return firings, resolutions + closed
 
-        restored = await _restore_host_rows(session, rule, states, now)
-
-        def new_row(key: str) -> AlertState:
-            state = AlertState(rule_id=rule.id, context_key=key)
-            session.add(state)
-            return state
-
-        notified, resolutions = _judge(states, by_key, new_row, now, cooldown, resolvable)
+        restored, touched = await _restore_host_rows(session, rule, states, now)
+        notified, resolutions = _judge(
+            states, by_key, lambda key: AlertState(rule_id=rule.id, context_key=key), now, cooldown, resolvable,
+        )
+        for key in notified:
+            mark_notified(states[key])
         _clear_reused_rows(states)
+        await write_assigned(session, states.values(), touched=touched)
         if notified:
             notifications = [(states[key], max(by_key[key], key=lambda match: match.last_utc)) for key in notified]
             vcenter_ids = {detection.vcenter_id for _, detection in notifications}
@@ -469,7 +517,11 @@ async def _evaluate_shared(
     now: datetime, cooldown: int, resolvable: Callable[[str], bool],
 ) -> tuple[int, int]:
     """単位ごとに host のルールと同じ判定をし、通知する単位を、写した鍵ごとに 1 通に束ねる。"""
+    # 読み取りが例外でも、まとめ方が粗くなるだけで、ホストごとの判定で通知する（データストアの名前は読まない）。
+    # セーブポイントを使い、そこで flush するので、単位を変える前に読む。
+    relations = await read_group_relations_safely(session, detections, context="障害パターンのアラート")
     units = await _read_units(session, rule, states)
+    # ここから ``write_assigned`` までは、代入するだけで、問い合わせも flush もしない。
 
     def new_unit(key: str) -> AlertEventPatternUnit:
         unit = AlertEventPatternUnit(rule_id=rule.id, context_key=key)
@@ -477,16 +529,21 @@ async def _evaluate_shared(
         return unit
 
     notified, resolutions = _judge(units, by_key, new_unit, now, cooldown, resolvable)
-    # 読み取りが例外でも、まとめ方が粗くなるだけで、ホストごとの判定で通知する（データストアの名前は読まない）。
-    relations = await read_group_relations_safely(session, detections, context="障害パターンのアラート")
     targets, owner = _targets(detections, relations)
-    assigned = _map_rows(session, rule, states, units, owner, now, resolvable)
+    before = {key: unit.group_key for key, unit in units.items()}
+    done = set(notified)
+    assigned = _map_rows(rule, states, units, owner, now, resolvable, done)
     _clear_reused_rows(states)
     for key, target in targets.items():
         if target.scope is not None and key in states:
             states[key].resource_label = _resource_label(target, relations)
+    # 単位だけが変わる評価でも、手動の解消が単位を引く行の版を進める（読み直させる）。
+    touched = {
+        key for unit_key, unit in units.items() if unit.id is None or session.is_modified(unit)
+        for key in (unit_key, before[unit_key], unit.group_key) if key is not None
+    }
+    await write_assigned(session, states.values(), touched=touched)
 
-    done = set(notified)
     sends = [key for key, members in assigned.items() if any(unit.context_key in done for unit in members)]
     if not sends:
         return 0, resolutions
