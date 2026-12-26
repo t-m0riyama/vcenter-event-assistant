@@ -260,9 +260,11 @@ async def test_import_response_has_the_switched_counts(client: AsyncClient) -> N
              _entry("event_score", "Added", capture_evidence=True)]
     response = await client.post("/api/alerts/rules/import", json={"rules": rules})
     assert response.status_code == 200, response.text
-    assert response.json() == {"rules_count": 3, "capture_evidence_enabled": 2, "capture_evidence_disabled": 1}
+    assert response.json() == {"rules_count": 3, "capture_evidence_enabled": 2, "capture_evidence_disabled": 1,
+                               "unknown_notify_targets": []}
     again = await client.post("/api/alerts/rules/import", json={"rules": rules})
-    assert again.json() == {"rules_count": 3, "capture_evidence_enabled": 0, "capture_evidence_disabled": 0}
+    assert again.json() == {"rules_count": 3, "capture_evidence_enabled": 0, "capture_evidence_disabled": 0,
+                               "unknown_notify_targets": []}
 
 
 async def test_deleting_capturing_rules_is_audited_with_counts_only(client: AsyncClient, caplog) -> None:
