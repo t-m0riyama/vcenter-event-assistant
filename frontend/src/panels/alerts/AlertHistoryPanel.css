@@ -206,6 +206,7 @@
 .delivery-list :is(.success-tag, .error-tag, .skipped-tag) {
   font-size: inherit;
   font-weight: var(--font-weight-semibold);
+  white-space: nowrap; /* 「未／送信」のように、結果の語の途中で折らない */
 }
 
 /* 状態の印の補足（Webhook にだけ伝えた変化）。色の無い印と組で使う。 */
