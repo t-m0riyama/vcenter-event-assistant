@@ -52,6 +52,8 @@ from vcenter_event_assistant.services.alerting.notification.delivery_outcome imp
 from vcenter_event_assistant.services.alerting.notification.email_channel import EmailChannel
 from vcenter_event_assistant.services.alerting.notification_outbox import deliver_notifications
 from vcenter_event_assistant.services.alerting.webhook_outbox import deliver_webhooks
+from vcenter_event_assistant.services.baseline.dirty import mark_dirty_hours
+from vcenter_event_assistant.services.baseline.rollup import run_rollup
 from vcenter_event_assistant.services.dashboard_attention import latest_fired_history_id
 
 pytestmark = pytest.mark.needs_loopback
@@ -714,6 +716,39 @@ async def test_delivery_result_and_evaluation_overlap(database, inbox) -> None:
         await inbox.deliver()
     assert [body["sequence"] for body in inbox.bodies["ops"]] == [1, 2]
     assert [row[2] for row in await _history(settings)] == ["succeeded", "succeeded"]
+
+
+async def test_ingestion_and_rollup_commit_during_the_evaluation(database, inbox, monkeypatch) -> None:
+    """行を書いた後の登録の途中で、収集と集計が確定しても、互いを待たず、移動は 1 回だけ伝わる。新しい検知は次の評価で知らせる。"""
+    settings, engine = database
+    if engine.dialect.name != "postgresql":
+        pytest.skip("SQLite は書き手が 1 つで、評価の途中に割り込めない")
+    settings.baseline_enabled = True
+    world = await _pattern_world(settings)
+    for host in (_A, _B):
+        await world.pdl(host, 10)
+    await world.evaluate()
+    await inbox.deliver()
+    await world.configure(grouping="shared")
+    original, rebuilt = outbox.with_resource_label, []
+
+    async def interrupted(session, pending):
+        if not rebuilt:
+            await world.pdl(_D, 5)
+            async with session_scope(settings=settings) as other:
+                await mark_dirty_hours(other, settings, world.vid, "event", [world.at(5)])
+            rebuilt.append(await run_rollup(settings, now=world.now))
+        return await original(session, pending)
+
+    monkeypatch.setattr(outbox, "with_resource_label", interrupted)
+    async with asyncio.timeout(30):
+        assert await world.evaluate() == 0
+    assert rebuilt[0] > 0
+    assert await inbox.deliver() == ([], {"ops": [
+        ("firing", "moved", _C1), ("resolved", "moved", _A), ("resolved", "moved", _B),
+    ]})
+    assert await world.evaluate() == 1
+    assert await inbox.deliver() == (["firing"], {"ops": [("firing", None, _C1)]})
 
 
 async def test_deleting_the_rule_cancels_what_is_waiting(database, inbox) -> None:
