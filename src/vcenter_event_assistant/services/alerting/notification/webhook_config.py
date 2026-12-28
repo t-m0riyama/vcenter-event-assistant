@@ -33,6 +33,11 @@ _KEYS = frozenset({"name", "url", "format", "secret", "authorization", "include_
 _HEADER_VALUE = re.compile(r"[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?")
 
 
+def is_webhook_name(name: str) -> bool:
+    """送り先の名前に使える文字列か（設定にあるかは見ない）。"""
+    return _NAME.fullmatch(name) is not None and name.lower() not in _RESERVED_NAMES
+
+
 class WebhookConfigurationError(ValueError):
     """設定の誤り。文には、送り先の名前か何件目かだけを書く。"""
 

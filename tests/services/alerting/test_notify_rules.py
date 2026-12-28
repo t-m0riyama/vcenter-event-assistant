@@ -34,12 +34,14 @@ from vcenter_event_assistant.services.alerting.notify_rules import (
     FiringCandidate,
     close_silently,
     closing_targets,
+    mark_notified,
     move_targets,
     opened_targets,
     register_closing,
     register_firings,
     retry_if_changed,
     silent_close_targets,
+    write_assigned,
     write_state,
 )
 from vcenter_event_assistant.services.ingestion import purge_old_alert_states
@@ -283,8 +285,8 @@ async def test_silent_close_writes_a_row_only_for_webhooks(rule, clock) -> None:
     assert [(await _state(rule, key)).open_targets for key in "ab"] == [["email"], ["email"]]
 
 
-async def test_unknown_targets_stay_unknown_so_that_later_recovery_is_sent(rule, clock) -> None:
-    """種別ごとの行（NULL）を、対象ごとへの切り替えで閉じ、種別ごとに戻した後も、手の解消で回復が届く。"""
+async def test_silently_closed_event_type_row_keeps_the_mail_for_later_recovery(rule, clock) -> None:
+    """種別ごとの行を、対象ごとへの切り替えで閉じ、種別ごとに戻した後も、手の解消で回復が届く。"""
     rule.config = {"threshold": 60, "cooldown_minutes": 5}
     key = "HostConnectionLostEvent"
     now = datetime.now(timezone.utc)
@@ -302,15 +304,18 @@ async def test_unknown_targets_stay_unknown_so_that_later_recovery_is_sent(rule,
     await event(1, now - timedelta(minutes=2))
     async with session_scope() as session:
         await close_silently(_deps(), session, rule, (await _states(session, rule))[key], extra_context={})
-    assert (await _state(rule, key)).open_targets is None
+    assert (await _state(rule, key)).open_targets == ["email"]
     await event(2, now - timedelta(minutes=1))
-    assert await _close(rule, key) == list(BOTH)
-    assert (await _state(rule, key)).open_targets is None
+    # ルールの通知先（``_close`` は Webhook も渡す）ではなく、発火を知らせた先に送る
+    assert await _close(rule, key) == ["email"]
+    assert (await _state(rule, key)).open_targets == []
     assert await _history(rule) == [(key, "firing", None), (key, "firing", None), (key, "resolved", None)]
-    # この部品で発火しても、分からないまま残す
+    # 対象を列に持つ種類は、残っていた NULL の行を発火させても、分からないまま残す
+    async with session_scope() as session:
+        await session.execute(update(AlertState).values(open_targets=None))
     clock.now += timedelta(hours=1)
     assert await _fire(rule, [key]) == 1
-    async with session_scope() as session:  # JSON の null ではなく SQL の NULL（E3 の移行が埋める行）
+    async with session_scope() as session:  # JSON の null ではなく SQL の NULL
         assert await session.scalar(select(func.count()).select_from(AlertState).where(AlertState.open_targets.is_(None))) == 1
 
 
@@ -527,6 +532,35 @@ async def test_losing_write_leaves_the_row_object_untouched(rule, clock) -> None
         with pytest.raises(AlertStateChanged):
             await write_state(session, state, {"state": "resolved"})
         assert (state.state, state.notify_seq) == ("firing", 1)
+
+
+async def test_assigned_rows_are_written_in_id_order(rule, clock, monkeypatch) -> None:
+    """渡した順によらず id の順に書く（順が揺れると、PostgreSQL で行の錠を互いに待ち合いうる）。"""
+    await _fire(rule, ["a", "b", "c"])
+    written: list[int] = []
+
+    async def record(session, state, values) -> None:
+        written.append(state.id)
+        await write_state(session, state, values)
+
+    monkeypatch.setattr(notify_rules, "write_state", record)
+    async with session_scope() as session:
+        states = await _states(session, rule)
+        for state in states.values():
+            state.state = "stale"
+        await write_assigned(session, [states[key] for key in ("c", "a", "b")])
+    assert written == sorted(state.id for state in states.values())
+    assert {(await _state(rule, key)).state for key in "abc"} == {"stale"}
+
+
+def test_marking_a_new_row_keeps_targets_handed_over_from_another_key() -> None:
+    """鍵の移動で引き継いだ先を、まだ保存していない行の発火で消さない。"""
+    for state, expected in (
+        (AlertState(state="firing"), ["email"]), (AlertState(open_targets=["ops"]), ["ops", "email"]),
+        (AlertState(open_targets=["email"]), ["email"]),
+    ):
+        mark_notified(state)
+        assert state.open_targets == expected
 
 
 # --- 古い状態の行の削除 ---

@@ -1,6 +1,6 @@
 from __future__ import annotations
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Annotated, Any, get_args
@@ -27,6 +27,8 @@ from vcenter_event_assistant.api.schemas import (
     AlertRulesImportResponse, AlertStateResolveRequest,
 )
 from vcenter_event_assistant.api.schemas.alerts import (
+    EMAIL_NOTIFY_TARGET,
+    WEBHOOK_NOTIFY_PREFIX,
     AlertRuleType,
     ensure_alert_rule_config_json,
     validate_alert_rule_config,
@@ -39,6 +41,7 @@ from vcenter_event_assistant.services.alert_history_read import AlertHistoryTarg
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.alerting.alert_eval_common import MANUALLY_RESOLVABLE_RULE_TYPES
 from vcenter_event_assistant.services.alerting.metric_run import METRIC_DURATION_KEYS, expected_read_range
+from vcenter_event_assistant.services.alerting.notification.webhook_config import load_webhook_targets
 from vcenter_event_assistant.services.alerting.notify_rules import AlertStateChanged
 from vcenter_event_assistant.services.incident_timeline_snapshot import alert_rule_captures_evidence
 from vcenter_event_assistant.settings import Settings
@@ -99,6 +102,22 @@ def _audit_capture_evidence(actor: AuditActor, operation: str, **fields: object)
         operation=operation,
         **fields,
     )
+
+
+NOTIFY_TARGETS = "notify_targets"
+
+
+def _audit_notify_targets(actor: AuditActor, operation: str, **fields: object) -> None:
+    """通知先（Issue #576 の計画書 2.5）の変更を、確定の後に監査ログへ残す。ルールの名前は書かない。"""
+    audit(
+        "alert_rule.notify_targets", username=actor.username, user_id=actor.user_id, ip=actor.ip, operation=operation,
+        **fields,
+    )
+
+
+def _targets_text(targets: list[str] | None) -> str:
+    """null（メールだけ）は default、空（送らない）は none。"""
+    return "default" if targets is None else ",".join(targets) or "none"
 
 
 class StoredCaptureEvidence(ColumnElement[bool]):
@@ -185,6 +204,7 @@ async def create_alert_rule(
         is_enabled=body.is_enabled,
         alert_level=body.alert_level,
         config=config,
+        notify_targets=body.notify_targets,
     )
     session.add(rule)
     try:
@@ -194,9 +214,12 @@ async def create_alert_rule(
             raise HTTPException(status_code=409, detail="Alert rule with this name already exists") from exc
         raise
     await session.refresh(rule)
-    if CAPTURE_EVIDENCE in config:
+    if CAPTURE_EVIDENCE in config or body.notify_targets is not None:
         await session.commit()
+    if CAPTURE_EVIDENCE in config:
         _audit_capture_evidence(actor, "create", rule_id=rule.id, enabled=config[CAPTURE_EVIDENCE])
+    if body.notify_targets is not None:
+        _audit_notify_targets(actor, "create", rule_id=rule.id, targets=_targets_text(body.notify_targets))
     return rule
 
 async def _alert_rule_update_session(
@@ -214,7 +237,10 @@ async def patch_alert_rule(
     actor: AuditActor = Actor,
     settings: Settings = Depends(get_app_settings),
 ):
-    changes = body.model_dump(exclude={"revision"}, exclude_none=True)
+    changes = body.model_dump(exclude={"revision", NOTIFY_TARGETS}, exclude_none=True)
+    sends_targets = NOTIFY_TARGETS in body.model_fields_set
+    if sends_targets:  # null は「既定に戻す」なので、捨てない。
+        changes[NOTIFY_TARGETS] = body.notify_targets
     criteria = [AlertRule.id == rule_id, AlertRule.revision == body.revision]
     config_errors: dict[str, str] = {}
     if body.config is not None:
@@ -249,11 +275,15 @@ async def patch_alert_rule(
             raise HTTPException(status_code=409, detail="Alert rule with this name already exists") from exc
         raise
     if rule is not None:
-        if body.config is not None and CAPTURE_EVIDENCE in body.config:
+        sends_capture = body.config is not None and CAPTURE_EVIDENCE in body.config
+        if sends_capture or sends_targets:
             await session.commit()
+        if body.config is not None and sends_capture:
             _audit_capture_evidence(
                 actor, "update", rule_id=rule.id, enabled=body.config[CAPTURE_EVIDENCE],
             )
+        if sends_targets:
+            _audit_notify_targets(actor, "update", rule_id=rule.id, targets=_targets_text(body.notify_targets))
         return rule
 
     existing = (await session.execute(
@@ -313,11 +343,14 @@ async def import_alert_rules(
         from sqlalchemy.dialects.sqlite import insert as dialect_insert
 
     before = await _capturing_names(session, names_in_file)
+    targets_before = await _saved_targets(session, names_in_file)
     for imported_rule, config in zip(body.rules, configs, strict=True):
         values = imported_rule.model_dump(exclude={"name", "config"})
         values["config"] = config
         values["revision"] = uuid.uuid4()
         statement = dialect_insert(AlertRule).values(name=imported_rule.name, **values)
+        if NOTIFY_TARGETS not in imported_rule.model_fields_set:
+            del values[NOTIFY_TARGETS]  # 欄の無い古いファイルで上書きしても、今の通知先を保つ。
         if body.overwrite_existing:
             statement = statement.on_conflict_do_update(index_elements=[AlertRule.name], set_=values)
         else:
@@ -335,15 +368,38 @@ async def import_alert_rules(
     # 読み込みはファイルを正とする置き換え（欄の無い古い形はオフ）。切り替わったルールの数を監査に残す。
     after = await _capturing_names(session, names_in_file)
     enabled, disabled = len(after - before), len(before - after)
-    if before != after or deleted:
+    targets_after = await _saved_targets(session, names_in_file)
+    changed_targets = sum(targets != targets_before.get(name) for name, targets in targets_after.items())
+    if before != after or deleted or changed_targets:
         await session.commit()
+    if changed_targets:
+        _audit_notify_targets(actor, "import", changed=changed_targets)
     if before != after:
         _audit_capture_evidence(actor, "import", enabled=enabled, disabled=disabled)
     if deleted:
         _audit_capture_evidence(actor, "delete", deleted=deleted)
+    # 知らせるのは、この読み込みで書いた値だけ（飛ばしたルールと、欄の無いルールに前から入っている値は含めない）。
+    written = [
+        rule.notify_targets for rule in body.rules
+        if NOTIFY_TARGETS in rule.model_fields_set and (body.overwrite_existing or rule.name not in targets_before)
+    ]
     return AlertRulesImportResponse(
         rules_count=rules_count, capture_evidence_enabled=enabled, capture_evidence_disabled=disabled,
+        unknown_notify_targets=_unknown_targets(written, settings),
     )
+
+
+async def _saved_targets(session: AsyncSession, names: list[str]) -> dict[str, list[str] | None]:
+    rows = await session.execute(select(AlertRule.name, AlertRule.notify_targets).where(AlertRule.name.in_(names)))
+    return dict(rows.tuples().all())
+
+
+def _unknown_targets(saved: Iterable[list[str] | None], settings: Settings) -> list[str]:
+    """設定に無い通知先。断らずに保存し、応答で知らせる（計画書 2.5）。"""
+    names = {name for targets in saved for name in targets or [] if name != EMAIL_NOTIFY_TARGET}
+    if not names:
+        return []
+    return sorted(names - {f"{WEBHOOK_NOTIFY_PREFIX}{target.name}" for target in load_webhook_targets(settings)})
 
 
 async def _capturing_names(session: AsyncSession, names: list[str]) -> set[str]:

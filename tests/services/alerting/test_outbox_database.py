@@ -39,6 +39,7 @@ from vcenter_event_assistant.db.models import (
     AlertState,
     EventRecord,
     IncidentTimelineManualSnapshot,
+    MetricSample,
     VCenter,
 )
 from vcenter_event_assistant.db.session import get_engine, init_db, reset_db, session_scope
@@ -548,7 +549,7 @@ async def test_event_score_updates_the_state_row_once(database, renotify):
         await evaluator.evaluate_all()
     finally:
         event.remove(engine, "before_cursor_execute", record)
-    assert len(updates) == 1 and "alert_states.state = " in updates[0]
+    assert len(updates) == 1 and "alert_states.notify_seq = " in updates[0]
     async with session_scope(settings=settings) as session:
         state = (await session.scalars(select(AlertState))).one()
         assert (state.state, as_utc(state.fired_at)) == ("firing", newer)
@@ -667,7 +668,7 @@ async def test_outbox_row_without_target_keys_is_delivered(database):
 
 
 async def test_new_state_row_defaults(database):
-    """版は 0 から始まり、通知先は「分からない」（SQL の NULL）。JSON の null にしない（E3 の移行が NULL を探す）。"""
+    """版は 0 から始まり、通知先は「分からない」（SQL の NULL）。JSON の null にしない（移行 a576e3a4b5c6 が NULL を探す）。"""
     settings, _ = database
     rule_id = await _new_rule(settings)
     async with session_scope(settings=settings) as session:
@@ -1845,3 +1846,181 @@ async def test_downgrade_from_a_real_summary_returns_the_mail_values(database, m
     await init_db(settings=settings)  # もう一度上げられる。
     claimed = await _rows(engine, "SELECT snapshot_claimed_at FROM alert_history ORDER BY id")
     assert [row["snapshot_claimed_at"] is None for row in claimed] == [True, False, False]
+
+
+# --- ルールの通知先と、発火を知らせた先（Issue #576 の PR E3a） ---
+
+_NOTIFY_TARGETS = "a576e3a4b5c6"
+
+
+async def test_notify_targets_migration_fills_only_unknown_rows(database, monkeypatch):
+    """NULL の行だけを状態で埋める。止まった所からの続き・流し直し・上げ下げで同じ値になり、ルールと履歴は消えない。"""
+    settings, _ = database
+    now = utc_now()
+    engine = await _seed_before_deliveries(settings, now)  # 1 は種別ごとのスコアの、発火中の行。
+    await _run(engine, settings, (command.upgrade, _SUMMARY))
+    # id, state, vcenter_id, open_targets
+    rows = [
+        (2, "stale", None, None), (3, "resolved", None, None), (4, "pending", None, None),
+        # 対象を列に持つ行は値を持つ。発火を知らせていない [] を ["email"] にしない。
+        (5, "firing", "ab" * 16, "[]"), (6, "firing", "ab" * 16, '["email"]'), (7, "resolved", "ab" * 16, '["email"]'),
+        # JSON の null（SQL の NULL ではない）。アプリは書かないが、残っていれば NULL と同じに埋める。
+        (8, "firing", None, "null"), (9, "resolved", "ab" * 16, "null"),
+    ]
+    async with engine.begin() as connection:
+        for state_id, state, vcenter_id, targets in rows:
+            await connection.execute(text(
+                "INSERT INTO alert_states (id, rule_id, state, context_key, fired_at, vcenter_id, open_targets) "
+                "VALUES (:id, 1, :state, :key, :now, :vcenter, :targets)"
+            ), {"id": state_id, "state": state, "key": f"k{state_id}", "now": now, "vcenter": vcenter_id, "targets": targets})
+    tables = ("alert_rules", "alert_states", "alert_history", "alert_deliveries", "alert_delivery_outbox")
+
+    async def content() -> dict[str, list[dict]]:
+        return {
+            table: sorted(await _rows(engine, f"SELECT * FROM {table}"), key=lambda row: str(list(row.values())[0]))
+            for table in tables
+        }
+
+    async def targets() -> dict[int, object]:
+        async with engine.connect() as connection:
+            found = await connection.execute(
+                select(AlertState.id, AlertState.open_targets).order_by(AlertState.id)
+            )
+            return dict(found.tuples().all())
+
+    before = await content()
+    filled = {1: ["email"], 2: ["email"], 3: [], 4: [], 5: [], 6: ["email"], 7: ["email"], 8: ["email"], 9: []}
+
+    def stop(*args, **kwargs):
+        raise RuntimeError("stopped")
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr("alembic.op.execute", stop)
+        with pytest.raises(RuntimeError, match="stopped"):
+            await _run(engine, settings, (command.upgrade, _NOTIFY_TARGETS))
+    for steps in (
+        [(command.upgrade, _NOTIFY_TARGETS)],
+        [(command.stamp, _SUMMARY), (command.upgrade, _NOTIFY_TARGETS)],
+        [(command.downgrade, _SUMMARY), (command.upgrade, _NOTIFY_TARGETS)],
+    ):
+        await _run(engine, settings, *steps)
+        assert await targets() == filled
+        after = await content()
+        assert [rule.pop("notify_targets") for rule in after["alert_rules"]] == [None]  # 今までと同じメールだけ。
+        for table in tables:
+            ignored = {"open_targets"} if table == "alert_states" else set()
+            assert [{k: v for k, v in row.items() if k not in ignored} for row in after[table]] == [
+                {k: v for k, v in row.items() if k not in ignored} for row in before[table]
+            ]
+
+    # 前の版は、対象を持たない行を発火させても書かないので、NULL に戻す。送れない Webhook の名前は外す。
+    async with engine.begin() as connection:
+        await connection.execute(text("UPDATE alert_rules SET notify_targets = '[\"webhook:ops\"]'"))
+        for state_id, value in ((1, '["email", "ops"]'), (6, '["ops", "email"]'), (7, '["ops"]')):
+            await connection.execute(
+                text("UPDATE alert_states SET open_targets = :value WHERE id = :id"), {"value": value, "id": state_id}
+            )
+    await _run(engine, settings, (command.downgrade, _SUMMARY))
+    assert await targets() == {1: None, 2: None, 3: None, 4: None, 5: [], 6: ["email"], 7: [], 8: None, 9: []}
+    assert await _rows(engine, "SELECT id FROM alert_states WHERE open_targets IS NULL ORDER BY id") == [
+        {"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}, {"id": 8},
+    ]
+    assert await content() | {"alert_states": None} == before | {"alert_states": None}
+
+
+async def _metric_rule(settings, **config) -> tuple[int, uuid.UUID]:
+    rule_id = await _new_rule(settings)
+    async with session_scope(settings=settings) as session:
+        rule = await session.get(AlertRule, rule_id)
+        rule.rule_type, rule.config = "metric_threshold", {"metric_key": "cpu", "threshold": 90, **config}
+        vcenter = VCenter(name="vc", host="vc", username="u", password="p")
+        session.add(vcenter)
+        await session.flush()
+        return rule_id, vcenter.id
+
+
+async def _sample(settings, vcenter_id: uuid.UUID, value: float | None) -> None:
+    """最新の点だけにする。``None`` なら点を無くす（鮮度の窓の外）。"""
+    async with session_scope(settings=settings) as session:
+        await session.execute(text("DELETE FROM metric_samples"))
+        if value is not None:
+            session.add(MetricSample(
+                vcenter_id=vcenter_id, sampled_at=utc_now(), entity_type="HostSystem", entity_moid="host-1",
+                entity_name="esx01", metric_key="cpu", value=value,
+            ))
+
+
+async def _state(settings) -> tuple[str, list[str] | None, int]:
+    async with session_scope(settings=settings) as session:
+        state = (await session.scalars(select(AlertState))).one()
+        return state.state, state.open_targets, state.notify_seq
+
+
+async def test_metric_rows_record_the_mail_and_advance_the_version(database):
+    """メトリクスの行の移り方。変わらない評価では版を進めず、配送の番号は変えた後の版になる。"""
+    settings, _ = database
+    _, vcenter_id = await _metric_rule(settings)
+    evaluator = AlertEvaluator(settings)
+    for value, expected in (
+        (95, ("firing", ["email"], 1)), (96, ("firing", ["email"], 1)), (None, ("stale", ["email"], 2)),
+        (97, ("firing", ["email"], 3)), (10, ("resolved", [], 4)), (11, ("resolved", [], 4)),
+        (98, ("firing", ["email"], 5)),
+    ):
+        await _sample(settings, vcenter_id, value)
+        await evaluator.evaluate_all()
+        assert await _state(settings) == expected, value
+    histories, deliveries = await _history_and_deliveries(settings)
+    assert [history.state for history in histories] == ["firing", "stale", "firing", "resolved", "firing"]
+    assert [delivery.sequence for delivery in deliveries] == [1, 2, 3, 4, 5]
+    assert len({delivery.alert_uid for delivery in deliveries}) == 1
+
+
+@pytest.mark.parametrize("state", ["firing", "stale"])
+async def test_rows_firing_before_the_migration_recover_by_mail(database, state):
+    """筋書き (g) の前半。前の版で発火した行（移行が埋める）と、NULL のまま残った行の回復が、今と同じメールに届く。"""
+    settings, engine = database
+    _, vcenter_id = await _metric_rule(settings)
+    evaluator = AlertEvaluator(settings)
+    await _sample(settings, vcenter_id, 95)
+    await evaluator.evaluate_all()
+    if state == "stale":
+        await _sample(settings, vcenter_id, None)
+        await evaluator.evaluate_all()
+    await reset_db()
+    await _run(engine, settings, (command.downgrade, _SUMMARY))
+    assert await _rows(engine, "SELECT open_targets FROM alert_states") == [{"open_targets": None}]
+    await _run(engine, settings, (command.upgrade, _NOTIFY_TARGETS))
+    assert (await _state(settings))[:2] == (state, ["email"])
+    async with session_scope(settings=settings) as session:
+        # 移行の後に通知先を変えても、この版の通知は変わらない。
+        (await session.scalars(select(AlertRule))).one().notify_targets = ["webhook:ops"]
+    await _sample(settings, vcenter_id, 95)
+    await evaluator.evaluate_all()
+    await _sample(settings, vcenter_id, 10)
+    await evaluator.evaluate_all()
+    assert (await _state(settings))[:2] == ("resolved", [])
+    histories, deliveries = await _history_and_deliveries(settings)
+    assert histories[-1].state == "resolved"
+    assert {(d.channel, d.destination, d.status) for d in deliveries} == {("email", "email", "pending")}
+
+
+async def test_unknown_targets_of_a_leftover_row_are_written_by_the_next_change(database):
+    settings, _ = database
+    rule_id, evaluator = await _event_score_rule(settings)
+    async with session_scope(settings=settings) as session:
+        session.add(AlertState(rule_id=rule_id, state="resolved", context_key=_SCORE_EVENT, fired_at=utc_now() - timedelta(hours=2)))
+    await _ingest_score_event(settings, 1, utc_now())
+    await evaluator.evaluate_all()
+    assert await _state(settings) == ("firing", ["email"], 1)
+    await evaluator.resolve_event_alert_manually(rule_id, _SCORE_EVENT)
+    assert await _state(settings) == ("resolved", [], 2)
+
+
+async def test_absorbed_event_advances_the_version(database):
+    """間隔の中のイベントを知らせずに数えたときも版を進める（履歴を作らない変更でも、手動の解消に読み直させる）。"""
+    settings, _ = database
+    _, evaluator, _ = await _firing_with_an_uncounted_event(settings, renotify=False)
+    await evaluator.evaluate_all()
+    assert await _state(settings) == ("firing", ["email"], 2)
+    await evaluator.evaluate_all()
+    assert await _state(settings) == ("firing", ["email"], 2)

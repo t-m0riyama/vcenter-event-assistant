@@ -944,6 +944,15 @@ describe('発火の時点の材料を保存する（Issue #577）', () => {
     }
   })
 
+  it('読み込みの結果に、サーバーの設定に無い通知先の名前を出す', async () => {
+    serve([], { rules_count: 1, unknown_notify_targets: ['webhook:gone'] })
+    render(<AlertRulesPanel onError={vi.fn()} evidenceSettings={SETTINGS} />)
+    fireEvent.change(await screen.findByLabelText('アラートルール JSON を選択'), { target: { files: [ruleFile()] } })
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      '読み込んだルールの通知先に、サーバーの設定に無い名前があります（webhook:gone）。ルールは保存しました。',
+    )
+  })
+
   it('次の読み込みを送るときに、前の結果の文を消す', async () => {
     serve([], { rules_count: 1, capture_evidence_enabled: 0, capture_evidence_disabled: 1 })
     render(<AlertRulesPanel onError={vi.fn()} evidenceSettings={SETTINGS} />)

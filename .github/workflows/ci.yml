@@ -265,7 +265,7 @@ jobs:
       # data-postgres に載せる。-k は postgres だけで選ぶ（語を足して絞ると、合わない新しいテストが漏れる）。
       # tests/test_ci_postgres_local.py が、PostgreSQL の URL を読むファイルの載せ忘れを確かめる。
       - name: Verify alert rule revision migration and concurrent saves
-        run: uv run --no-sync pytest -q tests/services/alerting/test_outbox_database.py -k "alert_rule_revision or postgres"
+        run: uv run --no-sync pytest -q tests/services/alerting/test_outbox_database.py tests/test_alert_notify_targets_api.py -k "alert_rule_revision or postgres"
         env:
           VEA_TEST_POSTGRES_URL: postgresql+asyncpg://vea_ci:vea_ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/vea_ci
 

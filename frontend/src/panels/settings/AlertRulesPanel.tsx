@@ -18,6 +18,7 @@ import { toErrorMessage } from '../../utils/errors'
 import {
   formatAlertRulesFileParseError,
   formatAlertRulesImportApiError,
+  importUnknownTargetsNote,
 } from './alertRulesImportErrors'
 import {
   KNOWN_METRIC_KEYS,
@@ -407,7 +408,10 @@ export function AlertRulesPanel({
     onError: (msg) => onError(msg ?? ''),
     onImportResult: (response) => {
       const counts = alertRulesImportResponseSchema.parse(response)
-      setImportNote(importEvidenceNote(counts.capture_evidence_enabled, counts.capture_evidence_disabled))
+      setImportNote([
+        importEvidenceNote(counts.capture_evidence_enabled, counts.capture_evidence_disabled),
+        importUnknownTargetsNote(counts.unknown_notify_targets),
+      ].filter(Boolean).join(' ') || null)
     },
     onImportComplete: fetchRules,
   })

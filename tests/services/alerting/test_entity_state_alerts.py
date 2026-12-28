@@ -960,8 +960,9 @@ async def test_closed_row_reused_by_the_new_type_keeps_firing(world: World, open
     assert await world.evaluate() == (1, 1)
     row = (await world.states())[f"{VC}:{HOST}:apd-timeout"]
     assert row.state == "firing"
-    columns = ("vcenter_id", "entity_moid", "entity_name", "condition", "stage", "resource_label", "open_targets")
+    columns = ("vcenter_id", "entity_moid", "entity_name", "condition", "stage", "resource_label")
     assert [getattr(row, name) for name in columns] == [None] * len(columns)
+    assert row.open_targets == ["email"]  # 発火を知らせた先は、種類が変わっても消さない（PR E3a）
     async with session_scope() as session:
         last = (await session.scalars(select(AlertHistory).order_by(AlertHistory.id.desc()).limit(1))).one()
         assert (last.state, last.vcenter_id, last.condition) == ("firing", None, None)

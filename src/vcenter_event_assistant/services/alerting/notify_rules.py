@@ -1,9 +1,10 @@
-"""通知の規則（Issue #576 の計画書 2.6。②③④⑤ に共通）。使うのは、対象ごとの ``event_score`` と、状態のアラートと、平常との
-比較のルール。
-ほかの種類の評価は、種類を変えたルールに残った、対象を列に持つ行を閉じるとき（``close_target_rows``）にだけ使う。
+"""通知の規則（Issue #576 の計画書 2.6。②③④⑤ に共通）。上限と間隔を使うのは、対象ごとの
+``event_score`` と、状態のアラートと、平常との比較のルール。ほかの種類の評価は、版の比較（``write_assigned``）と、種類を
+変えたルールに残った、対象を列に持つ行を閉じること（``close_target_rows``）に使う。
 
 知らせた事実は履歴、受け側から見た開閉は ``open_targets``、行の版と送った順は ``notify_seq`` で表す。
 状態の行は ``write_state`` だけで変える。属性に代入すると、id だけを条件に flush され、版の比較をすり抜ける。
+今の種類の評価は、属性に代入した後、flush の前に ``write_assigned`` で書く。
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from datetime import datetime, timedelta
 from itertools import batched
 from typing import Any, Literal, TypeVar
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, inspect, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
@@ -32,8 +33,25 @@ FIRING_WINDOW = timedelta(minutes=10)
 
 
 # --- 通知先の計算（``open_targets``。NULL は「分からない」、[] は「どこにも開いていない」） ---
-# NULL の行は、足しも外しもせず NULL のまま残す（[] にすると、``open_targets`` を書かない今の種類の評価が同じ行を
-# 発火させた後の回復を、送らなくなる）。NULL を無くすのは E3 の移行。
+# 移行 a576e3a4b5c6 が NULL を無くし、どの種類も値を入れて行を作る。残っていても、足しも外しもせず NULL のまま扱う。
+# 今の種類（メトリクス、種別ごとのスコア、障害パターン）は ``known_targets`` を通し、必ず値を書く。
+
+
+def known_targets(state: AlertState) -> list[str]:
+    """発火を知らせた先。NULL の行は、移行と同じ規則で読む（値を書かなかった前の版は、いつもメールに知らせた）。"""
+    if state.open_targets is not None:
+        return list(state.open_targets)
+    return [EMAIL_TARGET] if state.state in ("firing", "stale") else []
+
+
+def mark_notified(state: AlertState) -> None:
+    """今の種類の発火を、メールに知らせた。今ある行では、発火に変える前に呼ぶ（NULL を、変える前の状態で読む）。
+
+    まだ保存していない行は、鍵の移動で引き継いだ先が無ければ、どこにも開いていない。
+    """
+    fresh = state.id is None and state.open_targets is None
+    before = [] if fresh else known_targets(state)
+    state.open_targets = opened_targets(before, (EMAIL_TARGET,), configured=())
 
 
 def opened_targets(
@@ -109,6 +127,42 @@ async def write_state(session: AsyncSession, state: AlertState, values: Mapping[
         raise AlertStateChanged(state.context_key)
     for name, value in changed.items():
         set_committed_value(state, name, value)
+
+
+def _same(old: Any, new: Any) -> bool:
+    """SQLite から読んだ時刻には時差が無いので、そろえて比べる。"""
+    return (as_utc(old) if isinstance(old, datetime) else old) == (as_utc(new) if isinstance(new, datetime) else new)
+
+
+async def write_assigned(
+    session: AsyncSession, states: Iterable[AlertState], *, touched: Collection[str] = (),
+) -> None:
+    """今の種類の評価が属性に代入した値を、``write_state`` で書く。負けたら ``AlertStateChanged``。
+
+    値の変わった行と、``touched`` の鍵の行の版を進める（``touched`` は、障害パターンで単位だけが変わったとき）。
+    今ある行を id の順に先に書き、新しい行と、ほかの変更（障害パターンの単位）は最後にまとめて書く。手動の解消も「行 →
+    単位」の順なので、PostgreSQL でデッドロックしない。**代入を始めてから呼ぶまでに、flush も問い合わせも
+    ``begin_nested()`` もしない**（id だけを条件に書かれ、版の比較をすり抜ける。単位も先に書かれる）。
+    """
+    rows = list(states)
+    with session.no_autoflush:
+        for state in sorted((row for row in rows if row.id is not None), key=lambda row: row.id):
+            changed: dict[str, Any] = {}
+            for attribute in inspect(state).attrs:
+                added, _, deleted = attribute.history
+                if not added:
+                    continue
+                if deleted and _same(deleted[0], added[0]):
+                    set_committed_value(state, attribute.key, added[0])
+                else:
+                    changed[attribute.key] = added[0]
+            if changed or state.context_key in touched:
+                await write_state(session, state, changed)
+    for state in rows:
+        if state.id is None:
+            state.open_targets, state.notify_seq = state.open_targets or [], 1
+            session.add(state)
+    await session.flush()
 
 
 async def read_rule_states(session: AsyncSession, rule: AlertRule, keys: Iterable[str]) -> dict[str, AlertState]:

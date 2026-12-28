@@ -17,6 +17,12 @@ export const MAX_EXCLUDED_EVENT_TYPE_CHARS = 512
 
 export const alertRuleConfigSchema = z.record(z.string(), z.unknown())
 
+/**
+ * 通知先（Issue #576。`email` と `webhook:名前`）。null はメールだけ、空は「送らない」。欄が無いのは古いサーバーと古いファイルで、
+ * 読み込みでは今の値が保たれる。中身はサーバーが確かめる。まだ保存するだけで、通知は変わらない。
+ */
+const notifyTargetsSchema = z.array(z.string()).nullable().optional()
+
 export const alertRuleRowSchema = z.object({
   id: z.number(),
   name: z.string(),
@@ -24,6 +30,7 @@ export const alertRuleRowSchema = z.object({
   is_enabled: z.boolean(),
   alert_level: z.enum(['critical', 'error', 'warning']),
   config: alertRuleConfigSchema,
+  notify_targets: notifyTargetsSchema,
   created_at: z.string(),
   revision: z.uuidv4(),
 })
@@ -40,6 +47,7 @@ export const alertRuleExportEntrySchema = z.object({
   is_enabled: z.boolean(),
   alert_level: z.enum(['critical', 'error', 'warning']),
   config: alertRuleConfigSchema,
+  notify_targets: notifyTargetsSchema,
 })
 
 export type AlertRuleExportEntry = z.infer<typeof alertRuleExportEntrySchema>
@@ -162,6 +170,8 @@ export const alertRulesImportResponseSchema = z.object({
   /** 発火時の材料の保存（Issue #577）が、この読み込みで入った・外れたルールの数。古いサーバーには無い。 */
   capture_evidence_enabled: z.number().int().nonnegative().default(0),
   capture_evidence_disabled: z.number().int().nonnegative().default(0),
+  /** 読み込んだルールの通知先のうち、サーバーの設定に無い名前（Issue #576）。古いサーバーには無い。 */
+  unknown_notify_targets: z.array(z.string()).default([]),
 })
 
 export type AlertRulesImportResponse = z.infer<typeof alertRulesImportResponseSchema>
@@ -177,6 +187,7 @@ export function buildAlertRulesExportPayload(rows: readonly AlertRuleRow[]): Ale
       is_enabled: r.is_enabled,
       alert_level: r.alert_level,
       config: r.config,
+      notify_targets: r.notify_targets,
     }),
   )
   return alertRulesFileShape.parse({

@@ -32,6 +32,14 @@ const EXCLUDE_TYPES_LIMIT_MESSAGE = 'exclude_event_types（除くイベントの
 const EXCLUDE_TYPES_RULE_TYPE_MESSAGE =
   `exclude_event_types は${BASELINE_RULE_TYPE_LABEL}（baseline_unusual）のルールだけに指定できます。ほかの種類のルールからは exclude_event_types を消してください。`
 
+const NOTIFY_TARGETS_MESSAGE = 'notify_targets（通知先）は、"email" か "webhook:名前" の配列（20 件まで）か null で指定してください。'
+
+/** 読み込んだルールの通知先に、サーバーの設定（`ALERT_WEBHOOKS`）に無い名前があったときの文。保存はされている。 */
+export function importUnknownTargetsNote(names: readonly string[]): string | null {
+  if (names.length === 0) return null
+  return `読み込んだルールの通知先に、サーバーの設定に無い名前があります（${names.join('、')}）。ルールは保存しました。`
+}
+
 const unknownConditionsMessage = (ids: string) => `このサーバーで使えない条件が指定されています（${ids}）。`
 
 /** 理由のあるルール（「3 件目のルール「名前」: 」）。名前は、ファイルの検証が添えたときだけ書く。ルールの理由でなければ空。 */
@@ -106,6 +114,7 @@ export function describeAlertRulesZodIssues(issues: readonly ZodIssue[]): string
     if (first.message === 'exclude_event_types_limit') return EXCLUDE_TYPES_LIMIT_MESSAGE
     return first.message === 'exclude_event_types_rule_type' ? EXCLUDE_TYPES_RULE_TYPE_MESSAGE : EXCLUDE_TYPES_MESSAGE
   }
+  if (pathArr.includes('notify_targets')) return NOTIFY_TARGETS_MESSAGE
   if (pathArr.includes('cooldown_minutes')) {
     return 'cooldown_minutes は 1 以上の整数で指定してください。'
   }
@@ -149,6 +158,7 @@ export function formatAlertRulesImportApiError(err: unknown): string {
       if (detailText?.includes('config.exclude_event_types is only for baseline_unusual')) return EXCLUDE_TYPES_RULE_TYPE_MESSAGE
       const extraBaselineKey = detailText?.match(/baseline_unusual config does not accept: ([^/]+)/)?.[1]?.trim()
       if (extraBaselineKey) return `${BASELINE_RULE_TYPE_LABEL}（baseline_unusual）のルールでは使えない設定があります（${extraBaselineKey}）。`
+      if (detailText?.includes('notify_targets')) return NOTIFY_TARGETS_MESSAGE
       const duration = durationImportError(detailText)
       if (duration) return duration
       return 'サーバーが送信内容を検証できませんでした。ルールの値（name、rule_type、alert_level、config）を確認してください。'
