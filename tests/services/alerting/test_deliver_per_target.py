@@ -254,7 +254,7 @@ async def test_broken_webhook_body_fails_only_that_target(database, monkeypatch,
 
     def build(pending, **values):
         if values["format"] == "slack":
-            raise ValueError(CANARY)
+            raise ValueError("exception-text-9e1b")
         return original(pending, **values)
 
     monkeypatch.setattr(outbox, "build_webhook_body", build)
@@ -271,7 +271,7 @@ async def test_broken_webhook_body_fails_only_that_target(database, monkeypatch,
         ("email", "succeeded"), ("chat", "failed"), ("ops", "succeeded"),
     ]
     # 例外の文は、履歴にもログにも書かない
-    assert CANARY not in deliveries[1].error_message and CANARY not in caplog.text
+    assert "9e1b" not in deliveries[1].error_message and "9e1b" not in caplog.text
     assert "error=ValueError" in caplog.text
 
 
