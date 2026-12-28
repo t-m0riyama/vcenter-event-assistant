@@ -221,6 +221,18 @@
   white-space: nowrap;
 }
 
+/* 狭い幅では、表の中の横スクロールを減らす。補足は、語の切れ目（<wbr>）だけで折る。 */
+@media (max-width: 900px) {
+  .delivery-list {
+    min-width: 8rem;
+  }
+
+  .state-note {
+    white-space: normal;
+    word-break: keep-all;
+  }
+}
+
 .delivery-error, .delivery-reason, .delivery-attempts, .delivery-next-attempt {
   font-size: 0.8rem;
   margin-top: 0.25rem;

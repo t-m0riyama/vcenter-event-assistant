@@ -439,7 +439,8 @@ def _delivery_to_read(delivery: AlertDelivery) -> AlertDeliveryRead:
 def _history_deadline_exceeded(item: AlertHistory, deliveries: list[AlertDeliveryRead]) -> bool:
     if deliveries:
         return any(delivery.deadline_exceeded for delivery in deliveries)
-    # 配送の表を足す前に終わった行はメールだけ。1 回でも試みて終わった失敗は、どれも期限で打ち切ったもの。
+    # 配送の表を足す前に終わった行はメールだけで、1 回でも試みて終わった失敗は、期限で打ち切ったものとみなす。版を戻してから
+    # 上げ直した行には、ほかの失敗も混ざりうるが、見分けられない。
     return item.delivery_status == "failed" and (
         bool(item.attempt_count) or deadline_exceeded(item.delivery_status, item.error_message)
     )

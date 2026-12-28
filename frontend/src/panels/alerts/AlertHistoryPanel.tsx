@@ -508,7 +508,7 @@ function AlertStateBadge({ item }: { item: AlertHistory }) {
   return (
     <>
       <span className="state-badge state-badge--webhook-only">{resolved ? '解消' : alertStateLabel(item.state)}</span>
-      <div className="state-note">{resolved ? '回復は未確認' : 'まとめ先の変更'}</div>
+      <div className="state-note">{resolved ? <>回復は<wbr />未確認</> : <>まとめ先の<wbr />変更</>}</div>
     </>
   )
 }

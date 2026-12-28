@@ -11,6 +11,7 @@ const revision = '81d535f3-9d2b-4050-a276-284566833a48'
 const nextRevision = '24cc5d8e-b239-4250-80fb-e6478ff2c8bc'
 const WEBHOOKS = [{ name: 'ops', format: 'json' }, { name: 'chat', format: 'teams' }]
 const NO_MAIL = /^メールが通知先に無いため、このルールの発火のメールは届きません。/
+const NOT_DELIVERED = /^今の設定では、このルールの発火はどこにも届きません。/
 const NOWHERE = /^通知先がありません。このルールの発火は、どこにも知らせません（通知履歴には残ります）。/
 const EARLIER = /前に知らせたアラートの回復などは、知らせた先に届くことがあります。$/
 
@@ -149,6 +150,24 @@ describe('通知先: 一覧の行（Issue #576 の E4）', () => {
     expect(bodies('PATCH')[0].notify_targets).toEqual([])
   })
 
+  it('選んだ先が全部設定に無ければ、どこにも届かないと書く。1 つでも設定にあるか、読めていなければ書かない', async () => {
+    serve([rule(['webhook:gone'])])
+    const { unmount } = render(<AlertRulesPanel onError={vi.fn()} />)
+    const { field } = await openRow()
+    expect(field.getByText(NOT_DELIVERED)).toHaveTextContent(EARLIER)
+    expect(field.queryByText(NO_MAIL)).not.toBeInTheDocument()
+    fireEvent.click(field.getByRole('checkbox', { name: 'Webhook ops（JSON 形式）' }))
+    expect(field.queryByText(NOT_DELIVERED)).not.toBeInTheDocument()
+    expect(field.getByText(NO_MAIL)).toBeInTheDocument()
+    unmount()
+
+    serve([rule(['webhook:gone'])], () => jsonResponse({ detail: 'x' }, 500))
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    const unread = await openRow(/^Webhook の送り先を取得できませんでした。/)
+    expect(unread.field.queryByText(NOT_DELIVERED)).not.toBeInTheDocument()
+    expect(unread.field.getByText(NO_MAIL)).toBeInTheDocument()
+  })
+
   it('編集の間にサーバーで通知先が変わったら、上書きせずに競合にする', async () => {
     let targets: string[] | null = null
     let currentRevision = revision
@@ -187,6 +206,26 @@ describe('通知先: 送り先を読めないとき', () => {
     expect(choices(field)).toEqual(['☑メール', '☑Webhook ops'])
     expect(summary).not.toHaveTextContent('設定に無い')
     expect(onError).not.toHaveBeenCalledWith(expect.stringMatching(/./))
+  })
+
+  it.each([
+    ['失敗', () => jsonResponse({ detail: 'x' }, 500), /^Webhook の送り先を取得できませんでした。/],
+    ['読み込み中', () => new Promise<Response>(() => {}), /^Webhook の送り先を読み込み中…$/],
+  ])('%s: 保存しても Webhook の名前が消えない', async (_name, webhooks, hint) => {
+    const bodies = serve([rule(['email', 'webhook:ops'])], webhooks)
+    render(<AlertRulesPanel onError={vi.fn()} />)
+    const { summary, edit, field } = await openRow(hint)
+    fireEvent.change(edit.getByLabelText('Score のしきい値'), { target: { value: '70' } })
+    fireEvent.click(saveButton(edit))
+    await waitFor(() => expect(summary).toHaveTextContent('スコア 70 以上'))
+    expect(bodies('PATCH')).toHaveLength(1)
+    expect(bodies('PATCH')[0]).not.toHaveProperty('notify_targets')
+    const mail = field.getByRole('checkbox', { name: 'メール' })
+    await waitFor(() => expect(mail).toBeEnabled())
+    fireEvent.click(mail)
+    fireEvent.click(saveButton(edit))
+    await waitFor(() => expect(bodies('PATCH')).toHaveLength(2))
+    expect(bodies('PATCH')[1]).toEqual({ revision: nextRevision, notify_targets: ['webhook:ops'] })
   })
 
   it('0 件: メールだけを出し、設定のしかたを案内する', async () => {

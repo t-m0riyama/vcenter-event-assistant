@@ -71,6 +71,7 @@ WEBHOOK_CHANNEL = "webhook"
 EMAIL_DESTINATION = "email"
 # メールには送らず Webhook にだけ伝えた通知の ``AlertHistory.notify_reason``。ほかの理由の通知は、どこにも送らない。
 WEBHOOK_ONLY = "webhook_only"
+# 保存済みの行も、この文で見分ける（``deadline_exceeded()``）ので変えない。
 _DEADLINE_EXCEEDED = "retry deadline exceeded"
 _NO_TARGETS = "ルールの通知先が空のため、送っていません"
 

@@ -12,11 +12,13 @@ import {
 const EARLIER_ALERTS = '前に知らせたアラートの回復などは、知らせた先に届くことがあります。'
 
 /** 選んだ通知先で起きること。`saved` は、すでにあるルールか（前に知らせたアラートがありうる）。 */
-function targetsWarning(targets: readonly string[], saved: boolean): string | null {
+function targetsWarning(targets: readonly string[], webhooks: AlertWebhooks, saved: boolean): string | null {
   if (targets.includes(EMAIL_TARGET)) return null
   const effect = targets.length === 0
     ? '通知先がありません。このルールの発火は、どこにも知らせません（通知履歴には残ります）。'
-    : 'メールが通知先に無いため、このルールの発火のメールは届きません。'
+    : targets.every((target) => isMissingTarget(target, webhooks))
+      ? '今の設定では、このルールの発火はどこにも届きません。'
+      : 'メールが通知先に無いため、このルールの発火のメールは届きません。'
   return saved ? `${effect}${EARLIER_ALERTS}` : effect
 }
 
@@ -35,7 +37,7 @@ export function AlertRuleTargetsField({ value, stored, webhooks, ruleName, disab
 }) {
   const hintId = useId()
   const selected = effectiveTargets(value)
-  const warning = targetsWarning(selected, ruleName !== undefined)
+  const warning = targetsWarning(selected, webhooks, ruleName !== undefined)
   return (
     <fieldset className="alert-rule-targets" disabled={disabled} aria-describedby={hintId}>
       <legend>{ruleName ? `${ruleName} の通知先` : '通知先'}</legend>
