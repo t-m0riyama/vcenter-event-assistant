@@ -427,8 +427,8 @@ TLS:
 - SMTP送信例外（認証エラーを含む）は、`ALERT_RETRY_INITIAL_SECONDS=60` から倍増、`ALERT_RETRY_MAX_SECONDS=3600` を上限に再送する。作成から `ALERT_RETRY_TTL_SECONDS=86400`（24時間）で打ち切る。設定値は正数で `initial <= max <= ttl`。
 - `SMTP_TIMEOUT_SECONDS=10` は個々のブロッキング操作のタイムアウトであり、メール1件の総所要時間の上限ではない。
 - 件名・本文・From/To・Message-ID は登録時に固定する。接続先と認証情報は配送時の設定を使う。環境変数の変更は再起動で反映する。
-- 通知の規則で知らせなかった行は `channel=none`, `success=null`, `delivery_status=skipped` で、`notify_reason` に理由が入る（今の 3 種類のルールでは作らない）。
-- SMTP または宛先未設定は `channel=none`, `success=null`, `delivery_status=skipped`（未送信）。再送対象にしない。既存の待機通知も配送時に設定が未完備なら未送信で終了する。
+- 通知の規則で知らせなかった行は `channel=none`, `success=null`, `delivery_status=skipped` で、`notify_reason` に理由が入る。Webhook にだけ伝えた行（`webhook_only`）は、Webhook の配送の結果が入る。
+- SMTP または宛先未設定は `channel=none`, `success=null`, `delivery_status=skipped`（未送信）。再送対象にしない。Webhook も通知先にあるルールでは、Webhook には送り、履歴は 2 つの配送のまとめ（`channel=multiple`）になる。既存の待機通知も配送時に設定が未完備なら未送信で終了する。
 - テンプレート描画エラーは失敗履歴を残し、再送しない。スナップショット保存失敗はメール配送を止めずログに残す。メール未設定でも自動スナップショットの保存を試みる。
 - 件名・本文のテンプレートは `ALERT_TEMPLATE_FIRING_PATH`・`ALERT_TEMPLATE_RESOLVED_PATH`・`ALERT_TEMPLATE_STALE_PATH` で差し替えられる（1 行目が件名）。組み込みのテンプレートは、件名と `Resource:` に変数 `resource_label` を使う。ホストごとに通知するルール（既定）では `resource_label` は `context_key` と同じ値なので、出力は前の版と変わらない。障害パターンのルールで **通知のまとめ方** を「まとめて通知」（`config.grouping: "shared"`）にすると、2 台以上のまとまりの `context_key` が `{vcenter_id}:@cluster/{クラスタの moid}:{パターン}`・`{vcenter_id}:@device/{デバイス ID}:{パターン}` になり、`resource_label` は「クラスタ cl01（ホスト 16 台）」「デバイス naa.xxx（ホスト 3 台）」のような表記になる。差し替えたテンプレートは `context_key` のまま動くが、件名を読みやすくするなら `resource_label` に書き換える。`stale` の組み込みのテンプレートは、理由を変数 `stale_reason` で出す。今のルールではいつも `metric data is outdated` で、文面は前の版と変わらない。
 - イベントの対象の moid が `@` で始まる行は、障害パターンの判定に使わず、`Skipped … event rows whose moid starts with '@'` の警告をログに出す（通知の鍵の印と取り違えないため。今の vCenter の moid の形には出ない見込み）。警告は、同じ vCenter・moid・パターンの組ごとに、プロセスを起動してから 1 回だけ出す（評価や画面を開くたびには繰り返さない。覚える組は 1,024 までで、超えたら覚え直すので、同じ組をもう一度警告することがある）。
@@ -451,15 +451,23 @@ TLS:
 - `alert notification delivery job failed` と `alert evaluation job failed` はジョブ全体の異常。SMTP未設定の警告も、メール必須運用では監視する。
 - 本文・宛先は未配送の間DBに保存される。配送終了時にoutbox（`alert_delivery_outbox`）を削除し、本文を含まない結果履歴と、通知先ごとの配送の結果（`alert_deliveries`。本文と宛先は含まない）は従来の保持期間で管理する。
 
-#### F) Webhook（準備中。今の版では送られない）
+#### F) Webhook
 
-アラートを Webhook にも送るための設定。**今の版では、設定しても何も送られない**（配送のジョブはあるが、送るものが作られない。Issue #576）。起動のときの検証は働くので、誤りがあると起動しない。急いで設定する必要は無い。
+アラートを Webhook に送る設定（Issue #576）。**2 つがそろったルールだけが送る。** 送り先を `ALERT_WEBHOOKS` に書いて再起動し、ルールの通知先（`notify_targets`）に `webhook:名前` を入れる。通知先を選ぶ画面はまだ無く、API（`PATCH /api/alerts/rules/{id}`）か、設定 → アラートの JSON の読み込みで入れる。設定にある名前は `GET /api/alerts/webhooks` で分かる（URL と鍵は返さない）。
 
-ルールの通知先（`notify_targets`）は API と読み込みで保存できるが、まだ使われず、どの値でもメールだけに送る。**Webhook を送る版に上げると、保存してある値がその時点から効き始める。**
+| `notify_targets` | 送り先 |
+|---|---|
+| `null`（既定） | メールだけ |
+| `["email", "webhook:ops"]` | 両方。片方の設定の誤りや失敗は、もう片方を止めない |
+| `["webhook:ops"]` | Webhook だけ。**メールは届かない** |
+| `[]` | どこにも送らない。通知履歴（未送信）と、発火のときの自動のスナップショットは残る |
 
-- `["webhook:ops"]` のように `email` を含まないルールでは、メールが止まる。
-- `[]` のルールからは、メールも Webhook も届かなくなる。
-- メールを受け取り続けるルールは、未設定（`null`。メールだけ）のままにするか、`email` を入れておく。保存してある値は、`GET /api/alerts/rules` の `notify_targets` で確かめられる。
+- **上げる前に、保存済みの通知先を確かめる。** 0.2.0 の後の開発中の版で保存した `notify_targets` は、この版に上げた時点から効く。`GET /api/alerts/rules` で、`notify_targets` が `null` でなく `email` を含まないルールを探し、メールを受け取り続けるなら `null` に戻すか `email` を足す。0.2.0 から直接上げるときは、保存された値が無いので要らない。
+- `email` を含まないルールがあると、起動のときに `Alert rules whose notify_targets do not include email: webhook_only=… empty=…` の警告を 1 行出す（件数だけ。無効のルールも数える）。意図した設定なら、そのままでよい。
+- `ALERT_WEBHOOKS` に無い名前の分は送らず、通知履歴に「送り先 … が ALERT_WEBHOOKS にありません」と残す（未送信。メールへは切り替えない）。
+- 通知先を変えても、発火中のアラートの回復は、発火を知らせた先へ送る。
+- 今の種類のルール（メトリクス・種別ごとのイベントスコア・障害パターン）には、件数の上限が無い。100 台が一度に発火して戻れば、発火と回復で 200 件を送る。
+- **メールに無い通知が Webhook には届く。** 新しいイベントが来なくなった・ルールの対象から外れた・障害パターンのまとめ先が変わった、のどれかで画面のアラートが閉じるとき、メールは今までどおり送らず、Webhook にだけ `resolved` を送る（受け側に開いたまま残さないため）。JSON の `reason` は順に `quiet`・`out_of_scope`・`moved` で、回復は `recovered`、手での解消は `manual`。`moved` は、新しい鍵の `firing`（同じ `reason`）と対で届く。通知履歴の理由は「メールには送らず、Webhook だけに伝えます」。
 
 | 環境変数 | 内容 |
 |---|---|
@@ -512,7 +520,7 @@ APP_PUBLIC_URL=https://vea.example.com
 - **同じ投稿が 2 回出ることがある。** 届いたのに応答を受け取れなかったときは、もう一度送る。チャットは、同じ通知や古い通知を番号で捨てない。投稿の「照合用」の通知の番号が同じなら、同じ通知である。
 - `format` は、その送り先の送信待ちが無いときに変える。前の形の本文が、そのまま送られるため。
 
-配送のジョブ `deliver_alert_webhooks`（送るものが作られるようになってからの動き）:
+配送のジョブ `deliver_alert_webhooks`:
 
 - メールのジョブとは別に動き、互いを待たせない。間隔・1 回の件数・再送の間隔・打ち切りは、メールと同じ設定（`ALERT_DELIVERY_*`・`ALERT_RETRY_*`）を使う。件数の枠は送り先ごと。
 - 送り先どうしは同時に、1 つの送り先には古い順に 1 件ずつ送る。接続の失敗・時間切れ（1 件 10 秒）・408・429・5xx は再送し、その回はその送り先の残りを送らない。ほかの 4xx と 3xx は、すぐ `failed` で終わる（設定を直しても、終わった分は送り直さない）。

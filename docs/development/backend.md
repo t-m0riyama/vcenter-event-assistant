@@ -118,7 +118,7 @@
 
 #### 対象と通知の規則の列
 
-イベントのスコアの対象ごとの鍵・状態のアラート・平常との比較（Issue #576 の ②③④）のために、移行 `a576b1c2d3e4` で足した列。**全部を使うのは、対象ごとの `event_score` のルール（`config.key_by: "entity"`。PR B2b）と、[状態のアラート](#状態のアラートentity_state)（`entity_state`。PR C1b）、[平常との比較のアラート](#平常との比較のアラートbaseline_unusual)（`baseline_unusual`。PR D1）だけ。** ほかの種類（`metric_threshold`・種別ごとの `event_score`・`event_pattern`）が書くのは、`registered_at`・`alert_uid`・`snapshot_claimed_at` と、PR E3a からの `open_targets`・`notify_seq` だけ（残りは NULL のまま）。使い方の正本は、計画書 [`2026-12-22-alert-conditions-and-webhook.md`](../plans/2026-12-22-alert-conditions-and-webhook.md) の 2.2 と 2.6。
+イベントのスコアの対象ごとの鍵・状態のアラート・平常との比較（Issue #576 の ②③④）のために、移行 `a576b1c2d3e4` で足した列。**全部を使うのは、対象ごとの `event_score` のルール（`config.key_by: "entity"`。PR B2b）と、[状態のアラート](#状態のアラートentity_state)（`entity_state`。PR C1b）、[平常との比較のアラート](#平常との比較のアラートbaseline_unusual)（`baseline_unusual`。PR D1）だけ。** ほかの種類（`metric_threshold`・種別ごとの `event_score`・`event_pattern`）が書くのは、`registered_at`・`alert_uid`・`snapshot_claimed_at` ・`open_targets`・`notify_seq` と、障害パターンで Webhook にだけ伝えたときの `notify_reason` だけ（残りは NULL のまま）。使い方の正本は、計画書 [`2026-12-22-alert-conditions-and-webhook.md`](../plans/2026-12-22-alert-conditions-and-webhook.md) の 2.2 と 2.6。
 
 | 表 | 列 | 意味 |
 |---|---|---|
@@ -145,18 +145,22 @@
     - LLM の材料には、どちらも送らない（`TABLE_FIELDS` の `N`）。
   - 自動スナップショット: `operator_note` は「自動スナップショット: ルール名 (表記 / 条件)」。`trigger_evidence` に `target_label`（通知に出した表記。無ければ名前、moid の順）と `condition` を、値のあるものだけ足す。調査資料の「アラートの根拠」の「対象の鍵」は、この 2 つがあれば鍵の代わりに出す。`trigger_id` と `trigger_evidence.context_key` は鍵のまま（重複の判定と、元の行との照合に使う）。障害パターンの共通の対象の鍵は表記を持つが、`vcenter_id` と `condition` の列が NULL なので、メモも根拠も鍵のまま。
   - `GET /api/entities/alerts` の `enabled_rule_count` は、`metric_threshold`・`event_pattern` ・`entity_state` と、`key_by` が `entity` の `event_score` を数える。`baseline_unusual` は対象を持たないので数えない。
-  - 知らせなかった行（`notify_reason` のある行）: タイムラインの `detail` の末尾に理由を書く（LLM の材料には `detail` を送らない）。発火なら兆候（`is_signal`）に数える。概要の新着（`latest_fired_history_id`・`new_fired`）からは `cooldown` だけを除く。
+  - 知らせなかった行（`notify_reason` のある行）: タイムラインの `detail` の末尾に理由を書く（LLM の材料には `detail` を送らない）。発火なら兆候（`is_signal`）に数える。ただし `webhook_only` は数えない（まとめ先が変わっただけで、新しく起きたことではない）。概要の新着（`latest_fired_history_id`・`new_fired`）からは `cooldown` と `webhook_only` を除く。
   - `GET /api/alerts/history` の `resolves_silently`: 解消できる行のうち、`open_targets` が `[]`（発火をどこにも知らせていない）のときだけ `true` で入る。解消の確認の文が使う。
 - **通知の規則:** `services/alerting/notify_rules.py`（Issue #576 の PR B2a）。上限と間隔（`register_firings()`）を使うのは、対象ごとの `event_score`・状態のアラート・平常との比較の評価だけ。版の比較は、すべての種類の評価と手動の解消が使う（PR E3a）。
   - 状態の行は `write_state()` だけで変える。読んだ `notify_seq` のままの行だけを変えて版を 1 進め、負けたら `AlertStateChanged` を出す。評価は、この例外を `session_scope` の外まで出してルールの評価を丸ごと戻す。手動の解消は `retry_if_changed()` で、毎回新しいセッションで読み直す（最初を含めて 3 回まで）。やり直すたびに `AlertEvaluationDeps` も作り直す（使い回すと、戻した通知がキューに残り、次に登録される）。属性への代入は、id だけを条件に flush され、版の比較をすり抜けるので使わない。
   - メトリクス・種別ごとの `event_score`・障害パターンの評価は、行の属性に代入してから `write_assigned()` で書く。変わった列だけを、`write_state()` と同じ条件で書く。**代入を始めてから呼ぶまでに、問い合わせ・flush・`begin_nested()` をしない**（どれも flush し、版の比較をすり抜ける）。障害パターンの単位（`alert_event_pattern_units`）は、行の後に書く。手動の解消も同じ順で、逆にすると PostgreSQL でデッドロックする。単位だけが変わったときは、その単位を引く行の鍵を `touched` に渡して版を進める。
-  - 障害パターンで発火中の単位が別の鍵の行へ移るときは、`_Handover` が `open_targets` を引き継ぐ。経路を足したら、引き継ぎも足す。
+  - 障害パターンの `open_targets` と、Webhook にだけ伝える変化は、`_Openings` が評価の前後の差から 1 度に決める。行を変える前に作り、発火中の単位を別の鍵の行へ写すたびに `move()` を呼び（経路を足したら、これも足す）、最後に `settle()` を呼ぶ。途中で登録すると、同じ評価で移した行を再通知・解消したときに、発火が 2 件届くか、受け側の知らない鍵の解消が届く。
   - `register_firings()` は、1 回の評価の発火を 1 度に受ける。順は、再通知の間隔、上限（1 ルール 10 分で 20 件。`registered_at` で数える）。省いた行は `notify_reason` を付けて履歴にだけ残し（`firing` のままの再通知は残さない）、件数を最後に送る 1 通の本文と `extra_context` の `omitted_count` に入れる。`load_details` を渡すと、送ると決まった分の本文だけを読む。
-  - `register_closing()` は回復と `stale`、`close_silently()` は通知なしの解消。`opened_targets()`・`closing_targets()`・`silent_close_targets()`・`move_targets()` は `open_targets` の計算だけをする。移行 `a576e3a4b5c6` の後は、どの種類も値を入れて行を作る（NULL の行は無い）。残っていれば、`known_targets()` が移行と同じ規則で読む。
+  - 送る先は、発火が `rule_targets()`（設定に無い名前も含む。配送を `skipped` で残すため）、回復と `stale` が `open_targets`。今の種類は、行に代入する前に `mark_notified()`（発火）か `known_targets()`（回復）で決める。`queue_notify()` の `targets` は省けない。
+  - `register_closing()` は回復と `stale`、`close_silently()` は通知なしの解消（`reason` は `quiet`・`out_of_scope`）。Webhook にだけ伝える通知は `queue_webhook_only()` で登録する。`opened_targets()`・`closing_targets()`・`silent_close_targets()`・`move_targets()` は `open_targets` の計算だけをする。移行 `a576e3a4b5c6` の後は、どの種類も値を入れて行を作る（NULL の行は無い）。残っていれば、`known_targets()` が移行と同じ規則で読む。
   - `close_target_rows()`（PR C1c）は、対象を列に持たない種類（`metric_threshold`・`event_pattern`・種別ごとの `event_score`）の評価が、状態の行を読んだ直後に呼ぶ。`vcenter_id` のある、解消していない行（`firing`・`stale`・`pending`）は、読み込みで種類を変えたか `key_by` を戻したルールに残ったものなので、知らせずに閉じる。行は評価が元から全部読むので、問い合わせは増えない。種類を変える道は読み込みの上書きだけ（`PATCH` は `rule_type` を受け取らない）。
-  - `notify_reason` のある通知は、`enqueue_notification()` が `delivery_status = "skipped"` の履歴だけを作り、送信待ち・スナップショット・材料は作らない。`GET /api/alerts/history` は、値のある行だけに `notify_reason` を返す。
-- **配送の表**（Issue #576 の PR E1a、移行 `a576e1b2c3d4`。計画書の 2.5）: 本体が作るのは、まだメールの行だけ。Webhook の行は PR E3b から。
-  - `alert_deliveries`: 履歴 1 行に、通知先ごとに 1 行。結果が決まった後も残り、履歴を消すと消える。`channel` は `email`・`webhook`、`destination` は通知先の名前（メールは `email`。宛先や URL は入れない）、`status` は履歴の `delivery_status` と同じ値。`notify_reason` のある履歴と、表を作る前に終わった履歴には無い。
+  - `notify_reason` のある通知は、`enqueue_notification()` が `delivery_status = "skipped"` の履歴だけを作り、送信待ち・スナップショット・材料は作らない。`webhook_only` だけは配送と送信待ちを作る（スナップショットと材料は作らない）。`GET /api/alerts/history` は、値のある行だけに `notify_reason` を返す。
+- **配送の表**（Issue #576 の PR E1a、移行 `a576e1b2c3d4`。計画書の 2.5）: `enqueue_notification()` が、`PendingAlertNotification.targets` の名前ごとに作る（PR E3b）。
+  - 1 つの通知先の問題は、ほかを止めない。SMTP・宛先の未設定と、設定に無い Webhook の名前は、その配送だけ `skipped`。メールのヘッダーと Webhook の本文の失敗は、その配送だけ `failed`。件名と本文（`NotificationRenderer`）の失敗だけが、送れる配送の全部を `failed` にする。
+  - Webhook の本文は、登録のときの `format`・`include_details` で作って保存する。送信待ちの `notification` は、どの通知先でも同じ形。
+  - 通知先が空（`[]`）のルールは、配送の無い履歴を `skipped` で作る。全部が未送信なら、発火の自動スナップショットを登録のときに作る。
+  - `alert_deliveries`: 履歴 1 行に、通知先ごとに 1 行。結果が決まった後も残り、履歴を消すと消える。`channel` は `email`・`webhook`、`destination` は通知先の名前（メールは `email`。宛先や URL は入れない）、`status` は履歴の `delivery_status` と同じ値。`webhook_only` のほかの `notify_reason` のある履歴、通知先が空のルールの履歴、表を作る前に終わった履歴には無い。
   - `alert_delivery_outbox`: 送信待ち（主キーは `delivery_id`。クラスは `AlertNotificationOutbox`）。件名・本文・宛先・送信待ちの JSON を持ち、結果が決まったら消す。
   - `is_mock` は登録したときのモードで決め、後で変えない。モックかどうかは、履歴の `channel` ではなくこの列で判定する。
   - 再送・期限切れ・結果は配送の行に書き、履歴の列には、同じ履歴の配送の全部から計算したまとめを入れる（PR E1b。`_write_history()`）。配送が 1 つならその値のまま、2 つ以上なら `channel` は `multiple` で、計算は計画書 2.5 の表のとおり。履歴の `delivery_status`・`attempt_count` などを直接書かない。
@@ -165,10 +169,12 @@
   - 配送を書くトランザクションの中で、履歴の行を 2 回 UPDATE しない。PostgreSQL では 2 回目に外部キーの確認が走ってルールの行の錠を取り、ルールの削除とデッドロックする。
   - 保持期間の削除（`purge_old_alert_history()`）は、まとめが終わった値でも、送信待ちの行が残る履歴を消さない。
   - `alert_uid`・`sequence` は、登録したときの `alert_states` の `alert_uid` と `notify_seq`。API には出さない。
-- **ルールの通知先**（PR E3a、移行 `a576e3a4b5c6`）: `alert_rules.notify_targets`。`email` と `webhook:名前` の一覧で、NULL はメールだけ、`[]` は「送らない」。**保存するだけで、評価はまだ読まない**（どの値でもメールだけに送る）。
+- **ルールの通知先**（PR E3a、移行 `a576e3a4b5c6`）: `alert_rules.notify_targets`。`email` と `webhook:名前` の一覧で、NULL はメールだけ、`[]` は「送らない」。読むのは `notify_rules.rule_targets()` だけで、ここで `webhook:` を外す（`open_targets` と配送の `destination` には付けない）。
+  - `GET /api/alerts/webhooks`（ルールの一覧と同じ、読むだけの権限）は、設定にある送り先の `name` と `format` だけを返す。`AlertWebhookRead` に URL・`secret`・`authorization` を足さない。
+  - メールを含まないルールの数は、起動のときに `warn_rules_without_email()` が 1 行で警告する。
   - `PATCH` と読み込みは、欄を送らなければ今の値を保ち、null なら既定に戻す（`model_fields_set` で見分ける）。形の誤りと 20 件を超えるものは 422。`ALERT_WEBHOOKS` に無い名前は断らずに保存し、読み込みの応答の `unknown_notify_targets` に入れる。
   - 監査はイベント `alert_rule.notify_targets`。作成と変更は送った値（null は `default`、`[]` は `none`）、読み込みは変わったルールの数。
-- **Webhook の部品**（Issue #576 の PR E2a。計画書 2.5 の「E2a で決めたこと」。設定は [運用ガイドの F)](../operations/backend-operations.md#f-webhook準備中今の版では送られない)）: `services/alerting/notification/` の `webhook_*.py`。呼ぶのは、下の配送のジョブと、起動のときの設定の検証だけ。
+- **Webhook の部品**（Issue #576 の PR E2a。計画書 2.5 の「E2a で決めたこと」。設定は [運用ガイドの F)](../operations/backend-operations.md#f-webhook)）: `services/alerting/notification/` の `webhook_*.py`。呼ぶのは、下の配送のジョブと、起動のときの設定の検証だけ。
   - 設定の読み取りは `load_webhook_targets()`、本文は `build_webhook_body()`、送信は `WebhookChannel.send()`。送信は例外を出さず、`succeeded`・`retry`・`failed` を返す。
   - Teams・Slack の本文（PR E2c）は `webhook_chat.py`。`build_webhook_body()` に送り先の `format` を渡す。ルール名・対象・イベントの本文は、Teams では `TextRun`、Slack では `plain_text`（`& < >` は実体参照）だけに入れる。`TextBlock`・`FactSet`・`mrkdwn` に入れると、全員への呼びかけやリンクとして働く。確かめた公式の文書は、計画書 2.5 の「Teams と Slack の形」。
   - URL・`secret`・`authorization` は `SecretStr` で持つ。例外の文・ログ・画面には、送り先の名前、応答の番号、例外の型、固定の文だけを書く。値を持つ例外を連鎖させない。
@@ -495,7 +501,7 @@
 - ジョブ:
   - `SCHEDULER_ENABLED`
   - `ALERT_EVAL_INTERVAL_SECONDS`
-  - Webhook（Issue #576。今の版では送られない）: `ALERT_WEBHOOKS`, `ALERT_WEBHOOK_CA_BUNDLE`, `ALERT_WEBHOOK_ALLOW_LOOPBACK`, `APP_PUBLIC_URL`
+  - Webhook（Issue #576）: `ALERT_WEBHOOKS`, `ALERT_WEBHOOK_CA_BUNDLE`, `ALERT_WEBHOOK_ALLOW_LOOPBACK`, `APP_PUBLIC_URL`
   - 発火時の材料（Issue #577。6.3）: `ALERT_EVIDENCE_MAX_PER_KEY_PER_DAY`（既定 3、1〜100）、`ALERT_EVIDENCE_MAX_PER_DAY`（既定 50、1〜1000）、`ALERT_EVIDENCE_AFTER_MINUTES`（既定 30、1〜360）、`ALERT_EVIDENCE_DEADLINE_HOURS`（既定 6、1〜48）。`AFTER_MINUTES` × 60 秒に 2 段目の余裕（`EVENT_POLL_INTERVAL_SECONDS` と `PERF_SAMPLE_INTERVAL_SECONDS` の大きいほう + 60 秒）を足した値が、`DEADLINE_HOURS` × 3600 秒より短くないと起動で断る
   - `DIGEST_DAILY_*`, `DIGEST_WEEKLY_*`, `DIGEST_MONTHLY_*`
   - **非推奨（v0.3.0 削除予定）**: `DIGEST_SCHEDULER_ENABLED`, `DIGEST_CRON` — 日次ダイジェスト向けレガシー名。実効値は `effective_digest_daily_*` で新設定と合成される。移行先は `DIGEST_DAILY_ENABLED` / `DIGEST_DAILY_CRON`。レガシーが有効なとき起動ログに WARNING が出る。
