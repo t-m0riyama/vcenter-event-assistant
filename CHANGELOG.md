@@ -61,16 +61,19 @@
   - 影響するのは、応答のイベント行がすべて最小スコア以上だとみなす処理や、一覧の長さを `item_limit` や `total_items` と比較するスクリプト。
   - 対処は、構成変更の種類を `config_change_kind` で確認し、追加した行を見分ける場合は `score` と最小スコアを比較する。追加した行の表示件数は `config_change_items_shown` を使い、従来の行の表示件数は `len(items)` からこの値を引く。
 - **インシデントの経過へ LLM の文を写した後で前の版に戻すときは、先に SQL を流す**（Issue #555 の PR F1）。前の版は経過の種類 `llm` を読めず、写した行のあるインシデントの詳細・出力・編集が 500 になる。戻す前に `UPDATE incident_entries SET kind='note' WHERE kind='llm'` を流す（写しの印は失われる）。この SQL だけで戻せるのは、スキーマのリビジョンが同じ版までで、リリース済みの 0.2.0 に戻すには、更新の前のバックアップの復元か、スキーマのダウングレードも要る。[バックエンド運用ガイドの 5.5](docs/operations/backend-operations.md#55-ロールバック手順最小)
+- **保存済みのルールの通知先（`notify_targets`）が、この版から効く**（Issue #576 の PR E3b）。0.2.0 から直接上げるときは、保存された値が無いので何も変わらない。0.2.0 の後の開発中の版で通知先を保存していたら、上げる前に `GET /api/alerts/rules` で、`email` を含まない `notify_targets` を探す。`["webhook:ops"]` のルールでは新しい発火のメールが止まり、`[]` のルールの新しい発火はどこにも届かなくなる（前にメールで知らせたアラートのデータ古い・回復・手動の解消のメールは届く）。メールを受け取り続けるなら、`null` に戻すか `email` を足す。残っていれば、起動のときに件数を警告する。[バックエンド運用ガイドの F)](docs/operations/backend-operations.md#f-webhook)
 
 ### 追加
 
-- アラートのルールに、通知先の一覧（`notify_targets`。`email` と `webhook:名前`）を保存できるようにした（Issue #576 の PR E3a、移行 `a576e3a4b5c6`）。**保存するだけで、通知は変わらない。** どの値でも、今までどおりメールだけに送り、Webhook はまだ送られない。API（作成・変更・一覧）と、設定 → アラートのエクスポート・インポートで扱える。選ぶ画面はまだ無い。欄の無い古いファイルで上書きしても、今の値を保つ。[バックエンドガイド](docs/development/backend.md#対象と通知の規則の列)
-  - **Webhook を送る版に上げると、保存した値がその時点から効き始める。** `["webhook:ops"]` のように `email` を含まないルールではメールが止まり、`[]` のルールからは何も届かなくなる。メールを受け取り続けるルールは、未設定のままにするか、`email` を入れておく。[バックエンド運用ガイドの F)](docs/operations/backend-operations.md#f-webhook準備中今の版では送られない)
+- アラートを Webhook に送れるようにした（Issue #576 の PR E3b、移行なし）。送り先を `ALERT_WEBHOOKS` に設定し、ルールの通知先に `webhook:名前` を入れる。どちらもしなければ、今までどおりメールだけに送る。1 つの通知先の設定の誤りや失敗は、ほかを止めない（件名と本文のテンプレートの誤りは、全部を止める）。[バックエンド運用ガイドの F)](docs/operations/backend-operations.md#f-webhook)
+  - 回復は、発火を知らせた先へ送る。条件に当たる新しい発生を確かめられなくなった・対象から外れた・障害パターンのまとめ先が変わったときの解消は、メールには今までどおり送らず、Webhook にだけ理由つきで送る。その行は、新着の知らせと、タイムラインの最初の兆候・件数に入れない。
+  - 設定にある送り先の名前と形を返す `GET /api/alerts/webhooks` を足した。URL と鍵は返さない。
+- アラートのルールに、通知先の一覧（`notify_targets`。`email` と `webhook:名前`）を保存できるようにした（Issue #576 の PR E3a、移行 `a576e3a4b5c6`）。未設定ならメールだけに送る。API（作成・変更・一覧）と、設定 → アラートのエクスポート・インポートで扱える。選ぶ画面はまだ無い。欄の無い古いファイルで上書きしても、今の値を保つ。[バックエンドガイド](docs/development/backend.md#対象と通知の規則の列)
   - 移行は、状態の行（`alert_states`）の、発火を知らせた先の空の値も埋める。更新の前から発火しているアラートの回復は、今までどおりメールに届く。
-- Webhook の `format` の `teams`（Workflows の Webhook）と `slack`（Incoming Webhook）の本文と、投稿の頻度の調整を足した（Issue #576 の PR E2c、移行なし）。**まだ送られない。** ルールから送り先を選べないので、送るものが作られない。[バックエンド運用ガイドの F)](docs/operations/backend-operations.md#f-webhook準備中今の版では送られない)
+- Webhook の `format` の `teams`（Workflows の Webhook）と `slack`（Incoming Webhook）の本文と、投稿の頻度の調整を足した（Issue #576 の PR E2c、移行なし）。[バックエンド運用ガイドの F)](docs/operations/backend-operations.md#f-webhook)
   - **`format` が `teams` か `slack` の送り先に `secret` か `authorization` があると、起動しなくなった。** 製品が使えないため。項目ごと消す。
-- Webhook の配送のジョブ（`deliver_alert_webhooks`）を足した（Issue #576 の PR E2b、移行なし）。**まだ送られない。** ルールから送り先を選べないので、送るものが作られない。メール・API・画面は変わらない。[バックエンド運用ガイドの F)](docs/operations/backend-operations.md#f-webhook準備中今の版では送られない)
-- アラートを Webhook に送るための、サーバー側の設定（`ALERT_WEBHOOKS`・`ALERT_WEBHOOK_CA_BUNDLE`・`ALERT_WEBHOOK_ALLOW_LOOPBACK`・`APP_PUBLIC_URL`）と送信の部品を足した（Issue #576 の PR E2a、移行なし）。**まだ送られない。** 設定しなければ何も変わらず、設定しても、起動のときに形を確かめるだけで、メール・API・画面は変わらない。[バックエンド運用ガイドの F)](docs/operations/backend-operations.md#f-webhook準備中今の版では送られない)
+- Webhook の配送のジョブ（`deliver_alert_webhooks`）を足した（Issue #576 の PR E2b、移行なし）。メールのジョブとは別に動き、互いを待たせない。[バックエンド運用ガイドの F)](docs/operations/backend-operations.md#f-webhook)
+- アラートを Webhook に送るための、サーバー側の設定（`ALERT_WEBHOOKS`・`ALERT_WEBHOOK_CA_BUNDLE`・`ALERT_WEBHOOK_ALLOW_LOOPBACK`・`APP_PUBLIC_URL`）と送信の部品を足した（Issue #576 の PR E2a、移行なし）。設定しなければ何も変わらない。誤りがあると起動しない。[バックエンド運用ガイドの F)](docs/operations/backend-operations.md#f-webhook)
 - 平常より多いイベントの種別で発火するアラートルール（`rule_type` が `baseline_unusual`）を足した（Issue #576 の PR D1、移行なし）。このルールを作らなければ、今のアラートの動き・通知と、タイムラインの平常との比較は変わらない。インシデントの LLM の要約には、ルールの種類の値（`baseline_unusual`）だけを送り、種別・件数・平常の幅は送らない。[アラート機能の使い方](docs/userguide/alerts.md#平常との比較型)
   - 今の時間帯か 1 つ前の時間帯の件数が、過去の週の同じ曜日・同じ時間帯より多いと、vCenter と種別ごとに 1 件発火する。式はタイムラインの「平常より多いイベント種別」と同じで、過去の週に無かった種別も含める。
   - **回復は知らせない。** 多くなくなると、通知を出さずに解消する。手では解消できない。

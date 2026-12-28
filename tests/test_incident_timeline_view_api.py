@@ -778,6 +778,47 @@ async def test_resolved_alert_is_info_and_overview_counts_only_firing(client: As
     assert data["highlights"]["first_signal"]["title"] == "CPU 高負荷 が発火"
 
 
+async def test_firing_told_only_to_webhooks_is_not_a_signal(client: AsyncClient) -> None:
+    """一覧には出すが、最初の兆候と件数には入れない。上限で送らなかった発火と普通の発火（NULL）は数える（Issue #576）。"""
+    async with session_scope() as session:
+        rule = AlertRule(name="r", rule_type="event_pattern", alert_level="critical", config={})
+        session.add(rule)
+        await session.flush()
+        session.add_all([
+            AlertHistory(
+                rule_id=rule.id, alert_level="critical", state="firing", context_key=f"k{minute}",
+                notified_at=_at(minute), channel="none", notify_reason=reason,
+            ) for minute, reason in ((1, "webhook_only"), (2, "rate_limit"), (3, None))
+        ])
+    data = await _post(client)
+    assert len(data["items"]) == 3
+    assert sum(bucket["alert"] for bucket in data["overview"]) == 2
+    assert _dt(data["highlights"]["first_signal"]["timestamp_utc"]) == _at(2)
+
+
+@pytest.mark.asyncio
+async def test_top_entities_ignore_rows_told_only_to_webhooks(client: AsyncClient) -> None:
+    """まとめ先の付け替えは、発火も解消も「影響の大きい対象」に数えない。普通の行（NULL）と、上限で送らなかった行は数える。"""
+    vid = await _vcenter()
+    async with session_scope() as session:
+        rule = AlertRule(name="r", rule_type="event_score", alert_level="critical", config={"key_by": "entity"})
+        session.add(rule)
+        await session.flush()
+        session.add_all([
+            AlertHistory(
+                rule_id=rule.id, alert_level="critical", state=state, context_key=f"k{minute}", vcenter_id=vid,
+                entity_moid="host-1", entity_name="esx01", condition="x.y",
+                notified_at=_at(minute), channel="none", notify_reason=reason,
+            ) for minute, (state, reason) in enumerate([
+                ("firing", None), ("firing", "webhook_only"), ("resolved", "webhook_only"), ("firing", "rate_limit"),
+                ("resolved", None),
+            ])
+        ])
+    data = await _post(client)
+    assert len(data["items"]) == 5
+    assert [(top["entity_name"], top["item_count"]) for top in data["highlights"]["top_entities"]] == [("esx01", 3)]
+
+
 @pytest.mark.asyncio
 async def test_top_entities_carry_vcenter(client: AsyncClient) -> None:
     v1 = await _vcenter("vc-top-1")

@@ -219,7 +219,10 @@ async def _evaluate(
         return now - max(judged_at(state), _PROCESS_STARTED_AT) >= limit
 
     # 解消を先にする（「ほかに N 件が発火しています」に、この評価で閉じる行を数えない）。
-    resolutions = await close_rows_silently(deps, session, rule, [row for key, row in states.items() if is_over(key, row)])
+    resolutions = await close_rows_silently(
+        deps, session, rule, [row for key, row in states.items() if is_over(key, row)],
+        lambda row: "quiet" if in_scope(row) else "out_of_scope",
+    )
 
     tz, _ = resolve_digest_timezone(deps.settings)
     firing: list[FiringCandidate] = []

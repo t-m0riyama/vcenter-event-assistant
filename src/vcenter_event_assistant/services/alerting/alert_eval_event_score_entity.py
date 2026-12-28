@@ -135,6 +135,7 @@ async def evaluate_by_entity(
         resolutions = await close_rows_silently(
             deps, session, rule,
             [row for key, row in states.items() if row.vcenter_id is None or key not in units],
+            lambda row: "out_of_scope" if row.vcenter_id is None else "quiet",
         )
 
         # 最後に数えたイベントより新しいイベントがあるものだけ（Issue #698 と同じ基準）。

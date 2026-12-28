@@ -281,6 +281,8 @@ class TimelineEntry:
     end_utc: datetime | None = None
     merge_key: tuple[Any, ...] | None = None
     is_signal: bool = True
+    # ``top_entities`` に数えるか。まとめ先の付け替えなど、Webhook にだけ伝えた通知の行は数えない（Issue #576）。
+    counts_for_entity: bool = True
     ref: Mapping[str, Any] = field(default_factory=dict)
     # メトリクスの名前が無く、表示用に moid を入れたか。
     entity_name_is_fallback: bool = False
@@ -761,6 +763,8 @@ def top_entities(
     name_owners: dict[tuple[uuid.UUID, str], set[str]] = {}
     named_only: list[TimelineEntry] = []
     for entry in entries:
+        if not entry.counts_for_entity:
+            continue
         vid = entry.vcenter_id
         moid = entry.ref.get("entity_moid")
         name = entry.entity_name
@@ -2271,7 +2275,9 @@ def _alert_entry(
         vcenter_id=vcenter_id,
         # 再通知の間隔の中（``cooldown``）と上限で知らせなかった発火も、新しいイベントで起きた遷移なので兆候に数える。
         # 除くと、範囲が再発火から始まるとき、最初の兆候が後の項目にずれる（Issue #576 の計画書 2.2 の B2b）。
-        is_signal=row.state == "firing",
+        # まとめ先が変わったことを Webhook にだけ伝えた行は、新しく起きたことではないので除く（同 2.6）。
+        is_signal=row.state == "firing" and row.notify_reason != "webhook_only",
+        counts_for_entity=row.notify_reason != "webhook_only",
         ref=ref,
     )
 

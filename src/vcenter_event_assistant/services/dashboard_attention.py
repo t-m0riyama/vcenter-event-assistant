@@ -187,10 +187,11 @@ async def detected_patterns_last_24h(session: AsyncSession) -> DetectedPatterns:
 # 新しいアラートの知らせ（Issue #556）で一度に返す行の数。件数は total で別に数える。
 NEW_ALERT_ROWS_LIMIT = 20
 # 新しいアラートとして知らせる発火の行。再通知の間隔の中の再発火（``cooldown``）は、すでに知らせたアラートなので、メールと
-# 同じく知らせない（Issue #576 の計画書 2.6）。上限で送らなかった行（``rate_limit``）は、画面が唯一の知らせなので含める。
+# 同じく知らせない（Issue #576 の計画書 2.6）。まとめ先が変わったことを Webhook にだけ伝えた行（``webhook_only``）も除く。
+# 上限で送らなかった行（``rate_limit``）は、画面が唯一の知らせなので含める。普通の行は NULL なので、別に見る。
 _NEWS = (
     AlertHistory.state == "firing",
-    or_(AlertHistory.notify_reason.is_(None), AlertHistory.notify_reason != "cooldown"),
+    or_(AlertHistory.notify_reason.is_(None), AlertHistory.notify_reason.not_in(("cooldown", "webhook_only"))),
 )
 
 

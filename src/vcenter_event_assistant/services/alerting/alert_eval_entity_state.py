@@ -352,7 +352,7 @@ async def _evaluate(
         if key in units and _is_below_level(state, sensor_level)
         and (state.state == "pending" or units[key][1].judgement is not StateJudgement.MET)
     ]
-    resolutions = await close_rows_silently(deps, session, rule, gone)
+    resolutions = await close_rows_silently(deps, session, rule, gone, lambda _: "out_of_scope")
 
     for key, (unit, seen) in units.items():
         existing = states.get(key)

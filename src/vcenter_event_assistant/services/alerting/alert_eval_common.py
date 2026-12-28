@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Literal
@@ -149,8 +149,13 @@ class PendingAlertNotification:
     entity_name: str | None = None
     condition: str | None = None
     stage: str | None = None
-    # 履歴にだけ残し、送らない理由（``AlertHistory.notify_reason``）。None は普通の通知。
+    # 普通の通知ではない理由（``AlertHistory.notify_reason``）。None は普通の通知。``webhook_only`` だけは送る。
     notify_reason: str | None = None
+    # 送る先の名前（``email`` か、``webhook:`` を付けない Webhook の名前）。空なら、履歴だけを残す。
+    targets: tuple[str, ...] = ("email",)
+    # Webhook の本文の ``reason``（計画書 2.6）。回復は recovered・manual、通知なしの解消は quiet・out_of_scope・moved、
+    # 鍵が移った先の発火は moved。
+    reason: str | None = None
 
 
 # ``AlertState``・``AlertHistory``・``PendingAlertNotification`` が同じ名前で持つ、対象と条件（Issue #576 の PR B1a）。
@@ -192,9 +197,11 @@ class AlertEvaluationDeps:
         state: AlertState,
         extra_context: dict[str, Any],
         *,
+        targets: Iterable[str],
+        reason: str | None = None,
         notify_reason: str | None = None,
     ) -> None:
-        """通知をキューに積む（評価セッション commit 後に送る）。"""
+        """通知をキューに積む（評価セッション commit 後に送る）。``targets`` は送る先の名前。"""
         level = getattr(rule, "alert_level", None) or "warning"
         self._pending.append(
             PendingAlertNotification(
@@ -209,6 +216,8 @@ class AlertEvaluationDeps:
                 extra_context=extra_context,
                 **alert_target_values(state),
                 notify_reason=notify_reason,
+                targets=tuple(targets),
+                reason=reason,
             )
         )
 

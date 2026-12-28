@@ -9,7 +9,7 @@
 
 import logging
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TypeVar
@@ -37,11 +37,14 @@ from vcenter_event_assistant.services.alerting.alert_eval_common import (
     parse_event_pattern_context_key,
 )
 from vcenter_event_assistant.services.alerting.notify_rules import (
-    EMAIL_TARGET,
+    SilentReason,
     close_target_rows,
+    configured_webhooks,
     known_targets,
-    mark_notified,
     move_targets,
+    opened_targets,
+    queue_webhook_only,
+    rule_targets,
     silent_close_targets,
     write_assigned,
 )
@@ -75,12 +78,11 @@ def _should_notify(state: AlertState | AlertEventPatternUnit, now: datetime, coo
 
 def _judge(
     states: dict[str, _S], by_key: Mapping[str, list[PatternDetection]], create: Callable[[str], _S],
-    now: datetime, cooldown: int, resolvable: Callable[[str], bool], before_firing: Callable[[_S], None] | None = None,
+    now: datetime, cooldown: int, resolvable: Callable[[str], bool],
 ) -> tuple[list[str], int]:
     """ホストの鍵ごとに、発火・再通知・クールダウン中の吸収・無通知の解消を決め、通知する鍵と解消の数を返す。
 
     ``host`` と ``shared`` のルールが共有する。入力は評価の始めの ``states`` だけで、ほかの鍵の結果は読まない。
-    ``before_firing`` は、通知する鍵の状態を発火に変える直前に呼ぶ。
     """
     notified: list[str] = []
     for key, matches in by_key.items():
@@ -94,8 +96,6 @@ def _judge(
             if not _should_notify(state, now, cooldown):
                 state.fired_at = last_utc
                 continue
-        if before_firing is not None:
-            before_firing(state)
         state.state = "firing"
         state.fired_at = last_utc
         state.last_notified_at = now
@@ -267,36 +267,77 @@ def _is_host_key(key: str) -> bool:
     return parsed is not None and not parsed[1].startswith("@")
 
 
-class _Handover:
-    """発火中の単位が別の鍵の行へ移るとき、発火を知らせた先（``open_targets``）を引き継ぐ（計画書 2.6 の「鍵が移っただけのとき」）。
+@dataclass(frozen=True)
+class _WebhookOnly:
+    """メールには送らず、Webhook にだけ伝える行の変化（``row`` の今の状態）。"""
 
-    移ったことは知らせない。引き継がないと、移った先の行を手で解消したときに、発火を受け取ったメールへ回復が届かない。
-    行を変える前に作る（元の行は、行き先が 2 つ以上でも、変える前の値で渡す）。
+    row: AlertState
+    webhooks: list[str]
+    reason: SilentReason
+
+
+class _Openings:
+    """発火を知らせた先（``open_targets``）と、Webhook にだけ伝える変化を、評価の前後の差から決める（計画書 2.6）。
+
+    発火中の単位が別の鍵の行へ移るときは、開いている先を引き継ぐ（「鍵が移っただけのとき」）。変えるたびに登録せず、最後の
+    状態で 1 回だけ決める。同じ評価で、移った行を再通知するか解消することがあり、途中で登録すると、同じ Webhook に発火が
+    2 件届くか、発火を知らない鍵の解消が届く。行を変える前に作る。
     """
 
-    def __init__(self, states: Mapping[str, AlertState]) -> None:
-        self._before = {key: known_targets(row) for key, row in states.items()}
-        self._sources: set[str] = set()
+    def __init__(
+        self, deps: AlertEvaluationDeps, rule: AlertRule, states: Mapping[str, AlertState],
+        reason: Callable[[str], SilentReason],
+    ) -> None:
+        self._configured = configured_webhooks(deps)
+        self._told = opened_targets([], rule_targets(rule), configured=self._configured) or []
+        self._reason = reason
+        self._before = {key: (row.state == "firing", known_targets(row)) for key, row in states.items()}
+        self._moves: list[tuple[str | None, str]] = []
 
-    def move(self, source: str | None, key: str, row: AlertState) -> None:
-        """``source`` の行に写していた発火中の単位を、``key`` の行に写す。"""
-        if source == key:
-            return
-        # 元の行が無ければ、メールに知らせたものとして扱う（単位が発火したときは、必ず知らせている）。
-        opened = [EMAIL_TARGET] if source is None else self._before.get(source, [EMAIL_TARGET])
-        _, row.open_targets = move_targets(opened, row.open_targets or [], configured=())
-        if source is not None:
-            self._sources.add(source)
+    def move(self, source: str | None, key: str) -> None:
+        """``source`` の行に写していた発火中の単位を、``key`` の行に写した。"""
+        if source != key:
+            self._moves.append((source, key))
 
-    def close(self, states: Mapping[str, AlertState]) -> None:
-        """移った後に解消した元の行から、引き継いだ先を外す。"""
-        for key in self._sources:
-            if (row := states.get(key)) is not None and row.state == "resolved":
-                _, row.open_targets = silent_close_targets(self._before[key], configured=(), moved=True)
+    def settle(self, states: Mapping[str, AlertState], notified: Collection[str]) -> list[_WebhookOnly]:
+        """行の ``open_targets`` を書き、Webhook にだけ伝える変化を、発火・解消の順に返す。
+
+        ``notified`` は、普通の通知を送る行の鍵。その通知を送る先には、ここからは送らない。代入するだけで、問い合わせない。
+        """
+        arriving: defaultdict[str, list[str]] = defaultdict(list)
+        leaving: defaultdict[str, list[str]] = defaultdict(list)
+        for source, key in self._moves:
+            # 元の行が無ければ、ルールの通知先に知らせたものとして扱う（単位が発火したときは、必ず知らせている）。
+            _, opened = self._before.get(source or "", (True, self._told))
+            arriving[key] += [name for name in opened if name not in arriving[key]]
+            if source is not None:
+                leaving[source].append(key)
+        fired: list[_WebhookOnly] = []
+        closed: list[_WebhookOnly] = []
+        for key, row in states.items():
+            was_firing, before = self._before.get(key, (False, []))
+            if row.state == "firing" and (key in notified or key in arriving):
+                opened = opened_targets(before, self._told if key in notified else [], configured=self._configured)
+                webhooks, row.open_targets = move_targets(arriving.get(key), opened, configured=self._configured)
+                if webhooks:
+                    fired.append(_WebhookOnly(row, webhooks, "moved"))
+            elif row.state == "resolved" and (was_firing or key in leaving or key in arriving):
+                webhooks, remaining = silent_close_targets(before, configured=self._configured, moved=key in leaving)
+                # 移ってきて、同じ評価で解消した行。Webhook はこの鍵の発火を知らないので、メールだけを引き継ぐ。
+                row.open_targets = opened_targets(remaining, arriving.get(key, []), configured=())
+                if webhooks:
+                    closed.append(_WebhookOnly(row, webhooks, self._closed_reason(key, leaving.get(key, []), states)))
+        return fired + closed
+
+    def _closed_reason(self, key: str, successors: Sequence[str], states: Mapping[str, AlertState]) -> SilentReason:
+        """移った先も同じ評価で解消していれば、続きが無いので ``moved`` にしない。"""
+        if any(states[successor].state == "firing" for successor in successors):
+            return "moved"
+        return self._reason(successors[0] if successors else key)
 
 
 async def _restore_host_rows(
-    session: AsyncSession, rule: AlertRule, states: dict[str, AlertState], now: datetime,
+    session: AsyncSession, rule: AlertRule, states: dict[str, AlertState], now: datetime, openings: _Openings,
 ) -> tuple[int, set[str]]:
     """``shared`` から ``host`` に戻したルールの単位を、ホストの鍵の行に戻して消す（送り直さない）。
 
@@ -306,7 +347,7 @@ async def _restore_host_rows(
     """
     units = (await session.scalars(select(AlertEventPatternUnit).where(AlertEventPatternUnit.rule_id == rule.id))).all()
     # ここから ``write_assigned`` までは、代入するだけで、問い合わせも flush もしない。
-    handover, touched = _Handover(states), set[str]()
+    touched: set[str] = set()
     resolved = 0
     for key, row in states.items():
         if row.state == "firing" and not _is_host_key(key):
@@ -318,14 +359,13 @@ async def _restore_host_rows(
         if row is None:
             row = states[unit.context_key] = AlertState(rule_id=rule.id, context_key=unit.context_key)
         if unit.state == "firing":
-            handover.move(unit.group_key, unit.context_key, row)
+            openings.move(unit.group_key, unit.context_key)
         _copy_state(unit, row)
         row.resource_label = None
         # 守り。単位を消すので、手動の解消がその単位を引く行の版を進める。今は、手動の解消が行を先に書くので、これが
         # 無くても、解消した行を発火に戻すことも、消えた単位を書くことも起きない（結果を変えるテストは無い）。
         touched |= {key for key in (unit.context_key, unit.group_key) if key is not None}
         await session.delete(unit)
-    handover.close(states)
     return resolved, touched
 
 
@@ -391,11 +431,14 @@ def _targets(
 
 def _map_rows(
     rule: AlertRule, states: dict[str, AlertState], units: dict[str, AlertEventPatternUnit],
-    owner: dict[str, str], now: datetime, resolvable: Callable[[str], bool], notified_units: set[str],
+    owner: dict[str, str], now: datetime, resolvable: Callable[[str], bool], continuing: Collection[str],
+    openings: _Openings,
 ) -> dict[str, list[AlertEventPatternUnit]]:
-    """単位の状態を ``alert_states`` の行に写す（送らない）。鍵ごとに、写した単位を返す。"""
+    """単位の状態を ``alert_states`` の行に写す（送らない）。鍵ごとに、写した単位を返す。
+
+    ``continuing`` は、この評価の前から発火していた単位（新しく発火した単位は、鍵が違っても移動ではない）。
+    """
     assigned: defaultdict[str, list[AlertEventPatternUnit]] = defaultdict(list)
-    handover = _Handover(states)
     # 書き換える前の鍵。発火中の単位が、どの行から移ってきたかが分かる。
     sources = {unit_key: units[unit_key].group_key for unit_key in owner}
     for unit_key, key in owner.items():
@@ -411,10 +454,9 @@ def _map_rows(
             continue
         if row is None:
             row = states[key] = AlertState(rule_id=rule.id, context_key=key)
-        if any(unit.context_key in notified_units for unit in firing):
-            mark_notified(row)
         for unit in firing:
-            handover.move(sources[unit.context_key], key, row)
+            if unit.context_key in continuing:
+                openings.move(sources[unit.context_key], key)
         notified = [as_utc(unit.last_notified_at) for unit in firing if unit.last_notified_at is not None]
         fired_at = max(as_utc(unit.fired_at) for unit in firing)
         # 発火中の行の fired_at は減らさない（単位が抜けても、概要の並び〔fired_at の新しい順〕が戻らない）。
@@ -428,7 +470,6 @@ def _map_rows(
         if row.state == "firing" and key not in assigned and resolvable(key):
             row.state = "resolved"
             row.resolved_at = now
-    handover.close(states)
     return assigned
 
 
@@ -473,6 +514,11 @@ async def evaluate_event_pattern_rule(
                 return False
             return parsed[2] in evaluated or bool(requested and parsed[2] not in requested)
 
+        def closed_reason(key: str) -> SilentReason:
+            parsed = parse_event_pattern_context_key(key)
+            known = parsed is not None and parsed[2] in selected
+            return "quiet" if known and (grouping == "shared" or _is_host_key(key)) else "out_of_scope"
+
         by_key: defaultdict[str, list[PatternDetection]] = defaultdict(list)
         for detection in detections:
             key = event_pattern_context_key(detection.vcenter_id, detection.entity_moid, detection.pattern.id)
@@ -483,33 +529,40 @@ async def evaluate_event_pattern_rule(
             for state in await session.scalars(select(AlertState).where(AlertState.rule_id == rule.id))
         }
         closed = await close_target_rows(deps, session, rule, states)
+        openings = _Openings(deps, rule, states, closed_reason)
         if grouping == "shared":
             firings, resolutions = await _evaluate_shared(
-                deps, session, rule, states, by_key, detections, now, cooldown, resolvable,
+                deps, session, rule, states, by_key, detections, now, cooldown, resolvable, openings,
             )
             await deps.persist_pending(session)
             return firings, resolutions + closed
 
-        restored, touched = await _restore_host_rows(session, rule, states, now)
+        restored, touched = await _restore_host_rows(session, rule, states, now, openings)
         notified, resolutions = _judge(
             states, by_key, lambda key: AlertState(rule_id=rule.id, context_key=key), now, cooldown, resolvable,
-            mark_notified,
         )
+        changes = openings.settle(states, set(notified))
         _clear_reused_rows(states)
         await write_assigned(session, states.values(), touched=touched)
-        if notified:
-            notifications = [(states[key], max(by_key[key], key=lambda match: match.last_utc)) for key in notified]
+        moved = [change.row.context_key for change in changes if change.row.context_key in by_key]
+        shown = list(dict.fromkeys([*notified, *moved]))
+        contexts: dict[str, dict[str, str]] = {}
+        if shown:
+            notifications = [(states[key], max(by_key[key], key=lambda match: match.last_utc)) for key in shown]
             vcenter_ids = {detection.vcenter_id for _, detection in notifications}
             rows = await session.execute(select(VCenter.id, VCenter.name).where(VCenter.id.in_(vcenter_ids)))
             names = {row.id: row.name for row in rows}
-            entities = await resolve_event_pattern_entities(session, notified)
+            entities = await resolve_event_pattern_entities(session, shown)
             for state, detection in notifications:
                 entity = entities.get((detection.vcenter_id, detection.entity_moid))
                 entity_name = entity.name if entity else detection.entity_name
                 details = _details(
                     detection, names.get(detection.vcenter_id), entity_name, by_key[state.context_key],
                 )
-                deps.queue_notify(rule, state, {"details": details})
+                contexts[state.context_key] = {"details": details}
+        for key in notified:
+            deps.queue_notify(rule, states[key], contexts[key], targets=rule_targets(rule))
+        await _queue_changes(deps, session, rule, changes, contexts)
         await deps.persist_pending(session)
 
     return len(notified), resolutions + restored + closed
@@ -518,7 +571,7 @@ async def evaluate_event_pattern_rule(
 async def _evaluate_shared(
     deps: AlertEvaluationDeps, session: AsyncSession, rule: AlertRule, states: dict[str, AlertState],
     by_key: Mapping[str, list[PatternDetection]], detections: list[PatternDetection],
-    now: datetime, cooldown: int, resolvable: Callable[[str], bool],
+    now: datetime, cooldown: int, resolvable: Callable[[str], bool], openings: _Openings,
 ) -> tuple[int, int]:
     """単位ごとに host のルールと同じ判定をし、通知する単位を、写した鍵ごとに 1 通に束ねる。"""
     # 読み取りが例外でも、まとめ方が粗くなるだけで、ホストごとの判定で通知する（データストアの名前は読まない）。
@@ -532,11 +585,14 @@ async def _evaluate_shared(
         session.add(unit)
         return unit
 
+    continuing = {key for key, unit in units.items() if unit.state == "firing"}
     notified, resolutions = _judge(units, by_key, new_unit, now, cooldown, resolvable)
     targets, owner = _targets(detections, relations)
     before = {key: unit.group_key for key, unit in units.items()}
     done = set(notified)
-    assigned = _map_rows(rule, states, units, owner, now, resolvable, done)
+    assigned = _map_rows(rule, states, units, owner, now, resolvable, continuing, openings)
+    sends = [key for key, members in assigned.items() if any(unit.context_key in done for unit in members)]
+    changes = openings.settle(states, sends)
     _clear_reused_rows(states)
     for key, target in targets.items():
         if target.scope is not None and key in states:
@@ -548,20 +604,23 @@ async def _evaluate_shared(
     }
     await write_assigned(session, states.values(), touched=touched)
 
-    sends = [key for key, members in assigned.items() if any(unit.context_key in done for unit in members)]
-    if not sends:
+    # 普通の通知と、Webhook にだけ伝える発火が、同じ行に付くことがある。
+    shown = list(dict.fromkeys([*sends, *(change.row.context_key for change in changes if change.row.state == "firing")]))
+    contexts: dict[str, dict[str, str]] = {}
+    if not shown:
+        await _queue_changes(deps, session, rule, changes, contexts)
         return 0, resolutions
-    vcenter_ids = {targets[key].members[0].vcenter_id for key in sends}
+    vcenter_ids = {targets[key].members[0].vcenter_id for key in shown}
     rows = await session.execute(select(VCenter.id, VCenter.name).where(VCenter.id.in_(vcenter_ids)))
     names = {row.id: row.name for row in rows}
-    entity_keys = list(sends) + [
+    entity_keys = shown + [
         event_pattern_context_key(m.vcenter_id, m.entity_moid, m.pattern.id)
-        for key in sends if targets[key].scope is not None for m in targets[key].members
+        for key in shown if targets[key].scope is not None for m in targets[key].members
     ]
     entities = await resolve_event_pattern_entities(session, entity_keys)
     stale_after = timedelta(seconds=2 * deps.settings.inventory_sync_interval_seconds)
-    for key in sends:
-        state, target = states[key], targets[key]
+    for key in shown:
+        target = targets[key]
         vcenter_name = names.get(target.members[0].vcenter_id)
         if target.scope is not None:
             label = _resource_label(target, relations)
@@ -573,11 +632,39 @@ async def _evaluate_shared(
                 target, label, vcenter_name, entities, relations, stale_after,
                 deps.settings.alert_event_eval_lookback_hours, notified_hosts,
             )
-            deps.queue_notify(rule, state, {"details": details, "resource_label": label})
+            contexts[key] = {"details": details, "resource_label": label}
             continue
         # まとまらない単位は、host のルールと同じ本文（そのホストの範囲の検知すべて）。
         detection = max(by_key[key], key=lambda match: match.last_utc)
         entity = entities.get((detection.vcenter_id, detection.entity_moid))
         entity_name = entity.name if entity else detection.entity_name
-        deps.queue_notify(rule, state, {"details": _details(detection, vcenter_name, entity_name, by_key[key])})
+        contexts[key] = {"details": _details(detection, vcenter_name, entity_name, by_key[key])}
+    for key in sends:
+        deps.queue_notify(rule, states[key], contexts[key], targets=rule_targets(rule))
+    await _queue_changes(deps, session, rule, changes, contexts)
     return len(sends), resolutions
+
+
+async def _queue_changes(
+    deps: AlertEvaluationDeps, session: AsyncSession, rule: AlertRule, changes: Sequence[_WebhookOnly],
+    contexts: Mapping[str, Mapping[str, str]],
+) -> None:
+    """``changes`` を Webhook にだけ伝える。移った先の発火には、普通の通知と同じ本文（``contexts``）を付ける。"""
+    others = [change.row.context_key for change in changes if change.row.context_key not in contexts]
+    entities = await resolve_event_pattern_entities(session, others) if others else {}
+    for change in changes:
+        key = change.row.context_key
+        if (context := contexts.get(key)) is not None:
+            lines = [context["details"]]
+        else:
+            # 解消した行と、打ち切りで今の検知が無い行。
+            lines = []
+            if (parsed := parse_event_pattern_context_key(key)) is not None:
+                vcenter_id, moid, pattern_id = parsed
+                title = next((pattern.title for pattern in BUILTIN_PATTERNS if pattern.id == pattern_id), pattern_id)
+                entity = entities.get((vcenter_id, moid))
+                name = f"{entity.name} ({moid})" if entity is not None and entity.name else moid
+                lines = [f"パターン: {title}", f"対象: {change.row.resource_label or name}"]
+        queue_webhook_only(
+            deps, rule, change.row, change.webhooks, reason=change.reason, lines=lines, extra_context=context,
+        )

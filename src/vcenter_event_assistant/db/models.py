@@ -1035,7 +1035,7 @@ class AlertRule(Base):
     alert_level: Mapped[str] = mapped_column(String(32), nullable=False, default="warning", index=True)
     config: Mapped[dict] = mapped_column(JSON, default=dict)
     # 通知先（``email`` と ``webhook:名前``）。NULL はメールだけ、[] は「送らない」（Issue #576 の計画書 2.5）。
-    # 保存するだけで、評価はまだ読まない（PR E3b から）。
+    # 評価は ``notify_rules.rule_targets()`` で読む。
     notify_targets: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     revision: Mapped[uuid.UUID] = mapped_column(Uuid(), default=uuid.uuid4)
     created_at: Mapped[datetime] = mapped_column(
@@ -1207,7 +1207,7 @@ class AlertHistory(Base):
             ctx.get_current_parameters().get("notified_at") or datetime.now(timezone.utc)
         ),
     )
-    # email / mock / none。配送が 2 つ以上なら multiple（計画書 2.5「履歴のまとめ」。今の本体は 1 つしか作らない）。
+    # email / mock / none。webhook もある。配送が 2 つ以上なら multiple（計画書 2.5「履歴のまとめ」）。
     channel: Mapped[str] = mapped_column(String(64))
     success: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -1242,7 +1242,8 @@ class AlertHistory(Base):
 class AlertDelivery(Base):
     """1 件の通知（履歴の行）を、1 つの通知先へ送る配送（Issue #576 の計画書 2.5）。結果が決まった後も残る。
 
-    知らせなかった履歴（``notify_reason``）と、表を作る前に終わった履歴には無い。
+    知らせなかった履歴（``webhook_only`` のほかの ``notify_reason`` と、通知先が空のルール）と、表を作る前に終わった履歴には
+    無い。
     """
 
     __tablename__ = "alert_deliveries"

@@ -1783,8 +1783,8 @@ async def test_evaluation_is_deferred_when_a_manual_resolution_commits_first(set
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("grouping", ["host", "shared"])
-async def test_refiring_after_a_manual_resolution_opens_the_mail_again(settings, monkeypatch, grouping) -> None:
-    """2 台を知らせて手で解消した後、1 台だけが再発火する。知らせた先は、行を発火に変える前に足す。"""
+async def test_refiring_after_a_manual_resolution_reads_the_row_before_the_change(settings, grouping) -> None:
+    """2 台を知らせて手で解消した後、1 台だけが再発火する。NULL の残った行は、発火に変える前の状態で読む。"""
     world = await _world(settings, grouping=grouping)
     for host in (_A, _B):
         await world.pdl(host, 10)
@@ -1793,19 +1793,13 @@ async def test_refiring_after_a_manual_resolution_opens_the_mail_again(settings,
         await world.resolve(middle)
     await world.drop_events(_A, _B)
     await world.pdl(_A, 1)
-    seen: list[str | None] = []
-    original = alert_eval_event_pattern.mark_notified
-
-    def record(row: AlertState) -> None:
-        seen.append(row.state)
-        original(row)
-
-    monkeypatch.setattr(alert_eval_event_pattern, "mark_notified", record)
+    async with session_scope(settings=settings) as session:
+        await session.execute(update(AlertState).values(open_targets=None))
+        await session.execute(update(AlertRule).values(notify_targets=["webhook:gone"]))
     assert await world.evaluate() == 1
-    # まとめるルールでは、ホストの鍵の行はここで初めて作る。
-    assert seen == ([None] if grouping == "shared" else ["resolved"])
     closed = _C1 if grouping == "shared" else _B
-    assert await _opened(world) == {_A: ("firing", ["email"]), closed: ("resolved", [])}
+    # 設定に無い名前なので、どこにも開かない。発火に変えた後に NULL を読むと、メールに知らせたことになる。
+    assert await _opened(world) == {_A: ("firing", []), closed: ("resolved", None)}
 
 
 @pytest.mark.asyncio

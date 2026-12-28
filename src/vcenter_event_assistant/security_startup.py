@@ -8,7 +8,7 @@ from pathlib import Path
 
 from sqlalchemy import Integer, cast, select
 
-from vcenter_event_assistant.db.models import VCenter
+from vcenter_event_assistant.db.models import AlertRule, VCenter
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.alerting.notification.webhook_channel import webhook_ssl_context
 from vcenter_event_assistant.services.alerting.notification.webhook_config import (
@@ -17,6 +17,7 @@ from vcenter_event_assistant.services.alerting.notification.webhook_config impor
     is_development_only_url,
     load_webhook_targets,
 )
+from vcenter_event_assistant.services.alerting.notify_rules import EMAIL_TARGET
 from vcenter_event_assistant.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,23 @@ async def warn_invalid_vcenter_transports(settings: Settings) -> None:
                 identifier,
                 enabled,
             )
+
+
+async def warn_rules_without_email(settings: Settings) -> None:
+    """メールの届かないルール（通知先に ``email`` が無い）の数を、1 行で案内する（Issue #576 の PR E3b）。
+
+    通知先は、効かない間に保存されていることがある。名前は書かず、件数だけにする。無効のルールも数える。
+    """
+    async with session_scope(settings=settings) as session:
+        saved = (await session.scalars(select(AlertRule.notify_targets).where(AlertRule.notify_targets.is_not(None)))).all()
+    unsent = sum(targets == [] for targets in saved)
+    webhook_only = sum(bool(targets) and EMAIL_TARGET not in targets for targets in saved)
+    if unsent or webhook_only:
+        logger.warning(
+            "Alert rules whose notify_targets do not include email: webhook_only=%d empty=%d. "
+            "They send no mail; empty ones notify nobody. Check GET /api/alerts/rules if this is not intended.",
+            webhook_only, unsent,
+        )
 
 
 def passwords_may_be_stored(settings: Settings) -> bool:

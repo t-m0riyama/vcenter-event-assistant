@@ -13,7 +13,11 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, UUID4, model_
 from vcenter_event_assistant.services.alerting.alert_eval_common import EVENT_PATTERN_GROUPINGS
 from vcenter_event_assistant.services.alerting.alert_eval_event_score_config import EVENT_SCORE_KEY_BY
 from vcenter_event_assistant.services.alerting.metric_run import MAX_DURATION_MINUTES, METRIC_DURATION_KEYS
-from vcenter_event_assistant.services.alerting.notification.webhook_config import is_webhook_name
+from vcenter_event_assistant.services.alerting.notification.webhook_config import (
+    WEBHOOK_NOTIFY_PREFIX,
+    WebhookFormat,
+    is_webhook_name,
+)
 from vcenter_event_assistant.services.entity_state_judgement import (
     EXPIRY_CONDITIONS,
     MAX_EXPIRY_DAYS,
@@ -38,7 +42,6 @@ MAX_EXCLUDED_EVENT_TYPE_CHARS = 512
 
 # 通知先の一覧（Issue #576 の計画書 2.5）。メールと、``webhook:`` に ``ALERT_WEBHOOKS`` の名前を続けたもの。
 EMAIL_NOTIFY_TARGET = "email"
-WEBHOOK_NOTIFY_PREFIX = "webhook:"
 # 設定の送り先は 10 件まで。設定から消えた名前も残せるように、余らせる。
 MAX_NOTIFY_TARGETS = 20
 
@@ -55,11 +58,19 @@ def _validate_notify_targets(targets: list[str]) -> list[str]:
 
 
 NotifyTargets = Annotated[list[str], AfterValidator(_validate_notify_targets)]
-# OpenAPI に出る説明。PR E3b で「まだ使われない」を外す。
+# OpenAPI に出る説明。
 _NOTIFY_TARGETS_DESCRIPTION = (
-    "通知先の一覧（`email` と `webhook:名前`）。null はメールだけ、[] は送らない。"
-    "**保存するだけで、まだ使われない。** どの値でもメールだけに送る。Webhook を送る版に上げると、保存した値が効き始める。"
+    "通知先の一覧（`email` と `webhook:名前`。名前は `GET /api/alerts/webhooks`）。null はメールだけ、[] は送らない"
+    "（通知履歴とスナップショットは残す）。`email` を含まない一覧では、発火のメールは届かない。サーバーの設定に無い名前には送らず、"
+    "通知履歴に `skipped` と残す。回復は、発火を知らせた先へ送る（変えた後の一覧ではない）。"
 )
+
+
+class AlertWebhookRead(BaseModel):
+    """``ALERT_WEBHOOKS`` にある送り先。URL・``secret``・``authorization`` は返さない。"""
+
+    name: str = Field(description="ルールの `notify_targets` には、`webhook:` を付けて入れる")
+    format: WebhookFormat
 
 
 class AlertRuleCreate(BaseModel):

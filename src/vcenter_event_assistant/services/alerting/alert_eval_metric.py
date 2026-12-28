@@ -32,7 +32,9 @@ from vcenter_event_assistant.services.alerting.metric_run import (
 )
 from vcenter_event_assistant.services.alerting.notify_rules import (
     close_target_rows,
+    known_targets,
     mark_notified,
+    queue_closing,
     stale_already_notified,
     write_assigned,
 )
@@ -241,10 +243,10 @@ async def evaluate_metric_threshold_rule(
                         context_key=context_key,
                         fired_at=sample.sampled_at,
                     )
-                    mark_notified(notify_state)
+                    targets = mark_notified(deps, rule, notify_state)
                     states[context_key] = notify_state
                 else:
-                    mark_notified(current)
+                    targets = mark_notified(deps, rule, current)
                     current.state = "firing"
                     current.fired_at = sample.sampled_at
                     current.resolved_at = None
@@ -259,13 +261,16 @@ async def evaluate_metric_threshold_rule(
                             f"(threshold: {threshold}) on {sample.entity_name}{_duration_text(run)}"
                         ),
                     },
+                    targets=targets,
                 )
                 firings += 1
             elif action == "resolve" and current:
+                recipients = known_targets(current)
                 current.state = "resolved"
                 current.resolved_at = sample.sampled_at
                 current.open_targets = []
-                deps.queue_notify(
+                queue_closing(
+                    deps,
                     rule,
                     current,
                     {
@@ -274,6 +279,7 @@ async def evaluate_metric_threshold_rule(
                             f"(threshold: {threshold}) on {sample.entity_name}{_duration_text(run)}"
                         ),
                     },
+                    recipients,
                 )
                 resolutions += 1
             elif action == "resume" and current:
@@ -286,7 +292,8 @@ async def evaluate_metric_threshold_rule(
             current.resolved_at = None
             if context_key in already_notified:
                 continue
-            deps.queue_notify(
+            queue_closing(
+                deps,
                 rule,
                 current,
                 {
@@ -296,6 +303,7 @@ async def evaluate_metric_threshold_rule(
                         "evaluation paused."
                     ),
                 },
+                known_targets(current),
             )
 
         await write_assigned(session, states.values())

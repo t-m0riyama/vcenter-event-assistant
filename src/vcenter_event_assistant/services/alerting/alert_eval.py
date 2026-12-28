@@ -43,6 +43,7 @@ from vcenter_event_assistant.services.alerting.notification_outbox import (
 )
 from vcenter_event_assistant.services.alerting.notify_rules import (
     AlertStateChanged,
+    known_targets,
     register_closing,
     retry_if_changed,
     write_state,
@@ -75,7 +76,9 @@ def _pending_from_notify_args(
     rule: AlertRule,
     state: AlertState,
     extra_context: dict[str, Any],
+    targets: list[str],
 ) -> PendingAlertNotification:
+    """手動の解消の通知。``targets`` が空なら、送らずに履歴だけを残す。"""
     level = getattr(rule, "alert_level", None) or "warning"
     return PendingAlertNotification(
         rule_id=rule.id,
@@ -88,6 +91,9 @@ def _pending_from_notify_args(
         resolved_at=state.resolved_at,
         extra_context=extra_context,
         **alert_target_values(state),
+        targets=tuple(targets),
+        notify_reason=None if targets else "not_opened",
+        reason="manual",
     )
 
 
@@ -187,11 +193,12 @@ class AlertEvaluator:
                 deps = AlertEvaluationDeps(settings=self._settings, enqueue=self._enqueue_notification)
                 await register_closing(
                     deps, session, rule, state, to="resolved",
-                    extra_context={"details": f"Alert manually resolved for: {target or context_key}"},
+                    extra_context={"details": f"Alert manually resolved for: {target or context_key}"}, reason="manual",
                 )
                 return
 
             now = datetime.now(timezone.utc)
+            recipients = known_targets(state)
             # 行を先に、単位を後に変える（評価と同じ順。``write_assigned``）。
             await write_state(session, state, {"state": "resolved", "resolved_at": now, "open_targets": []})
             # まとめるルール（Issue #573 の PR F2）では、この行に写した発火中の単位をすべて解消する。host の
@@ -220,6 +227,7 @@ class AlertEvaluator:
                         f"Alert manually resolved for {target}: {context_key}"
                     ),
                 },
+                recipients,
             )
             # 共通の対象の鍵（Issue #573 の PR F）では、鍵に加えて「クラスタ cl01」のような表記を本文に出す。
             # ホストの鍵とほかの種別では、本文も保存する内容も今までと同じ。
