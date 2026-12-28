@@ -102,6 +102,7 @@ vCenter の接続情報を登録・編集・管理します。
 - **除く種別は、欄の文字のまま下書きに持つ**（`alertRuleBaseline.ts`）。配列で持つと、改行を打った直後の空の行が消えて、次の行を書けない。下書きに残すかは文字で、変更の判定・読み直しとの照合・送信は、空白・空の行・重複・順序を除いた種別で比べる。
 - **加える前の候補の欄の文字も、パネルが持つ**（`AlertRulesPanel.tsx` の `newCandidate`・`rowCandidates`）。部品の中だけに持つと、残したまま保存したことに気づけない。残っていたら保存を止める。
 - **状態と期限の条件の名前**は `src/alerts/stateConditions.ts` が正本。通知の本文の `_LABELS`（`alert_eval_entity_state.py`）と揃える（Python のテストで比べる）。アラートの行の `condition` は `alertConditionText()` で出す（イベントスコアの行ではイベントの種別なので、そのまま返る）。
+- **通知先は `null` と `['email']` を区別する**（`alertRuleTargets.ts`、Issue #576 の E4）。`config` ではなくルールの欄で、触ったときだけ送る。選んで元に戻したら、保存してある値そのもの（未設定なら `null`）に戻す（`toggleTarget()`）。`GET /api/alerts/webhooks` に無い名前も選択肢に残し、「設定に無い」と書くのは、送り先を読めたときだけにする。
 - `.hint` の余白と色は `App.css` が後から読まれて勝つ。パネルの CSS で変えるときは、包みのクラスを添える（`.alert-rule-key-by .hint`）。
 
 ![設定のアラート](../images/settings-alerts.png)

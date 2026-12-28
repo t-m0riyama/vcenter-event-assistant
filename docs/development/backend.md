@@ -94,7 +94,7 @@
 - `GET/POST/PATCH/DELETE /api/alerts/rules`
 - `POST /api/alerts/rules/import`
 - `GET /api/alerts/webhooks`（通知先に選べる Webhook の名前と形。viewer 以上。URL と鍵は返さない）
-- `GET /api/alerts/history`
+- `GET /api/alerts/history`（通知先ごとの結果は、行の `deliveries`。[配送の表](#対象と通知の規則の列)）
 - `POST /api/alerts/history/bulk-delete`（管理者。本文 `{"ids":[...]}`、最大 200 件。存在しない ID は無視し、削除件数を返す）
 - `DELETE /api/alerts/history/{history_id}`（管理者）
 - `POST /api/alerts/states/resolve`（イベントスコア型・障害パターン型。対象を列に持つ行で、評価との重なりに 3 回続けて負けたら `409` と `X-VEA-Error-Code: alert_state_changed`）
@@ -170,6 +170,8 @@
   - 配送を書くトランザクションの中で、履歴の行を 2 回 UPDATE しない。PostgreSQL では 2 回目に外部キーの確認が走ってルールの行の錠を取り、ルールの削除とデッドロックする。
   - 保持期間の削除（`purge_old_alert_history()`）は、まとめが終わった値でも、送信待ちの行が残る履歴を消さない。
   - `alert_uid`・`sequence` は、登録したときの `alert_states` の `alert_uid` と `notify_seq`。API には出さない。
+  - `GET /api/alerts/history` の行の `deliveries`（PR E4）は、`read_history_deliveries()` がページの ID で 1 本だけ引く。返すのは `channel`・`destination`・`status`・`deadline_exceeded`・`attempt_count`・`next_attempt_at`・`error_message`。`AlertDeliveryRead` に URL・鍵・宛先を足さない。
+  - `deadline_exceeded` は、再送の期限で打ち切ったか。列は無く、`notification_outbox.deadline_exceeded()` が、同じファイルの `_expired_reason()` の書いた理由（配送 1 つの分）で決める。回数では決められない（1 回も試みずに期限が来ることも、1 回目で再送しない失敗になることもある）。履歴のまとめの `error_message` は通知先の名前が先に付くので、読む側で文を調べない。
 - **ルールの通知先**（PR E3a、移行 `a576e3a4b5c6`）: `alert_rules.notify_targets`。`email` と `webhook:名前` の一覧で、NULL はメールだけ、`[]` は「送らない」。読むのは `notify_rules.rule_targets()` だけで、ここで `webhook:` を外す（`open_targets` と配送の `destination` には付けない）。
   - `GET /api/alerts/webhooks`（ルールの一覧と同じ、読むだけの権限）は、設定にある送り先の `name` と `format` だけを返す。`AlertWebhookRead` に URL・`secret`・`authorization` を足さない。
   - メールを含まないルールの数は、起動のときに `warn_rules_without_email()` が 1 行で警告する。
