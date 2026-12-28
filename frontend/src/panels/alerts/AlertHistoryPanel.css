@@ -209,7 +209,7 @@
 }
 
 /* 状態の印の補足（Webhook にだけ伝えた変化）。色の無い印と組で使う。 */
-.state-badge:not(.firing, .resolved, .stale) {
+.state-badge--webhook-only {
   background: var(--color-gray-100);
   color: var(--color-text-secondary);
 }
