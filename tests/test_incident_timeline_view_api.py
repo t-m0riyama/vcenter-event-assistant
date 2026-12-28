@@ -798,7 +798,7 @@ async def test_firing_told_only_to_webhooks_is_not_a_signal(client: AsyncClient)
 
 @pytest.mark.asyncio
 async def test_top_entities_ignore_rows_told_only_to_webhooks(client: AsyncClient) -> None:
-    """まとめ先の付け替えは、発火も解消も「上位の対象」に数えない。普通の行（NULL）と、上限で送らなかった行は数える。"""
+    """まとめ先の付け替えは、発火も解消も「影響の大きい対象」に数えない。普通の行（NULL）と、上限で送らなかった行は数える。"""
     vid = await _vcenter()
     async with session_scope() as session:
         rule = AlertRule(name="r", rule_type="event_score", alert_level="critical", config={"key_by": "entity"})

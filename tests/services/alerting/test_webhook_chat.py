@@ -103,7 +103,7 @@ def test_default_has_no_target_and_missing_values_are_left_out(name: str) -> Non
     ("state", "reason", "heading"),
     [
         ("firing", None, "発火"), ("resolved", "recovered", "回復"), ("resolved", "manual", "手動で解消"),
-        ("resolved", "quiet", "解消（条件に当たる発生なし）"), ("resolved", "out_of_scope", "解消（対象から外れた）"),
+        ("resolved", "quiet", "解消（回復は未確認）"), ("resolved", "out_of_scope", "解消（対象から外れた）"),
         ("resolved", "moved", "解消（まとめ先が変わった）"), ("firing", "moved", "継続中（まとめ先が変わった）"),
         ("stale", None, "データが途切れた"), ("resolved", None, "解消"), ("resolved", "later-added", "解消"),
     ],

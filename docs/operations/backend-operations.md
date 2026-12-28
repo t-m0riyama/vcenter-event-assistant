@@ -465,10 +465,10 @@ TLS:
 - **上げる前に、保存済みの通知先を確かめる。** 0.2.0 の後の開発中の版で保存した `notify_targets` は、この版に上げた時点から効く。`GET /api/alerts/rules` で、`notify_targets` が `null` でなく `email` を含まないルールを探し、メールを受け取り続けるなら `null` に戻すか `email` を足す。0.2.0 から直接上げるときは、保存された値が無いので要らない。
 - `email` を含まないルールがあると、起動のときに `Alert rules whose notify_targets do not include email: webhook_only=… empty=…` の警告を 1 行出す（件数だけ。無効のルールも数える）。意図した設定なら、そのままでよい。
 - `ALERT_WEBHOOKS` に無い名前の分は送らず、通知履歴に「送り先 … が ALERT_WEBHOOKS にありません」と残す（未送信。メールへは切り替えない）。
-- **前に知らせた先。** 通知先を変えても、回復は、発火を知らせた先へ送る。`email` を外した後（`[]` を含む）でも、前にメールで知らせたアラートの回復か手動の解消のメールが 1 通届くことがある。
+- **前に知らせた先。** 通知先を変えても、`stale`・回復・手動の解消は、発火を知らせた先へ送る。前にメールで知らせたアラートの **データ古い**・回復・手動の解消のメールは、`email` を外した後（`[]` を含む）でも届くことがある。
 - **テンプレートの誤りは、Webhook も止める。** `ALERT_TEMPLATE_*_PATH` のテンプレートを描画できないと、件名と本文を共有するので、`include_details: false` の送り先も含めて、その通知の全部が `failed` になる（再送しない）。
 - 今の種類のルール（メトリクス・種別ごとのイベントスコア・障害パターン）には、件数の上限が無い。100 台が一度に発火して戻れば、発火と回復で 200 件を送る。
-- **メールに無い通知が Webhook には届く。** 条件に当たる新しい発生を確かめられなくなった・ルールの対象から外れた・障害パターンのまとめ先が変わった、のどれかで画面のアラートが閉じるとき、メールは今までどおり送らず、Webhook にだけ `resolved` を送る（受け側に開いたまま残さないため）。JSON の `reason` は順に `quiet`・`out_of_scope`・`moved` で、回復は `recovered`、手での解消は `manual`。`moved` の `resolved` と `firing` は、**対になるとは限らない**（片方だけのことも、まとめ先の `firing` が `reason` の無い普通の発火のこともある）。受け側では、アラートごとに `alert_uid` で開閉する。通知履歴の理由は「メールには送らず、Webhook だけに伝えます」。
+- **メールに無い通知が Webhook には届く。** 条件に当たる新しい発生を確かめられなくなった・ルールの対象から外れた・障害パターンのまとめ先が変わった、のどれかで画面のアラートが閉じるとき、メールは今までどおり送らず、Webhook にだけ `resolved` を送る（受け側に開いたまま残さないため）。JSON の `reason` は順に `quiet`・`out_of_scope`・`moved` で、回復は `recovered`、手での解消は `manual`。`moved` の `resolved` と `firing` は、**対になるとは限らない**（片方だけのことも、まとめ先の `firing` が `reason` の無い普通の発火のこともある）。受け側では、アラートごとに `alert_uid` で開閉する。同じ `alert_uid` では、受け取った `resolved`・`firing` のうち最も大きい `sequence` より小さいものは捨てる（遅れて届いた古い通知。`stale` の番号は比べない）。通知履歴の理由は「メールには送らず、Webhook だけに伝えます」。
 
 | 環境変数 | 内容 |
 |---|---|
@@ -529,6 +529,7 @@ APP_PUBLIC_URL=https://vea.example.com
 - 遅い送り先は、1 回に 30 秒で区切る（始めた 1 件は終わらせるので、最長で約 40 秒。DB の処理が詰まっていないとき）。その間は次の回が始まらないので、**ほかの送り先の新しい通知もその分だけ遅れ**、`maximum number of running instances reached` の警告が出る。Slack は 1 秒に 1 件なので、20 件たまると正常でも約 20 秒かかり、同じことが起きる。メールは遅れない。
 - 同じアラートのより新しい発火か回復をすでに届けていれば、古い通知の再送は省く（`skipped`、理由「追い越された」）。新しい側の履歴を消すと、省けない。
 - `ALERT_WEBHOOKS` から消した（名前を変えた）送り先の、送信待ちの通知は `skipped` で終わる。送信待ちが残っている間は、名前を変えない。大文字と小文字も区別する。
+- **限界: Webhook だけに送るルールでは、自動のスナップショットと発火時の材料が遅れるか、作られないことがある。** 通知先に `email` が無いか SMTP が未設定で、Webhook が送信待ちのとき、どちらも最初の送信を試みるときに作る。受け側が止まっているか、頻度の上限で待っていると、2 件目からは試みるまで作られず、再送の期限（`ALERT_RETRY_TTL_SECONDS`）を過ぎた分は作られない。材料は、発火から `ALERT_EVIDENCE_DEADLINE_HOURS`（既定 6 時間）を過ぎると失敗になる。確実に残したいルールでは、SMTP を設定し、通知先に `email` を入れる。
 - 本文は登録したときのまま送る。`include_details` を `false` に変えても、送信待ちの分には効かない。
 - アプリの停止は、送信中の Webhook を待たずに取り消す。送信待ちは残り、起動した後、再送の時刻（60 秒〜1 時間後）に送り直す。受け側に届いた後に取り消されたときや、応答を受け取れなかったときは、同じ通知が 2 回届く（`delivery_id` が同じ）。
 - `webhook delivery complete destinations=… seconds=… succeeded=… retrying=… failed=… skipped=…` を、結果が 1 件以上あった回だけ出す。Teams の 5 分の枠が埋まっている間は `Webhook target waits for its rate limit: destination=…` を出す。送り先ごとの失敗は `Webhook not delivered: destination=… result=… reason=…`、DB などの異常は `Webhook delivery failed …`、ジョブ全体の異常は `alert webhook delivery job failed`。
