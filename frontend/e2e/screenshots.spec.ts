@@ -240,7 +240,7 @@ test('主要画面のスクリーンショットを docs/images に保存', asyn
 
   await openSettingsSubTab(page, 'アラート')
   await expect(
-    page.getByText('判定の対象となるのは、有効にしたルールのみです', { exact: false }),
+    page.getByText('有効にしたルールだけを判定します。', { exact: false }),
   ).toBeVisible()
   // 隠れた概要の「対処が必要なもの」（Issue #542）に発火中のアラートのルール名が出るので、表示中のものに絞る
   await expect(page.getByText('デモ: イベントスコア').filter({ visible: true }).first()).toBeVisible()

@@ -307,6 +307,7 @@ describe('AlertRulesPanel list', () => {
     let current = rule
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/api/metrics/catalog') return jsonResponse({ metrics: [] })
+      if (url === '/api/alerts/webhooks') return jsonResponse([])
       if (init?.method === 'PATCH') {
         const body = JSON.parse(String(init.body))
         patches.push(body)

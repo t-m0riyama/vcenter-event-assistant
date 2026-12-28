@@ -8,9 +8,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vcenter_event_assistant.db.models import AlertHistory
+from vcenter_event_assistant.db.models import AlertDelivery, AlertHistory
 from vcenter_event_assistant.services.alerting.alert_entity_resolution import (
     EventPatternEntityKey,
     EventPatternScopeKey,
@@ -149,3 +150,15 @@ async def resolve_alert_history_targets(
     ]
     targets = await resolve_alert_targets(session, sources, perf_sample_interval_seconds)
     return {item.id: target for item, target in zip(items, targets, strict=True)}
+
+
+async def read_history_deliveries(session: AsyncSession, history_ids: Sequence[int]) -> dict[int, list[AlertDelivery]]:
+    """履歴の行ごとの、通知先への配送（登録の順）。1 ページ分を 1 本の問い合わせで引く。配送の無い行はキーごと無い。"""
+    found: dict[int, list[AlertDelivery]] = {}
+    if history_ids:
+        rows = await session.scalars(
+            select(AlertDelivery).where(AlertDelivery.history_id.in_(history_ids)).order_by(AlertDelivery.id)
+        )
+        for row in rows:
+            found.setdefault(row.history_id, []).append(row)
+    return found

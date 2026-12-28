@@ -23,6 +23,11 @@ export const alertRuleConfigSchema = z.record(z.string(), z.unknown())
  */
 const notifyTargetsSchema = z.array(z.string()).nullable().optional()
 
+/** `GET /api/alerts/webhooks`。ルールの通知先に選べる送り先（`webhook:` を付けて入れる）。 */
+export const alertWebhooksSchema = z.array(z.object({ name: z.string(), format: z.string() }))
+
+export type AlertWebhook = z.infer<typeof alertWebhooksSchema>[number]
+
 export const alertRuleRowSchema = z.object({
   id: z.number(),
   name: z.string(),

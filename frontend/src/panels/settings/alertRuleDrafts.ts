@@ -58,6 +58,8 @@ export interface EditDraft {
   sensor_level: SensorLevel
   /** 平常との比較のルールで除く種別（Issue #576 の D2）。1 行に 1 つの欄の文字のまま持つ（`alertRuleBaseline.ts`）。 */
   exclude_event_types: string
+  /** 通知先（Issue #576 の E4）。null は未設定（メールだけ）で、`['email']` と区別する。 */
+  notify_targets: string[] | null
 }
 
 export interface AlertRuleDraftSource {
@@ -68,6 +70,8 @@ export interface AlertRuleDraftSource {
   rule_type: AlertRuleRow['rule_type']
   alert_level: string
   is_enabled: boolean
+  /** 古いサーバーの応答には無い。 */
+  notify_targets?: string[] | null
   config: {
     threshold?: number
     metric_key?: string
@@ -143,6 +147,7 @@ export function editValuesFromRule(rule: AlertRuleDraftSource): EditDraft {
     expiry_days: expiryDaysText(rule.config.expiry_days),
     sensor_level: sensorLevelOf(rule.config.sensor_level),
     exclude_event_types: excludedTypesText(rule.config.exclude_event_types),
+    notify_targets: rule.notify_targets ?? null,
   }
 }
 
@@ -150,7 +155,7 @@ function fieldsOf(values: Partial<EditDraft>): (keyof EditDraft)[] {
   return Object.keys(values) as (keyof EditDraft)[]
 }
 
-/** パターンと条件の選択は順序に関係なく比べる。 */
+/** パターン・条件・通知先の選択は順序に関係なく比べる。 */
 export function samePatternIds(left: readonly string[], right: readonly string[]): boolean {
   const ids = new Set(left)
   return ids.size === new Set(right).size && right.every((id) => ids.has(id))
