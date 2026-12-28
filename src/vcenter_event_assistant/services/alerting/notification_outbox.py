@@ -522,7 +522,7 @@ async def enqueue_notification(
     if deliveries:
         _write_history(history, deliveries)
     # Automatic incident evidence must still exist when nothing will be sent.
-    unsent = pending.notify_reason is None and all(delivery.status == "skipped" for delivery in deliveries)
+    unsent = pending.notify_reason is None and _nothing_to_send(deliveries)
     if unsent:
         history.snapshot_claimed_at = now
     session.add(history)
@@ -533,16 +533,32 @@ async def enqueue_notification(
             delivery.history_id, delivery.alert_uid, delivery.sequence = history.id, alert_uid, sequence
         session.add_all(deliveries)
         await session.flush()
-        await _add_to_outbox(session, settings, pending, history, deliveries, webhooks, subject, body, now)
+        if await _add_to_outbox(session, settings, pending, history, deliveries, webhooks, subject, body, now):
+            _write_history(history, deliveries)
+            if not unsent and pending.notify_reason is None and _nothing_to_send(deliveries):
+                unsent = True
+                history.snapshot_claimed_at = now  # まとめと同じ 1 回の UPDATE で書く。
     if unsent:
         await save_snapshot(session, pending, settings, now, history_id=history.id, now=now)
+
+
+def _nothing_to_send(deliveries: Sequence[AlertDelivery]) -> bool:
+    """送信待ちが無く、未送信がある（通知先が空のときを含む）。試行が始まらないので、スナップショットは登録のときに作る。
+
+    全部が ``failed`` のときは含めない（メールだけのルールで、描画の失敗のときに作らない動きを変えない）。
+    """
+    statuses = {delivery.status for delivery in deliveries}
+    return "pending" not in statuses and (not statuses or "skipped" in statuses)
 
 
 async def _add_to_outbox(
     session: AsyncSession, settings: Settings, pending: PendingAlertNotification, history: AlertHistory,
     deliveries: Sequence[AlertDelivery], webhooks: Mapping[str, WebhookTarget], subject: str, body: str, now: datetime,
-) -> None:
-    """送信待ちの行を作る。Webhook の本文は、今の設定の ``format``・``include_details`` で作って保存する。"""
+) -> bool:
+    """送信待ちの行を作る。Webhook の本文は、今の設定の ``format``・``include_details`` で作って保存する。
+
+    本文を作れない配送は ``failed`` にし、1 つでもあれば真を返す（履歴のまとめを書き直す）。
+    """
     waiting = [delivery for delivery in deliveries if delivery.status == "pending"]
     vcenter_name = None
     if pending.vcenter_id is not None and any(
@@ -571,7 +587,11 @@ async def _add_to_outbox(
                 )
             except Exception as exc:
                 _finish(delivery, "failed", f"webhook body could not be built: {type(exc).__name__}")
-                logger.exception("Webhook body failed rule_id=%s destination=%s", pending.rule_id, delivery.destination)
+                # 例外の文と traceback には本文の値が入りうるので、型だけを書く（履歴と同じ）。
+                logger.error(
+                    "Webhook body failed rule_id=%s destination=%s error=%s",
+                    pending.rule_id, delivery.destination, type(exc).__name__,
+                )
                 failed = True
                 continue
         session.add(
@@ -588,8 +608,7 @@ async def _add_to_outbox(
                 next_attempt_at=now,
             )
         )
-    if failed:
-        _write_history(history, deliveries)
+    return failed
 
 
 def pending_from_outbox(row: AlertNotificationOutbox) -> PendingAlertNotification:

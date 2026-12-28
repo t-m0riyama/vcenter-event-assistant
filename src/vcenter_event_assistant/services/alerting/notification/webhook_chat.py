@@ -34,7 +34,7 @@ _HEADINGS = {
     ("firing", "moved"): "継続中（まとめ先が変わった）",
     ("resolved", "recovered"): "回復",
     ("resolved", "manual"): "手動で解消",
-    ("resolved", "quiet"): "解消（新しい発生なし）",
+    ("resolved", "quiet"): "解消（条件に当たる発生なし）",
     ("resolved", "out_of_scope"): "解消（対象から外れた）",
     ("resolved", "moved"): "解消（まとめ先が変わった）",
 }

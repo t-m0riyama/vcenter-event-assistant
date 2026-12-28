@@ -797,6 +797,29 @@ async def test_firing_told_only_to_webhooks_is_not_a_signal(client: AsyncClient)
 
 
 @pytest.mark.asyncio
+async def test_top_entities_ignore_rows_told_only_to_webhooks(client: AsyncClient) -> None:
+    """まとめ先の付け替えは、発火も解消も「上位の対象」に数えない。普通の行（NULL）と、上限で送らなかった行は数える。"""
+    vid = await _vcenter()
+    async with session_scope() as session:
+        rule = AlertRule(name="r", rule_type="event_score", alert_level="critical", config={"key_by": "entity"})
+        session.add(rule)
+        await session.flush()
+        session.add_all([
+            AlertHistory(
+                rule_id=rule.id, alert_level="critical", state=state, context_key=f"k{minute}", vcenter_id=vid,
+                entity_moid="host-1", entity_name="esx01", condition="x.y",
+                notified_at=_at(minute), channel="none", notify_reason=reason,
+            ) for minute, (state, reason) in enumerate([
+                ("firing", None), ("firing", "webhook_only"), ("resolved", "webhook_only"), ("firing", "rate_limit"),
+                ("resolved", None),
+            ])
+        ])
+    data = await _post(client)
+    assert len(data["items"]) == 5
+    assert [(top["entity_name"], top["item_count"]) for top in data["highlights"]["top_entities"]] == [("esx01", 3)]
+
+
+@pytest.mark.asyncio
 async def test_top_entities_carry_vcenter(client: AsyncClient) -> None:
     v1 = await _vcenter("vc-top-1")
     v2 = await _vcenter("vc-top-2")

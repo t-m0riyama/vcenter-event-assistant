@@ -46,6 +46,7 @@ from vcenter_event_assistant.db.models import (
     VCenter,
 )
 from vcenter_event_assistant.db.session import session_scope
+from vcenter_event_assistant.services.alerting import alert_eval_event_pattern
 from vcenter_event_assistant.services.alerting import notification_outbox as outbox
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.alerting.notification.delivery_outcome import NotificationDeliveryOutcome
@@ -247,7 +248,7 @@ async def test_broken_template_fails_every_delivery(database, inbox, monkeypatch
 
 
 @sqlite_only
-async def test_broken_webhook_body_fails_only_that_target(database, monkeypatch) -> None:
+async def test_broken_webhook_body_fails_only_that_target(database, monkeypatch, caplog) -> None:
     settings, _ = database
     original = outbox.build_webhook_body
 
@@ -269,7 +270,48 @@ async def test_broken_webhook_body_fails_only_that_target(database, monkeypatch)
     assert [(d.destination, d.status) for d in deliveries] == [
         ("email", "succeeded"), ("chat", "failed"), ("ops", "succeeded"),
     ]
-    assert CANARY not in deliveries[1].error_message  # 例外の文は書かない
+    # 例外の文は、履歴にもログにも書かない
+    assert CANARY not in deliveries[1].error_message and CANARY not in caplog.text
+    assert "error=ValueError" in caplog.text
+
+
+@pytest.mark.parametrize("broken", ["template", "body"])
+@pytest.mark.parametrize(("targets", "count"), [(BOTH, 1), (["webhook:ops"], 0), (["email"], 1)])
+async def test_snapshot_is_kept_when_nothing_is_left_to_send(
+    database, inbox, monkeypatch, broken, targets, count,
+) -> None:
+    """未送信（SMTP 未設定）のほかの配送が登録で失敗しても、スナップショットは 1 件作る。全部が失敗なら作らない（メールと同じ）。"""
+    settings, _ = database
+    settings.smtp_host = None
+
+    def fail(*_args, **_values):
+        raise ValueError("broken")
+
+    if broken == "template":
+        monkeypatch.setattr(outbox.NotificationRenderer, "render", fail)
+    else:
+        monkeypatch.setattr(outbox, "build_webhook_body", fail)
+    _, vcenter_id = await _rule(settings, targets)
+    await _event(settings, vcenter_id)
+    await _evaluate(settings)
+    assert await inbox.deliver() == ([], {})
+    (history,), _ = await _history_and_deliveries(settings)
+    assert (await _snapshots(settings), history.snapshot_claimed_at is not None) == (count, count == 1)
+
+
+@sqlite_only
+async def test_mail_only_rule_makes_no_snapshot_when_rendering_fails(database, inbox, monkeypatch) -> None:
+    """配送の表を足す前からの動き。"""
+    settings, _ = database
+
+    def fail(*_args):
+        raise ValueError("broken")
+
+    monkeypatch.setattr(outbox.NotificationRenderer, "render", fail)
+    _, vcenter_id = await _rule(settings, None)
+    await _event(settings, vcenter_id)
+    await _evaluate(settings)
+    assert await inbox.deliver() == ([], {}) and await _snapshots(settings) == 0
 
 
 async def test_one_side_fails_and_the_other_arrives(database, inbox, clock) -> None:
@@ -368,8 +410,8 @@ async def test_details_name_the_target_and_the_vcenter(database, inbox) -> None:
     assert body["resource"] == "esx01（vc01）" and body["vcenter"] == {"id": str(vcenter_id), "name": "vc01"}
 
 
-async def test_history_row_is_updated_at_most_once_while_registering(database, inbox) -> None:
-    """2 回 UPDATE すると、PostgreSQL ではルールの行の錠を取り、ルールの削除とデッドロックする（E1b）。"""
+async def test_history_row_is_updated_only_when_a_body_fails_while_registering(database, inbox, monkeypatch) -> None:
+    """ふつうは 0 回、Webhook の本文の失敗で 1 回。2 回 UPDATE すると、PostgreSQL ではルールの行の錠を取り、ルールの削除とデッドロックする（E1b）。"""
     settings, engine = database
     rule_id, _ = await _rule(settings, BOTH)
     updates: list[str] = []
@@ -387,7 +429,17 @@ async def test_history_row_is_updated_at_most_once_while_registering(database, i
         for name, values in cases.items():
             updates.clear()
             await _enqueue(settings, _pending(rule_id, key=name, state="firing", **values))
-            assert len(updates) <= 1, (name, updates)
+            assert updates == [], name
+
+        def fail(*_args, **_values):
+            raise ValueError("broken")
+
+        monkeypatch.setattr(outbox, "build_webhook_body", fail)
+        for smtp_host in (settings.smtp_host, None):  # None では、スナップショットの印も同じ UPDATE に入る
+            settings.smtp_host = smtp_host
+            updates.clear()
+            await _enqueue(settings, _pending(rule_id, key=f"body-{smtp_host}", state="firing", targets=("email", "ops")))
+            assert len(updates) == 1, (smtp_host, updates)
     finally:
         event.remove(engine.sync_engine, "before_cursor_execute", record)
 
@@ -705,8 +757,8 @@ async def test_unknown_source_row_follows_the_rule(database, inbox) -> None:
     assert await inbox.deliver() == ([], {"ops": [("firing", "moved", _C1)]})
 
 
-async def test_delivery_result_and_evaluation_overlap(database, inbox) -> None:
-    """配送のジョブと評価を同時に流しても、どちらも終わり、同じ Webhook に発火と回復が 1 件ずつ、番号の順に届く。"""
+async def test_delivery_result_and_manual_resolution_overlap(database, inbox) -> None:
+    """配送のジョブと手動の解消を同時に流しても、どちらも終わり、同じ Webhook に発火と回復が 1 件ずつ、番号の順に届く。"""
     settings, _ = database
     rule_id, vcenter_id = await _rule(settings, BOTH)
     await _event(settings, vcenter_id)
@@ -716,6 +768,31 @@ async def test_delivery_result_and_evaluation_overlap(database, inbox) -> None:
         await inbox.deliver()
     assert [body["sequence"] for body in inbox.bodies["ops"]] == [1, 2]
     assert [row[2] for row in await _history(settings)] == ["succeeded", "succeeded"]
+
+
+async def test_deliveries_finish_just_before_the_evaluation_writes(database, inbox, monkeypatch) -> None:
+    """評価が行を読んでから書くまでに、メールと Webhook のジョブが前の発火を届け終えても、評価は負けず、移動が 1 回だけ伝わる。"""
+    settings, _ = database
+    world = await _pattern_world(settings)
+    for host in (_A, _B):
+        await world.pdl(host, 10)
+    await world.evaluate()
+    await world.configure(grouping="shared")
+    original, delivered = alert_eval_event_pattern.write_assigned, []
+
+    async def interrupted(*args, **values) -> None:
+        delivered.append(await inbox.deliver())
+        await original(*args, **values)
+
+    monkeypatch.setattr(alert_eval_event_pattern, "write_assigned", interrupted)
+    async with asyncio.timeout(60):
+        await world.evaluate()
+    assert delivered == [(["firing"] * 2, {"ops": [("firing", None, _A), ("firing", None, _B)]})]
+    assert await inbox.deliver() == ([], {"ops": [
+        ("firing", "moved", _C1), ("resolved", "moved", _A), ("resolved", "moved", _B),
+    ]})
+    assert {row[2] for row in await _history(settings)} == {"succeeded"}
+    assert await _opened(world) == {_A: ("resolved", []), _B: ("resolved", []), _C1: ("firing", ["email", "ops"])}
 
 
 async def test_ingestion_and_rollup_commit_during_the_evaluation(database, inbox, monkeypatch) -> None:

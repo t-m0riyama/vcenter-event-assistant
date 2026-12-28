@@ -1,6 +1,6 @@
 """Webhook の配送のジョブ（Issue #576 の PR E2b。計画書 2.5 の「メールと別に送る」）。
 
-本体はまだ Webhook の配送の行を作らない（PR E3 から）ので、行を直接作って流す。手元のほかへの接続は
+ジョブだけを確かめるので、配送の行を直接作って流す（登録から通すのは ``test_deliver_per_target.py``）。手元のほかへの接続は
 ``test_webhook_channel.py`` の ``local_network_only`` が塞ぐ。PostgreSQL は ``VEA_TEST_POSTGRES_URL`` が専用のテスト DB を
 指すときだけ流す（自分のスキーマを作って消す）。
 """

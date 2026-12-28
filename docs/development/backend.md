@@ -146,7 +146,7 @@
     - LLM の材料には、どちらも送らない（`TABLE_FIELDS` の `N`）。
   - 自動スナップショット: `operator_note` は「自動スナップショット: ルール名 (表記 / 条件)」。`trigger_evidence` に `target_label`（通知に出した表記。無ければ名前、moid の順）と `condition` を、値のあるものだけ足す。調査資料の「アラートの根拠」の「対象の鍵」は、この 2 つがあれば鍵の代わりに出す。`trigger_id` と `trigger_evidence.context_key` は鍵のまま（重複の判定と、元の行との照合に使う）。障害パターンの共通の対象の鍵は表記を持つが、`vcenter_id` と `condition` の列が NULL なので、メモも根拠も鍵のまま。
   - `GET /api/entities/alerts` の `enabled_rule_count` は、`metric_threshold`・`event_pattern` ・`entity_state` と、`key_by` が `entity` の `event_score` を数える。`baseline_unusual` は対象を持たないので数えない。
-  - 知らせなかった行（`notify_reason` のある行）: タイムラインの `detail` の末尾に理由を書く（LLM の材料には `detail` を送らない）。発火なら兆候（`is_signal`）に数える。ただし `webhook_only` は数えない（まとめ先が変わっただけで、新しく起きたことではない）。概要の新着（`latest_fired_history_id`・`new_fired`）からは `cooldown` と `webhook_only` を除く。
+  - 知らせなかった行（`notify_reason` のある行）: タイムラインの `detail` の末尾に理由を書く（LLM の材料には `detail` を送らない）。発火なら兆候（`is_signal`）に数える。ただし `webhook_only` は数えない（まとめ先が変わっただけで、新しく起きたことではない）。「上位の対象」（`top_entities`）にも、`webhook_only` の行は解消も含めて数えない。概要の新着（`latest_fired_history_id`・`new_fired`）からは `cooldown` と `webhook_only` を除く。
   - `GET /api/alerts/history` の `resolves_silently`: 解消できる行のうち、`open_targets` が `[]`（発火をどこにも知らせていない）のときだけ `true` で入る。解消の確認の文が使う。
 - **通知の規則:** `services/alerting/notify_rules.py`（Issue #576 の PR B2a）。上限と間隔（`register_firings()`）を使うのは、対象ごとの `event_score`・状態のアラート・平常との比較の評価だけ。版の比較は、すべての種類の評価と手動の解消が使う（PR E3a）。
   - 状態の行は `write_state()` だけで変える。読んだ `notify_seq` のままの行だけを変えて版を 1 進め、負けたら `AlertStateChanged` を出す。評価は、この例外を `session_scope` の外まで出してルールの評価を丸ごと戻す。手動の解消は `retry_if_changed()` で、毎回新しいセッションで読み直す（最初を含めて 3 回まで）。やり直すたびに `AlertEvaluationDeps` も作り直す（使い回すと、戻した通知がキューに残り、次に登録される）。属性への代入は、id だけを条件に flush され、版の比較をすり抜けるので使わない。
@@ -160,7 +160,7 @@
 - **配送の表**（Issue #576 の PR E1a、移行 `a576e1b2c3d4`。計画書の 2.5）: `enqueue_notification()` が、`PendingAlertNotification.targets` の名前ごとに作る（PR E3b）。
   - 1 つの通知先の問題は、ほかを止めない。SMTP・宛先の未設定と、設定に無い Webhook の名前は、その配送だけ `skipped`。メールのヘッダーと Webhook の本文の失敗は、その配送だけ `failed`。件名と本文（`NotificationRenderer`）の失敗だけが、送れる配送の全部を `failed` にする。
   - Webhook の本文は、登録のときの `format`・`include_details` で作って保存する。送信待ちの `notification` は、どの通知先でも同じ形。
-  - 通知先が空（`[]`）のルールは、配送の無い履歴を `skipped` で作る。全部が未送信なら、発火の自動スナップショットを登録のときに作る。
+  - 通知先が空（`[]`）のルールは、配送の無い履歴を `skipped` で作る。登録で送信待ちが 1 つも残らず、未送信（`skipped`）があれば、発火の自動スナップショットを登録のときに作る（全部が `failed` なら作らない）。
   - `alert_deliveries`: 履歴 1 行に、通知先ごとに 1 行。結果が決まった後も残り、履歴を消すと消える。`channel` は `email`・`webhook`、`destination` は通知先の名前（メールは `email`。宛先や URL は入れない）、`status` は履歴の `delivery_status` と同じ値。`webhook_only` のほかの `notify_reason` のある履歴、通知先が空のルールの履歴、表を作る前に終わった履歴には無い。
   - `alert_delivery_outbox`: 送信待ち（主キーは `delivery_id`。クラスは `AlertNotificationOutbox`）。件名・本文・宛先・送信待ちの JSON を持ち、結果が決まったら消す。
   - `is_mock` は登録したときのモードで決め、後で変えない。モックかどうかは、履歴の `channel` ではなくこの列で判定する。

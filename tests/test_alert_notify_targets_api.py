@@ -136,7 +136,7 @@ async def test_openapi_explains_the_targets(client: AsyncClient) -> None:
     schemas = create_app().openapi()["components"]["schemas"]
     for name in ("AlertRuleCreate", "AlertRuleUpdate", "AlertRuleRead"):
         description = schemas[name]["properties"]["notify_targets"]["description"]
-        assert "まだ" not in description and "`email` を含まない一覧では、メールは届かない" in description
+        assert "まだ" not in description and "`email` を含まない一覧では、発火のメールは届かない" in description
 
 
 @pytest.mark.parametrize("role", ["viewer", "admin"])

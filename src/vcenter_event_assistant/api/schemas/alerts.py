@@ -61,7 +61,7 @@ NotifyTargets = Annotated[list[str], AfterValidator(_validate_notify_targets)]
 # OpenAPI に出る説明。
 _NOTIFY_TARGETS_DESCRIPTION = (
     "通知先の一覧（`email` と `webhook:名前`。名前は `GET /api/alerts/webhooks`）。null はメールだけ、[] は送らない"
-    "（通知履歴とスナップショットは残す）。`email` を含まない一覧では、メールは届かない。サーバーの設定に無い名前には送らず、"
+    "（通知履歴とスナップショットは残す）。`email` を含まない一覧では、発火のメールは届かない。サーバーの設定に無い名前には送らず、"
     "通知履歴に `skipped` と残す。回復は、発火を知らせた先へ送る（変えた後の一覧ではない）。"
 )
 
