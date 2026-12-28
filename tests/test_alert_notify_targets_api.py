@@ -1,6 +1,6 @@
-"""ルールの通知先 ``notify_targets`` を API で受け付ける（Issue #576 の計画書 2.5「ルールごとの通知先」。PR E3a）。
+"""ルールの通知先 ``notify_targets`` を API で受け付ける（Issue #576 の計画書 2.5「ルールごとの通知先」）。
 
-保存するだけで、通知はまだ変えない。PostgreSQL の側は ``incident_db`` が ``VEA_TEST_POSTGRES_URL`` を読み、無ければ skip。
+配送まで通すのは ``services/alerting/test_deliver_per_target.py``。PostgreSQL の側は ``incident_db`` が ``VEA_TEST_POSTGRES_URL`` を読み、無ければ skip。
 """
 
 from __future__ import annotations
@@ -132,10 +132,32 @@ async def test_import_reports_only_the_names_it_saved(client: AsyncClient) -> No
     assert await _saved(client) == {"a": ["webhook:gone"], "n": ["webhook:new"]}
 
 
-async def test_openapi_says_the_targets_are_not_used_yet(client: AsyncClient) -> None:
+async def test_openapi_explains_the_targets(client: AsyncClient) -> None:
     schemas = create_app().openapi()["components"]["schemas"]
     for name in ("AlertRuleCreate", "AlertRuleUpdate", "AlertRuleRead"):
-        assert "まだ使われない" in schemas[name]["properties"]["notify_targets"]["description"]
+        description = schemas[name]["properties"]["notify_targets"]["description"]
+        assert "まだ" not in description and "`email` を含まない一覧では、メールは届かない" in description
+
+
+@pytest.mark.parametrize("role", ["viewer", "admin"])
+async def test_webhook_names_are_listed_without_secrets(incident_db, open_client, role) -> None:
+    """ルールの一覧と同じ権限で読める。返すのは名前と形だけ。"""
+    items = [
+        {"name": "ops", "url": "https://hooks.example.com/TOKEN", "secret": "S-CANARY", "authorization": "Bearer A-CANARY"},
+        {"name": "chat", "url": "https://hooks.example.com/TOKEN", "format": "slack"},
+    ]
+    app = create_app()
+    settings = get_settings()
+    app.dependency_overrides[get_app_settings] = lambda: settings
+    async with open_client(role, app=app) as client:
+        response = await client.get("/api/alerts/webhooks")
+        assert (response.status_code, response.json()) == (200, [])
+        settings = settings.model_copy(update={"alert_webhooks": SecretStr(json.dumps(items))})
+        response = await client.get("/api/alerts/webhooks")
+    assert (response.status_code, response.json()) == (
+        200, [{"name": "ops", "format": "json"}, {"name": "chat", "format": "slack"}],
+    )
+    assert not [text for text in ("CANARY", "TOKEN", "hooks.example.com") if text in response.text]
 
 
 async def test_import_keeps_omitted_resets_null_and_skips_existing(client: AsyncClient) -> None:
@@ -169,9 +191,10 @@ async def test_changes_are_audited_without_rule_names(client: AsyncClient, caplo
     assert all("username=" in line and "secret-name" not in line for line in lines)
 
 
-@pytest.mark.parametrize("targets", [None, [], ["webhook:ops"], TARGETS])
-async def test_saved_targets_do_not_change_notifications_yet(client: AsyncClient, configured, targets) -> None:
-    """PR E3b までは、どの値でもメールだけに送る。Webhook の配送を作らず、開いている先にも入れない。"""
+@pytest.mark.parametrize(("targets", "names"), [
+    (None, ["email"]), ([], []), (["webhook:ops"], ["ops"]), (TARGETS, ["email", "ops"]),
+])
+async def test_saved_targets_decide_the_deliveries(client: AsyncClient, configured, targets, names) -> None:
     settings = configured.model_copy(update={"smtp_host": "smtp.test", "alert_email_to": "ops@example.com"})
     await _create(client, notify_targets=targets)
     now = datetime.now(timezone.utc)
@@ -186,13 +209,15 @@ async def test_saved_targets_do_not_change_notifications_yet(client: AsyncClient
     assert (await evaluator.evaluate_all()).firings == 1
     async with session_scope() as session:
         state = (await session.scalars(select(AlertState))).one()
-        assert (state.open_targets, state.notify_seq) == (["email"], 1)
+        assert (state.open_targets, state.notify_seq) == (names, 1)
         rule_id = state.rule_id
+    (row,) = (await client.get("/api/alerts/history")).json()["items"]
+    assert row["can_resolve"] is True and row.get("resolves_silently", False) is (names == [])
     await evaluator.resolve_event_alert_manually(rule_id, "x.y")
     async with session_scope() as session:
         deliveries = list(await session.scalars(select(AlertDelivery).order_by(AlertDelivery.id)))
         assert [(d.channel, d.destination, d.status, d.sequence) for d in deliveries] == [
-            ("email", "email", "pending", 1), ("email", "email", "pending", 2),
+            ("email" if name == "email" else "webhook", name, "pending", sequence) for sequence in (1, 2) for name in names
         ]
-        assert isinstance(deliveries[0].alert_uid, uuid.UUID) and deliveries[0].alert_uid == deliveries[1].alert_uid
+        assert all(isinstance(d.alert_uid, uuid.UUID) for d in deliveries) and len({d.alert_uid for d in deliveries}) <= 1
         assert (await session.scalars(select(AlertState))).one().open_targets == []

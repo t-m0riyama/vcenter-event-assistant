@@ -2271,7 +2271,8 @@ def _alert_entry(
         vcenter_id=vcenter_id,
         # 再通知の間隔の中（``cooldown``）と上限で知らせなかった発火も、新しいイベントで起きた遷移なので兆候に数える。
         # 除くと、範囲が再発火から始まるとき、最初の兆候が後の項目にずれる（Issue #576 の計画書 2.2 の B2b）。
-        is_signal=row.state == "firing",
+        # まとめ先が変わったことを Webhook にだけ伝えた行は、新しく起きたことではないので除く（同 2.6）。
+        is_signal=row.state == "firing" and row.notify_reason != "webhook_only",
         ref=ref,
     )
 

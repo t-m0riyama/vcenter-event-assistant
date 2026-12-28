@@ -154,20 +154,20 @@ async def test_new_fired_time_part_is_newest_by_time_and_id(client: AsyncClient)
     assert [item["id"] for item in fired["items"]] == list(reversed(same_time))[:20]
 
 
-@pytest.mark.parametrize("reason", ["cooldown", "rate_limit"])
-async def test_new_fired_after_the_id_skips_only_cooldown(client: AsyncClient, reason: str) -> None:
-    """再通知の間隔の中の発火は、後ろに普通の発火があっても数えない。上限で送らなかった発火は数える（Issue #576）。"""
+@pytest.mark.parametrize("reason", ["cooldown", "webhook_only", "rate_limit"])
+async def test_new_fired_after_the_id_skips_what_is_not_news(client: AsyncClient, reason: str) -> None:
+    """再通知の間隔の中の発火と、Webhook にだけ伝えた発火は、後ろに普通の発火があっても数えない。上限で送らなかった発火は数える（Issue #576）。"""
     rule_id = await _rule()
     old = await _history(rule_id, "firing", 0, "ctx-old")
     unsent = await _history(rule_id, "firing", 1, "ctx-unsent", reason)
     normal = await _history(rule_id, "firing", 2, "ctx-normal")
     fired = (await client.get("/api/dashboard/attention", params={"fired_after_id": old})).json()["new_fired"]
-    expected = [normal] if reason == "cooldown" else [normal, unsent]
+    expected = [normal, unsent] if reason == "rate_limit" else [normal]
     assert (fired["total"], [item["id"] for item in fired["items"]]) == (len(expected), expected)
 
 
-@pytest.mark.parametrize("reason", ["cooldown", "rate_limit"])
-async def test_new_fired_after_the_time_skips_only_cooldown(client: AsyncClient, reason: str) -> None:
+@pytest.mark.parametrize("reason", ["cooldown", "webhook_only", "rate_limit"])
+async def test_new_fired_after_the_time_skips_what_is_not_news(client: AsyncClient, reason: str) -> None:
     """id が基準以下で時刻が新しい行（時刻の側）でも同じ。"""
     rule_id = await _rule()
     unsent = await _history(rule_id, "firing", 5, "ctx-unsent", reason)
@@ -175,8 +175,17 @@ async def test_new_fired_after_the_time_skips_only_cooldown(client: AsyncClient,
     fired = (await client.get("/api/dashboard/attention", params={
         "fired_after_id": normal, "fired_after_at": (BASE + timedelta(minutes=1)).isoformat(),
     })).json()["new_fired"]
-    expected = [normal] if reason == "cooldown" else [normal, unsent]
+    expected = [normal, unsent] if reason == "rate_limit" else [normal]
     assert (fired["total"], [item["id"] for item in fired["items"]]) == (len(expected), expected)
+
+
+async def test_marker_ignores_a_firing_told_only_to_webhooks(client: AsyncClient) -> None:
+    """基準の id も進めない。画面の知らせ（``newAlertNotice.ts``）は、この id が行に無いと「行に出ない 1 件」と数える。"""
+    rule_id = await _rule()
+    normal = await _history(rule_id, "firing", 0, "ctx")
+    await _history(rule_id, "firing", 1, "moved", "webhook_only")
+    attention = (await client.get("/api/dashboard/attention", params={"fired_after_id": normal})).json()
+    assert attention["latest_fired_history_id"] == normal and attention["new_fired"] == {"total": 0, "items": []}
 
 
 @pytest.mark.asyncio

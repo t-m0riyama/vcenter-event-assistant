@@ -589,7 +589,7 @@ async def test_target_columns_reach_history_payload_and_subject(database):
     async with session_scope(settings=settings) as session:
         rule = await session.get(AlertRule, rule_id)
         state = (await session.scalars(select(AlertState))).one()
-        deps.queue_notify(rule, state, {"details": "d", "resource_label": "esx01（評価の表記）"})
+        deps.queue_notify(rule, state, {"details": "d", "resource_label": "esx01（評価の表記）"}, targets=["email"])
         await deps.persist_pending(session)
     # 表記を渡さない手動の解消は、行の表記を使う。
     await evaluator.resolve_event_alert_manually(rule_id, key)
@@ -1992,7 +1992,7 @@ async def test_rows_firing_before_the_migration_recover_by_mail(database, state)
     await _run(engine, settings, (command.upgrade, _NOTIFY_TARGETS))
     assert (await _state(settings))[:2] == (state, ["email"])
     async with session_scope(settings=settings) as session:
-        # 移行の後に通知先を変えても、この版の通知は変わらない。
+        # 移行の後に通知先を変えても、回復は、発火を知らせた先へ送る（設定に無い名前なので、stale から戻る発火は届かない）。
         (await session.scalars(select(AlertRule))).one().notify_targets = ["webhook:ops"]
     await _sample(settings, vcenter_id, 95)
     await evaluator.evaluate_all()
@@ -2001,7 +2001,10 @@ async def test_rows_firing_before_the_migration_recover_by_mail(database, state)
     assert (await _state(settings))[:2] == ("resolved", [])
     histories, deliveries = await _history_and_deliveries(settings)
     assert histories[-1].state == "resolved"
-    assert {(d.channel, d.destination, d.status) for d in deliveries} == {("email", "email", "pending")}
+    assert [(d.destination, d.status) for d in deliveries if d.history_id == histories[-1].id] == [("email", "pending")]
+    assert {(d.destination, d.status) for d in deliveries} == {
+        ("email", "pending"), *([("ops", "skipped")] if state == "stale" else []),
+    }
 
 
 async def test_unknown_targets_of_a_leftover_row_are_written_by_the_next_change(database):

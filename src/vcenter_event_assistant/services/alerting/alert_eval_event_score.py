@@ -110,9 +110,9 @@ async def evaluate_event_score_rule(
                         last_notified_at=now,
                     )
                     states[event_type] = notify_state
-                    mark_notified(notify_state)
+                    targets = mark_notified(deps, rule, notify_state)
                 else:
-                    mark_notified(current)
+                    targets = mark_notified(deps, rule, current)
                     current.state, current.fired_at = "firing", last_at
                     current.last_notified_at, current.resolved_at = now, None
                     notify_state = current
@@ -125,6 +125,7 @@ async def evaluate_event_score_rule(
                             f"(Score: {score})"
                         ),
                     },
+                    targets=targets,
                 )
                 firings += 1
             elif current and current.state == "firing" and last_at > as_utc(current.fired_at):

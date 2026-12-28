@@ -19,7 +19,7 @@ export const alertRuleConfigSchema = z.record(z.string(), z.unknown())
 
 /**
  * 通知先（Issue #576。`email` と `webhook:名前`）。null はメールだけ、空は「送らない」。欄が無いのは古いサーバーと古いファイルで、
- * 読み込みでは今の値が保たれる。中身はサーバーが確かめる。まだ保存するだけで、通知は変わらない。
+ * 読み込みでは今の値が保たれる。中身はサーバーが確かめる。
  */
 const notifyTargetsSchema = z.array(z.string()).nullable().optional()
 

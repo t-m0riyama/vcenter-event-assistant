@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import pytest
 
+from vcenter_event_assistant.db.models import AlertRule
+from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.security_startup import (
     SecurityConfigurationError,
     validate_startup_settings,
+    warn_rules_without_email,
 )
-from vcenter_event_assistant.settings import Settings
+from vcenter_event_assistant.settings import Settings, get_settings
 
 
 def test_production_requires_secret_key() -> None:
@@ -155,3 +158,24 @@ def test_smtp_tls_verify_warning_needs_starttls(caplog) -> None:
     with caplog.at_level("WARNING"):
         validate_startup_settings(settings)
     assert "SMTP_TLS_VERIFY" not in caplog.text
+
+
+@pytest.mark.parametrize("app_env", ["development", "production"])
+async def test_rules_without_email_are_counted_in_one_warning(client, caplog, app_env) -> None:
+    """通知先の名前は書かない。メールを含むルールと、未設定（メールだけ）のルールは数えない。"""
+    settings = get_settings().model_copy(update={"app_env": app_env})
+
+    async def warnings(*targets) -> list[str]:
+        async with session_scope() as session:
+            session.add_all([
+                AlertRule(name=f"{app_env}-{i}-{value}", rule_type="event_score", config={}, notify_targets=value)
+                for i, value in enumerate(targets)
+            ])
+        caplog.clear()
+        with caplog.at_level("INFO"):
+            await warn_rules_without_email(settings)
+        return [r.getMessage() for r in caplog.records if r.name == "vcenter_event_assistant.security_startup"]
+
+    assert await warnings(None, ["email"], ["email", "webhook:CANARY"]) == []
+    (message,) = await warnings(["webhook:CANARY"], ["webhook:a", "webhook:b"], [])
+    assert "webhook_only=2 empty=1" in message and "CANARY" not in message

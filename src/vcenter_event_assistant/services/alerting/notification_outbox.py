@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from email.utils import make_msgid
@@ -23,6 +23,7 @@ from vcenter_event_assistant.db.models import (
     AlertNotificationOutbox,
     AlertRule,
     AlertState,
+    VCenter,
 )
 from vcenter_event_assistant.db.redacted_errors import redact_statement_error, without_values
 from vcenter_event_assistant.db.session import session_scope
@@ -46,6 +47,12 @@ from vcenter_event_assistant.services.alerting.notification.delivery_outcome imp
 from vcenter_event_assistant.services.alerting.notification.renderer import (
     NotificationRenderer,
 )
+from vcenter_event_assistant.services.alerting.notification.webhook_config import (
+    WebhookTarget,
+    alerts_page_url,
+    load_webhook_targets,
+)
+from vcenter_event_assistant.services.alerting.notification.webhook_payload import build_webhook_body
 from vcenter_event_assistant.services.incident_timeline_snapshot import (
     AlertEvidenceTarget,
     add_alert_evidence_capture,
@@ -62,6 +69,9 @@ EMAIL_CHANNEL = "email"
 WEBHOOK_CHANNEL = "webhook"
 # 通知先の名前。``alert_states.open_targets`` と同じ（``notify_rules.EMAIL_TARGET``）。
 EMAIL_DESTINATION = "email"
+# メールには送らず Webhook にだけ伝えた通知の ``AlertHistory.notify_reason``。ほかの理由の通知は、どこにも送らない。
+WEBHOOK_ONLY = "webhook_only"
+_NO_TARGETS = "ルールの通知先が空のため、送っていません"
 
 
 def utc_now() -> datetime:
@@ -384,65 +394,49 @@ def _check_email_headers(settings: Settings, subject: str) -> None:
         probe[key] = value
 
 
-async def enqueue_notification(
-    session: AsyncSession, settings: Settings, pending: PendingAlertNotification
-) -> None:
-    """Called inside the same transaction as the alert state change."""
-    now = utc_now()
-    pending = await with_resource_label(session, pending)
-    history = AlertHistory(
-        rule_id=pending.rule_id,
-        alert_level=pending.alert_level,
-        state=pending.state,
-        context_key=pending.context_key,
-        # 鍵とは別の表記を持つ通知だけ、登録したときの表記を残す（ホストの鍵とほかの種別は NULL のまま）。
-        resource_label=pending.extra_context.get("resource_label") if _has_own_label(pending) else None,
-        **alert_target_values(pending),
-        registered_at=now,
-        occurred_at=transition_time(pending, now),
-        notified_at=now,
-        channel="mock" if settings.mock_mode else "email",
-        success=None,
-        delivery_status="pending",
-        attempt_count=0,
-        next_attempt_at=now,
-        notify_reason=pending.notify_reason,
-    )
-    session.add(history)
-    if pending.notify_reason is not None:
-        # 送らないと決めた通知（Issue #576 の計画書 2.6）。スナップショットと材料も作らない。
-        history.channel = "none"
-        history.delivery_status = "skipped"
-        history.next_attempt_at = None
-        await session.flush()
-        return
-    await session.flush()
-    alert_uid, sequence = await _alert_identity(session, pending)
+def missing_webhook_reason(name: str) -> str:
+    return f"送り先 {name} が ALERT_WEBHOOKS にありません"
+
+
+def _new_delivery(name: str, settings: Settings, webhooks: Mapping[str, WebhookTarget], now: datetime) -> AlertDelivery:
+    """1 つの通知先への配送。送れないと分かっていれば ``skipped``（ほかの通知先へは切り替えない）。"""
+    is_mail = name == EMAIL_DESTINATION
     delivery = AlertDelivery(
-        history_id=history.id,
-        channel=EMAIL_CHANNEL,
+        channel=EMAIL_CHANNEL if is_mail else WEBHOOK_CHANNEL,
         is_mock=settings.mock_mode,
-        destination=EMAIL_DESTINATION,
-        alert_uid=alert_uid,
-        sequence=sequence,
+        destination=name,
         status="pending",
         attempt_count=0,
         next_attempt_at=now,
     )
-    session.add(delivery)
-    if not settings.mock_mode and (
-        not settings.smtp_host or not settings.alert_email_to
-    ):
+    if not is_mail:
+        if name not in webhooks:
+            _finish(delivery, "skipped", missing_webhook_reason(name))
+            logger.warning("Webhook target is not in ALERT_WEBHOOKS. Skipping notification: destination=%s", name)
+    elif not settings.mock_mode and (not settings.smtp_host or not settings.alert_email_to):
         missing = "SMTP_HOST" if not settings.smtp_host else "ALERT_EMAIL_TO"
         _finish(delivery, "skipped", f"smtp not configured: {missing} is not set")
-        _write_history(history, [delivery])
         logger.warning("%s is not set. Skipping email notification.", missing)
-        # Automatic incident evidence must still exist when email is disabled.
-        history.snapshot_claimed_at = now
-        await session.flush()
-        await save_snapshot(session, pending, settings, now, history_id=history.id, now=now)
-        return
+    return delivery
 
+
+def _render(pending: PendingAlertNotification, settings: Settings, deliveries: Sequence[AlertDelivery]) -> tuple[str, str]:
+    """件名と本文。失敗した配送は ``failed`` にする（本文の失敗は送信待ちの全部、ヘッダーの失敗はメールだけ）。"""
+    waiting = [delivery for delivery in deliveries if delivery.status == "pending"]
+    subject = body = ""
+
+    def fail(failed: Sequence[AlertDelivery], exc: Exception) -> None:
+        # 履歴に出る文とログは、本文の失敗とヘッダーの失敗で同じ（配送の表を足す前と変えない）。
+        for delivery in failed:
+            _finish(delivery, "failed", f"notification rendering failed: {exc}")
+        logger.exception(
+            "Alert rendering failed rule_id=%s context_key=%s",
+            pending.rule_id,
+            pending.context_key,
+        )
+
+    if not waiting:
+        return subject, body
     rule, state = notification_models(pending)
     context = {
         "rule_name": pending.rule_name,
@@ -455,60 +449,147 @@ async def enqueue_notification(
         **_given_target_values(pending),
         **pending.extra_context,
     }
-
-    def fail(exc: Exception) -> None:
-        # 履歴に出る文とログは、本文の失敗とヘッダーの失敗で同じ（配送の表を足す前と変えない）。
-        _finish(delivery, "failed", f"notification rendering failed: {exc}")
-        _write_history(history, [delivery])
-        logger.exception(
-            "Alert rendering failed rule_id=%s context_key=%s",
-            pending.rule_id,
-            pending.context_key,
-        )
-
     try:
         subject, body = NotificationRenderer(settings).render(rule, state, context)
     except Exception as exc:
-        fail(exc)  # 本文はどの配送も使うので、すべての配送が失敗になる。
-        return
-    try:
-        _check_email_headers(settings, subject)
-    except Exception as exc:
-        fail(exc)  # メールの配送だけの失敗。
-        return
+        fail(waiting, exc)
+        return subject, body
+    if mail := [delivery for delivery in waiting if delivery.channel == EMAIL_CHANNEL]:
+        try:
+            _check_email_headers(settings, subject)
+        except Exception as exc:
+            fail(mail, exc)
+    return subject, body
 
-    await session.flush()
-    session.add(
-        AlertNotificationOutbox(
-            delivery_id=delivery.id,
-            subject=subject,
-            body=body,
-            from_address=settings.alert_email_from,
-            to_address=settings.alert_email_to or "(unset)",
-            message_id=make_msgid(domain="vcenter-event-assistant.local"),
-            notification={
-                "rule_id": pending.rule_id,
-                "rule_name": pending.rule_name,
-                "rule_type": pending.rule_type,
-                "alert_level": pending.alert_level,
-                "state": pending.state,
-                "context_key": pending.context_key,
-                "fired_at": as_utc(pending.fired_at).isoformat(),
-                "resolved_at": as_utc(pending.resolved_at).isoformat()
-                if pending.resolved_at
-                else None,
-                "extra_context": pending.extra_context,
-                "snapshot_lookback_hours": settings.alert_snapshot_lookback_hours,
-                **{
-                    name: str(value) if isinstance(value, uuid.UUID) else value
-                    for name, value in _given_target_values(pending).items()
-                },
-            },
-            created_at=now,
-            expires_at=now + timedelta(seconds=settings.alert_retry_ttl_seconds),
-            next_attempt_at=now,
-        )
+
+def _outbox_payload(pending: PendingAlertNotification, settings: Settings) -> dict[str, Any]:
+    """送信待ちに保存する通知の値（スナップショットが使う）。通知先によらず同じ形。"""
+    return {
+        "rule_id": pending.rule_id,
+        "rule_name": pending.rule_name,
+        "rule_type": pending.rule_type,
+        "alert_level": pending.alert_level,
+        "state": pending.state,
+        "context_key": pending.context_key,
+        "fired_at": as_utc(pending.fired_at).isoformat(),
+        "resolved_at": as_utc(pending.resolved_at).isoformat() if pending.resolved_at else None,
+        "extra_context": pending.extra_context,
+        "snapshot_lookback_hours": settings.alert_snapshot_lookback_hours,
+        **{
+            name: str(value) if isinstance(value, uuid.UUID) else value
+            for name, value in _given_target_values(pending).items()
+        },
+    }
+
+
+async def enqueue_notification(
+    session: AsyncSession, settings: Settings, pending: PendingAlertNotification
+) -> None:
+    """Called inside the same transaction as the alert state change.
+
+    通知先（``pending.targets``）ごとに配送と送信待ちを作る。1 つの通知先の設定の誤りや失敗は、ほかを止めない。履歴の
+    まとめは、配送の結果を決めてから計算し、最初の INSERT で書く（後から変えるのは、Webhook の本文を作れなかったときの
+    1 回だけ。2 回 UPDATE してはいけない理由は ``_claim_snapshot()``）。
+    """
+    now = utc_now()
+    pending = await with_resource_label(session, pending)
+    webhooks: dict[str, WebhookTarget] = {}
+    deliveries: list[AlertDelivery] = []
+    if pending.notify_reason in (None, WEBHOOK_ONLY):
+        if any(name != EMAIL_DESTINATION for name in pending.targets):
+            webhooks = {target.name: target for target in load_webhook_targets(settings)}
+        deliveries = [_new_delivery(name, settings, webhooks, now) for name in pending.targets]
+    subject, body = _render(pending, settings, deliveries)
+    history = AlertHistory(
+        rule_id=pending.rule_id,
+        alert_level=pending.alert_level,
+        state=pending.state,
+        context_key=pending.context_key,
+        # 鍵とは別の表記を持つ通知だけ、登録したときの表記を残す（ホストの鍵とほかの種別は NULL のまま）。
+        resource_label=pending.extra_context.get("resource_label") if _has_own_label(pending) else None,
+        **alert_target_values(pending),
+        registered_at=now,
+        occurred_at=transition_time(pending, now),
+        notified_at=now,
+        channel="none",
+        success=None,
+        delivery_status="skipped",
+        attempt_count=0,
+        # 理由のある通知は、画面が理由の文を出す。
+        error_message=_NO_TARGETS if pending.notify_reason is None and not deliveries else None,
+        notify_reason=pending.notify_reason,
     )
+    if deliveries:
+        _write_history(history, deliveries)
+    # Automatic incident evidence must still exist when nothing will be sent.
+    unsent = pending.notify_reason is None and all(delivery.status == "skipped" for delivery in deliveries)
+    if unsent:
+        history.snapshot_claimed_at = now
+    session.add(history)
+    await session.flush()
+    if deliveries:
+        alert_uid, sequence = await _alert_identity(session, pending)
+        for delivery in deliveries:
+            delivery.history_id, delivery.alert_uid, delivery.sequence = history.id, alert_uid, sequence
+        session.add_all(deliveries)
+        await session.flush()
+        await _add_to_outbox(session, settings, pending, history, deliveries, webhooks, subject, body, now)
+    if unsent:
+        await save_snapshot(session, pending, settings, now, history_id=history.id, now=now)
+
+
+async def _add_to_outbox(
+    session: AsyncSession, settings: Settings, pending: PendingAlertNotification, history: AlertHistory,
+    deliveries: Sequence[AlertDelivery], webhooks: Mapping[str, WebhookTarget], subject: str, body: str, now: datetime,
+) -> None:
+    """送信待ちの行を作る。Webhook の本文は、今の設定の ``format``・``include_details`` で作って保存する。"""
+    waiting = [delivery for delivery in deliveries if delivery.status == "pending"]
+    vcenter_name = None
+    if pending.vcenter_id is not None and any(
+        delivery.channel == WEBHOOK_CHANNEL and webhooks[delivery.destination].include_details for delivery in waiting
+    ):
+        vcenter_name = await session.scalar(select(VCenter.name).where(VCenter.id == pending.vcenter_id))
+    failed = False
+    for delivery in waiting:
+        is_mail, text = delivery.channel == EMAIL_CHANNEL, body
+        if not is_mail:
+            target = webhooks[delivery.destination]
+            try:
+                text = build_webhook_body(
+                    pending,
+                    delivery_id=delivery.id,
+                    alert_uid=delivery.alert_uid,
+                    sequence=delivery.sequence,
+                    reason=pending.reason,
+                    occurred_at=history.occurred_at,
+                    subject=subject,
+                    text=body,
+                    vcenter_name=vcenter_name,
+                    include_details=target.include_details,
+                    link=alerts_page_url(settings),
+                    format=target.format,
+                )
+            except Exception as exc:
+                _finish(delivery, "failed", f"webhook body could not be built: {type(exc).__name__}")
+                logger.exception("Webhook body failed rule_id=%s destination=%s", pending.rule_id, delivery.destination)
+                failed = True
+                continue
+        session.add(
+            AlertNotificationOutbox(
+                delivery_id=delivery.id,
+                subject=subject,
+                body=text,
+                from_address=settings.alert_email_from if is_mail else None,
+                to_address=(settings.alert_email_to or "(unset)") if is_mail else None,
+                message_id=make_msgid(domain="vcenter-event-assistant.local") if is_mail else None,
+                notification=_outbox_payload(pending, settings),
+                created_at=now,
+                expires_at=now + timedelta(seconds=settings.alert_retry_ttl_seconds),
+                next_attempt_at=now,
+            )
+        )
+    if failed:
+        _write_history(history, deliveries)
 
 
 def pending_from_outbox(row: AlertNotificationOutbox) -> PendingAlertNotification:

@@ -3,7 +3,7 @@
 メールのジョブとは、錠も件数の枠も別。送り先ごとに 1 列で、送り先どうしは同時、1 つの送り先には同時に 1 件だけ送る。
 履歴のまとめ・錠・スナップショットの番は、メールと同じ関数（``notification_outbox.py``）を使う。
 製品の頻度の上限（計画書 2.5 の「Teams と Slack の形」）に合わせて間隔を空け、再送になる失敗の後は、送り先ごとに待つ。
-本体が Webhook の配送の行を作るのは PR E3b から。それまでは、送るものが無い。
+配送の行は、登録（``enqueue_notification()``）が、ルールの通知先ごとに作る。
 """
 
 from __future__ import annotations
@@ -269,7 +269,7 @@ class _Job:
             return "skipped", "mock mode enabled; real webhook skipped", None
         target = self._targets.get(name)
         if target is None:
-            return "skipped", f"送り先 {name} が ALERT_WEBHOOKS にありません", None
+            return "skipped", outbox.missing_webhook_reason(name), None
         if self._channel is None:
             try:
                 self._channel = WebhookChannel(self._settings)

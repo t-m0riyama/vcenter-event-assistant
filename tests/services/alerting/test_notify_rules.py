@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -50,6 +51,11 @@ from vcenter_event_assistant.settings import get_settings
 VC = uuid4()
 START = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
 BOTH = ("email", "ops")
+OPS = SecretStr('[{"name": "ops", "url": "https://hooks.example.com/x"}]')
+
+
+def _set_targets(rule: AlertRule, targets) -> None:
+    rule.notify_targets = [name if name == "email" else f"webhook:{name}" for name in targets]
 
 
 class Clock:
@@ -96,7 +102,7 @@ async def rule(request, tmp_path, monkeypatch, clock):
 
 def _deps(**settings) -> AlertEvaluationDeps:
     return AlertEvaluationDeps(get_settings().model_copy(
-        update={"smtp_host": "smtp.test", "alert_email_to": "ops@example.com", **settings}
+        update={"smtp_host": "smtp.test", "alert_email_to": "ops@example.com", "alert_webhooks": OPS, **settings}
     ))
 
 
@@ -106,6 +112,7 @@ async def _states(session, rule) -> dict[str, AlertState]:
 
 async def _fire(rule, keys, kind=None, *, at=None, cooldown=None, targets=("email",), stage=None, deps=None) -> int:
     """1 回の評価。無い行は作り、kind を省くと行の状態から決める。"""
+    _set_targets(rule, targets)
     async with session_scope() as session:
         states = await _states(session, rule)
         candidates = []
@@ -117,13 +124,14 @@ async def _fire(rule, keys, kind=None, *, at=None, cooldown=None, targets=("emai
             candidates.append(FiringCandidate(
                 state, kind or ("repeat" if state.state == "firing" else "new"), values, {"details": f"発火 {key}"},
             ))
-        return await register_firings(_deps() if deps is None else deps, session, rule, candidates, cooldown=cooldown, targets=targets)
+        return await register_firings(_deps() if deps is None else deps, session, rule, candidates, cooldown=cooldown)
 
 
 async def _close(rule, key, to="resolved") -> list[str]:
+    _set_targets(rule, BOTH)  # 発火を知らせた後に通知先を変えても、知らせた先にだけ送る。
     async with session_scope() as session:
         state = (await _states(session, rule))[key]
-        return await register_closing(_deps(), session, rule, state, to=to, extra_context={"details": "x"}, rule_targets=BOTH)
+        return await register_closing(_deps(), session, rule, state, to=to, extra_context={"details": "x"})
 
 
 async def _history(rule) -> list[tuple[str, str, str | None]]:
@@ -139,7 +147,10 @@ async def _state(rule, key) -> AlertState:
 
 async def _bodies() -> list[str]:
     async with session_scope() as session:
-        return list(await session.scalars(select(AlertNotificationOutbox.body).order_by(AlertNotificationOutbox.history_id)))
+        return list(await session.scalars(
+            select(AlertNotificationOutbox.body).where(AlertNotificationOutbox.from_address.is_not(None))
+            .order_by(AlertNotificationOutbox.history_id)
+        ))
 
 
 # --- 知らせるかどうかの表 ---
@@ -250,7 +261,7 @@ async def test_cooldown_counts_from_last_notification_even_after_resolution(rule
     clock.now += timedelta(minutes=10)
     assert await _fire(rule, ["a"], cooldown=cooldown) == 0  # firing のまま。行は作らない
     async with session_scope() as session:
-        await close_silently(_deps(), session, rule, (await _states(session, rule))["a"], extra_context={})
+        await close_silently(_deps(), session, rule, (await _states(session, rule))["a"], reason="quiet")
     clock.now += timedelta(minutes=10)
     assert await _fire(rule, ["a"], cooldown=cooldown) == 0
     # 通知なしの解消は email を残すので、手で解消すると、発火を受け取ったメールに回復が届く
@@ -279,8 +290,8 @@ async def test_silent_close_writes_a_row_only_for_webhooks(rule, clock) -> None:
     await _fire(rule, ["a", "b"], targets=BOTH)
     async with session_scope() as session:
         states = await _states(session, rule)
-        assert await close_silently(_deps(), session, rule, states["a"], extra_context={}) == []
-        assert await close_silently(_deps(), session, rule, states["b"], extra_context={}, configured=["ops"]) == ["ops"]
+        assert await close_silently(_deps(alert_webhooks=None), session, rule, states["a"], reason="quiet") == []
+        assert await close_silently(_deps(), session, rule, states["b"], reason="quiet") == ["ops"]
     assert (await _history(rule))[2:] == [("b", "resolved", "webhook_only")]
     assert [(await _state(rule, key)).open_targets for key in "ab"] == [["email"], ["email"]]
 
@@ -303,7 +314,7 @@ async def test_silently_closed_event_type_row_keeps_the_mail_for_later_recovery(
 
     await event(1, now - timedelta(minutes=2))
     async with session_scope() as session:
-        await close_silently(_deps(), session, rule, (await _states(session, rule))[key], extra_context={})
+        await close_silently(_deps(), session, rule, (await _states(session, rule))[key], reason="out_of_scope")
     assert (await _state(rule, key)).open_targets == ["email"]
     await event(2, now - timedelta(minutes=1))
     # ルールの通知先（``_close`` は Webhook も渡す）ではなく、発火を知らせた先に送る
@@ -366,7 +377,7 @@ async def test_resolved_at_follows_silent_close_and_refiring(rule, clock) -> Non
     await _fire(rule, ["a"])
     clock.now += timedelta(minutes=1)
     async with session_scope() as session:
-        await close_silently(_deps(), session, rule, (await _states(session, rule))["a"], extra_context={})
+        await close_silently(_deps(), session, rule, (await _states(session, rule))["a"], reason="quiet")
     assert as_utc((await _state(rule, "a")).resolved_at) == clock.now
     await _fire(rule, ["a"])
     assert (await _state(rule, "a")).resolved_at is None
@@ -380,13 +391,13 @@ async def test_cooldown_ignores_a_notification_in_the_future(rule, clock) -> Non
     assert await _fire(rule, ["a"], cooldown=timedelta(minutes=30)) == 1
 
 
-# --- 筋書き。Webhook の名前が要るものは、通知先の計算だけを追う（送るのは E3） ---
+# --- 筋書き。(e)〜(g) は通知先の計算だけを追う（配送まで通すのは ``test_deliver_per_target.py``） ---
 
 
 def test_scenario_e_renamed_webhook() -> None:
     opened = opened_targets([], BOTH, configured=["ops"])
     assert opened == ["email", "ops"]
-    assert closing_targets(opened, BOTH) == ["email", "ops"]  # ops は E3 で skipped になる
+    assert closing_targets(opened, BOTH) == ["email", "ops"]  # ops の配送は skipped になる
     assert opened_targets([], BOTH, configured=["ops2"]) == ["email"]
     assert silent_close_targets(["email"], configured=["ops2"]) == ([], ["email"])
     assert silent_close_targets(["email", "ops"], configured=["ops2"]) == ([], ["email"])
@@ -438,13 +449,13 @@ async def test_scenario_j_stage_advances_over_the_limit(rule, clock) -> None:
 
 
 async def test_scenario_5_webhook_only_firing_is_not_a_new_firing(rule, clock) -> None:
-    """上限に数えず、スナップショットを作らない。新着と最初の兆候から除くのは E3。"""
+    """上限に数えず、スナップショットを作らない。"""
     await _fire(rule, ["seed"])
     async with session_scope() as session:
         state = (await _states(session, rule))["seed"]
         deps = _deps(smtp_host=None)
         for _ in range(20):
-            deps.queue_notify(rule, state, {}, notify_reason="webhook_only")
+            deps.queue_notify(rule, state, {}, targets=["ops"], notify_reason="webhook_only", reason="moved")
         await deps.persist_pending(session)
         assert await session.scalar(select(func.count()).select_from(IncidentTimelineManualSnapshot)) == 0
     assert await _fire(rule, [f"k{i:02}" for i in range(20)]) == 19
@@ -553,14 +564,19 @@ async def test_assigned_rows_are_written_in_id_order(rule, clock, monkeypatch) -
     assert {(await _state(rule, key)).state for key in "abc"} == {"stale"}
 
 
-def test_marking_a_new_row_keeps_targets_handed_over_from_another_key() -> None:
-    """鍵の移動で引き継いだ先を、まだ保存していない行の発火で消さない。"""
-    for state, expected in (
-        (AlertState(state="firing"), ["email"]), (AlertState(open_targets=["ops"]), ["ops", "email"]),
-        (AlertState(open_targets=["email"]), ["email"]),
-    ):
-        mark_notified(state)
-        assert state.open_targets == expected
+@pytest.mark.parametrize(("targets", "sent", "opened"), [
+    (None, ["email"], ["email"]), (["webhook:ops"], ["ops"], ["ops"]), ([], [], []),
+    (["email", "webhook:gone"], ["email", "gone"], ["email"]),
+])
+def test_marking_a_firing_opens_only_the_targets_of_the_rule(targets, sent, opened) -> None:
+    """新しい行と、NULL の残った解消済みの行。設定に無い名前は、送る先には入れ（``skipped`` を残す）、開いている先には入れない。"""
+    rule = AlertRule(name="r", notify_targets=targets)
+    for state in (AlertState(state="firing"), AlertState(id=1, state="resolved")):
+        assert mark_notified(_deps(), rule, state) == sent
+        assert state.open_targets == opened
+    still_firing = AlertState(id=1, state="firing")  # NULL の発火中の行は、メールに知らせている。
+    mark_notified(_deps(), rule, still_firing)
+    assert still_firing.open_targets == list(dict.fromkeys(["email", *opened]))
 
 
 # --- 古い状態の行の削除 ---

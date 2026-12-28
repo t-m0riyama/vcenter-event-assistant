@@ -28,8 +28,8 @@ from vcenter_event_assistant.api.schemas import (
 )
 from vcenter_event_assistant.api.schemas.alerts import (
     EMAIL_NOTIFY_TARGET,
-    WEBHOOK_NOTIFY_PREFIX,
     AlertRuleType,
+    AlertWebhookRead,
     ensure_alert_rule_config_json,
     validate_alert_rule_config,
 )
@@ -41,7 +41,10 @@ from vcenter_event_assistant.services.alert_history_read import AlertHistoryTarg
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.alerting.alert_eval_common import MANUALLY_RESOLVABLE_RULE_TYPES
 from vcenter_event_assistant.services.alerting.metric_run import METRIC_DURATION_KEYS, expected_read_range
-from vcenter_event_assistant.services.alerting.notification.webhook_config import load_webhook_targets
+from vcenter_event_assistant.services.alerting.notification.webhook_config import (
+    WEBHOOK_NOTIFY_PREFIX,
+    load_webhook_targets,
+)
 from vcenter_event_assistant.services.alerting.notify_rules import AlertStateChanged
 from vcenter_event_assistant.services.incident_timeline_snapshot import alert_rule_captures_evidence
 from vcenter_event_assistant.settings import Settings
@@ -68,6 +71,13 @@ def _is_alert_rule_name_unique_violation(exc: IntegrityError) -> bool:
 async def list_alert_rules(session: AsyncSession = Depends(get_session)):
     res = await session.execute(select(AlertRule).order_by(AlertRule.name.asc()))
     return list(res.scalars().all())
+
+
+@router.get("/webhooks", dependencies=[RequireViewer], response_model=list[AlertWebhookRead])
+async def list_alert_webhooks(settings: Settings = Depends(get_app_settings)) -> list[AlertWebhookRead]:
+    """ルールの通知先に選べる Webhook の名前と形（設定の順）。URL と鍵は返さない。"""
+    return [AlertWebhookRead(name=target.name, format=target.format) for target in load_webhook_targets(settings)]
+
 
 CAPTURE_EVIDENCE = "capture_evidence"
 

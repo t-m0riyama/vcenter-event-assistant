@@ -23,6 +23,8 @@ from vcenter_event_assistant.settings import Settings
 WebhookFormat = Literal["json", "teams", "slack"]
 
 MAX_WEBHOOK_TARGETS = 10
+# ルールの通知先（``alert_rules.notify_targets``）での、Webhook の名前の前に付ける印。
+WEBHOOK_NOTIFY_PREFIX = "webhook:"
 # 名前は配送の ``destination``（64 文字）に入る。通知先の一覧では ``webhook:名前`` と書くので、``:`` は使えない。
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 # 履歴の ``channel`` と、メールの通知先の名前。
