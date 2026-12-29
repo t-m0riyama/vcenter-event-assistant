@@ -11,10 +11,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.api.auth_deps import Principal, RequireAdmin, get_current_principal
 from vcenter_event_assistant.api.deps import get_session
-from vcenter_event_assistant.api.schemas.log_hosts import LogHostLinkInput, LogHostLinkRead
+from vcenter_event_assistant.api.schemas.log_hosts import LogHostLinkInput, LogHostLinkRead, LogHostListRead
 from vcenter_event_assistant.auth.audit import audit
 from vcenter_event_assistant.db.models import LogHostLink
-from vcenter_event_assistant.services.log_host_links import LogHostLinkError, delete_link, save_link
+from vcenter_event_assistant.services.log_host_links import (
+    LogHostLinkError,
+    delete_link,
+    list_log_hosts,
+    save_link,
+)
 
 router = APIRouter(prefix="/log-hosts", tags=["log hosts"], dependencies=[RequireAdmin])
 
@@ -42,6 +47,12 @@ async def _commit_and_audit(
         host_moid=link.host_moid,
         host_name=link.host_name,
     )
+
+
+@router.get("")
+async def get_log_hosts(session: Session) -> LogHostListRead:
+    """ホストの表記の一覧に、今の対応・対応の状態・候補を付ける。候補は確定しない。"""
+    return LogHostListRead.model_validate(await list_log_hosts(session))
 
 
 @router.put("/links", responses={201: {"model": LogHostLinkRead}})
