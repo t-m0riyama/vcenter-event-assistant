@@ -3260,3 +3260,96 @@ async def test_incident_alert_condition_migration_round_trip(tmp_path, backend) 
                 await tx.rollback()
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_log_host_links_migration_round_trip(tmp_path, backend) -> None:
+    """ログのホストの表記と moid の対応の表を足す（Issue #569 の PR B1a）。"""
+    import os
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy import String
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+    from vcenter_event_assistant.db.models import LogHostLink, VCenter
+    from vcenter_event_assistant.db.session import _sqlite_engine
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+        engine = create_async_engine(url)
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'log_host_links.db'}"
+        engine = _sqlite_engine(url)
+    settings = get_settings().model_copy(update={"database_url": url})
+    cfg = alembic_config(settings=settings)
+    before, revision = "a576e3a4b5c6", "a569b1c2d3e4"
+    table = "log_host_links"
+    links = LogHostLink.__table__
+    vcenters = VCenter.__table__
+    now = datetime.now(timezone.utc)
+
+    def migrate(conn, action, target):
+        _run_with_connection(conn, cfg, lambda cc: action(cc, target))
+
+    def check_schema(conn, *, upgraded):
+        inspector = inspect(conn)
+        assert inspector.has_table(table) is upgraded
+        if not upgraded:
+            return
+        columns = {c["name"]: c for c in inspector.get_columns(table)}
+        assert columns.keys() == {c.name for c in links.columns}
+        assert {name for name, c in columns.items() if c["nullable"]} == {"vcenter_instance_uuid"}
+        for column in links.columns:
+            if isinstance(column.type, String):
+                assert columns[column.name]["type"].length == column.type.length, column.name
+        key, = inspector.get_foreign_keys(table)
+        assert key["referred_table"] == "vcenters" and key["options"]["ondelete"] == "CASCADE"
+        unique, = inspector.get_unique_constraints(table)
+        assert (unique["name"], unique["column_names"]) == ("uq_log_host_links_host", ["vcenter_id", "host_key"])
+
+    def row(vc, **values):
+        return {
+            "id": uuid4(), "vcenter_id": vc, "host": "ESXi-1", "host_key": "esxi-1", "host_moid": "host-1",
+            "host_name": "esxi-1", "created_by": "admin", "updated_by": "admin", "created_at": now,
+            "updated_at": now, "revision": uuid4(), **values,
+        }
+
+    try:
+        async with engine.connect() as conn, conn.begin() as tx:
+            if backend == "postgres":
+                schema = f"log_host_links_{uuid4().hex}"
+                await conn.execute(text(f"CREATE SCHEMA {schema}"))
+                await conn.execute(text(f"SET LOCAL search_path TO {schema}"))
+            await conn.run_sync(migrate, command.upgrade, before)
+            await conn.run_sync(check_schema, upgraded=False)
+            for _ in range(2):
+                await conn.run_sync(migrate, command.upgrade, revision)
+                await conn.run_sync(check_schema, upgraded=True)
+                # 途中で止まった SQLite の移行を流し直しても落ちない。
+                await conn.run_sync(migrate, command.stamp, before)
+                await conn.run_sync(migrate, command.upgrade, "head")
+                assert await get_applied_alembic_revision(conn) == get_alembic_head(settings=settings)
+                vc = uuid4()
+                await conn.execute(vcenters.insert().values(
+                    id=vc, name=f"vc-{vc.hex}", host="vc.example", port=443, username="u", password="p",
+                    is_enabled=True,
+                ))
+                await conn.execute(links.insert().values(**row(vc)))
+                with pytest.raises(IntegrityError):
+                    async with conn.begin_nested():
+                        await conn.execute(links.insert().values(**row(vc, host="esxi-1")))
+                await conn.execute(links.insert().values(**row(vc, host="192.0.2.1", host_key="192.0.2.1")))
+                await conn.execute(vcenters.delete().where(vcenters.c.id == vc))
+                assert await conn.scalar(text(f"SELECT count(*) FROM {table}")) == 0
+                await conn.run_sync(migrate, command.downgrade, before)
+                await conn.run_sync(check_schema, upgraded=False)
+            await tx.rollback()
+    finally:
+        await engine.dispose()

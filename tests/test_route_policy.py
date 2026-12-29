@@ -181,6 +181,9 @@ EXPECTED: dict[tuple[str, str], str] = {
     ("POST", "/api/plugins/ssh/connections/{identifier}/host-key"): ADMIN,
     ("POST", "/api/plugins/ssh/connections/{identifier}/approve"): ADMIN,
     ("GET", "/api/plugins/vcenters/{identifier}/hosts"): ADMIN,
+    # ログのホストの対応
+    ("PUT", "/api/log-hosts/links"): ADMIN,
+    ("DELETE", "/api/log-hosts/links/{identifier}"): ADMIN,
     # 診断の設定と実行
     ("GET", "/api/diagnostics/ssh/credentials"): ADMIN,
     ("POST", "/api/diagnostics/ssh/credentials"): ADMIN,
