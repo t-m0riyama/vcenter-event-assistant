@@ -326,9 +326,36 @@
 `POST /api/incident-timeline/view` は、期間内の出来事とハイライトを返す。対象の絞り込みに使う要求の項目は次のとおり。
 
 - `entity_moid` は省略できる。前後の空白を除いたあとの上限は 256 文字で、空なら未指定として扱う。指定する場合は `vcenter_id` が必要で、無ければ `422` を返す。
-- `entity` は省略でき、上限は 1024 文字。moid を指定しないときは名前の部分一致に使う。moid を指定したときは、moid の無いイベントとログの名前の完全一致に使う。いずれも大文字と小文字を区別しない。
+- `entity` は省略でき、上限は 1024 文字。moid を指定しないときは名前の部分一致に使う。moid を指定したときは、moid の無いイベントと、対応の無いホストのログの名前の完全一致に使う。いずれも大文字と小文字を区別しない。
 
 ログの行の `ref.log_host`（集めたホストの、接続先の表記）と `ref.log_kind`（ログの種類）は、ログの行だけに入り、ほかの行では `null` になる（Issue #569）。この項目より前に保存した結果には無い。調査資料の `items.csv` の列には足さない。
+
+ログのホストの対応（[2.11](#211-ログのホストの対応)）は、要求ごとに 1 度だけ読み、絞り込みと行の形に使う（Issue #569 の PR C1b）。
+
+| 要求の対象 | 当てるログ |
+|---|---|
+| なし | すべて |
+| `entity` だけ | ホストの表記の部分一致。対応は使わない |
+| `entity_moid` だけ | その moid に結んだ表記。無ければ集計しない |
+| `entity_moid` と `entity` | その moid に結んだ表記と、**対応の無い**表記のうち `entity` と完全に一致するもの |
+
+- 使う対応は、状態が `ok`・`unverified`・`host_missing` のもの。`ambiguous`・`vcenter_log`・`instance_changed` の対応と、別の moid の対応がある表記は、名前が `entity` と同じでも拾わない。`unverified`（収集の設定の一部を読めない）を `ok` と同じに使うのは、利用者の決定（2026-12-29）。
+- プラグインの一覧がまだ無いとき（起動の途中など）も `unverified` と同じに扱い、500 にしない。このときは、接続先から決まる `ambiguous` と、`product` による `vcenter_log` を見分けられない。
+- ログの行・件数の推移（`log_error`）・`new_log_patterns`・`unusual_log_hosts` は、同じ条件（`LogHostFilter`）を使う。`unusual_log_hosts` は表記ごとに数え、同じ moid に結んだ表記を足し合わせない。
+- 照合は表記の `host_key`（小文字にした値）で行う。SQLite の `lower()` は ASCII だけを、PostgreSQL の `lower()` はロケールに従って小文字にするので、対応の表記に出てくる ASCII 以外の文字は、大文字を SQL の `replace()` で置き換えてから比べる。置き換えるのは 1 つの表記につき 32 種の文字まで（`_MAX_FOLDED_LETTERS`）で、超えた分は大文字の綴りを拾わない。語末のシグマ（`ς`）のように前後の文字で小文字が変わる文字は、拾えないか、別の表記を拾うことがある（`ασ` と `ΑΣ` を別の moid に結ぶと、片方で絞ったときに、もう片方の行が出る）。`İ` は、PostgreSQL でだけ同じことが起きうる。
+- 使う対応のある行は、`ref.entity_moid` に moid、`entity_name` にインベントリの今の名前（見えなければ、確定したときの名前）、`entity_type` に `HostSystem` を入れる。`title`（「ホストの表記 ログの種類」）と、行をまとめる単位は変えない。ほかの行は、`entity_name` が表記、`entity_type` が `host` のまま。
+- 対応はあるが使わない（`ambiguous`・`vcenter_log`・`instance_changed`）行には、`ref.log_link_unused` に真を入れる。ほかの行では `null`。`top_entities` は、この行を同名の moid の対象に合算せず、名前だけの対象として数える。画面の照合（`clueRows.ts`）も同じに扱う。`items.csv` と LLM の材料には入れない。
+- 応答の `log_scope` は、ログをどう絞ったかを表す。手掛かり（`/alarm-clues`）の応答にも入る。
+
+  | 値 | 意味 |
+  |---|---|
+  | `all` | 対象で絞っていない |
+  | `linked` | 対応で絞った（名前の一致を併せて使った場合を含む） |
+  | `name` | 名前だけで絞った |
+  | `none` | 当てるホストが無く、ログを集計していない。moid だけで対応が無いときと、`entity` と同じ表記に使えない対応か別の moid の対応があり、ほかに当てる表記が無いとき |
+  | `null` | `sources` に `log` が無いか、この項目より前に保存した結果 |
+
+- 調査資料の Markdown は、`linked` のときだけ条件に「ログの絞り込み」の行を足す。LLM の材料には `log_scope` を入れない。
 
 `highlights.top_entities` の各要素の `entity_moid` は、vCenter と moid で数えた対象に入る。名前だけで数えた対象では `null` になる。手動スナップショットの `view_request` にも `entity_moid` を保存できる。
 
@@ -355,7 +382,7 @@
 `POST /api/incident-timeline/alarm-clues`（viewer 以上）は、アラーム区間 1 件の対象と発生の前後に絞った手掛かりを返す。タイムラインで対象アラームを選んだときに、期間全体の「自動で見つけた手掛かり」の代わりに出す。
 
 - 要求は `alarm_interval_id`（必須）と、本体の読み込みから引き継ぐ `min_score`・`sources`・`metric_threshold_cpu_pct`・`metric_threshold_memory_pct`。ほかの項目は 422 になる。
-- 窓と対象はサーバーがアラーム区間から決める。対象はその区間の `vcenter_id` と `entity_moid` で、`/view` と同じく区間の対象名（`entity_name`）も組で使う。moid の無いイベントと、ログ（`host` が対象名と完全に一致するもの）は対象名で拾う。
+- 窓と対象はサーバーがアラーム区間から決める。対象はその区間の `vcenter_id` と `entity_moid` で、`/view` と同じく区間の対象名（`entity_name`）も組で使う。moid の無いイベントは対象名で拾う。ログは `/view` と同じ条件（ホストの対応と、対応の無い表記の対象名との完全一致）で絞り、`log_scope` を返す。
 - 窓は `[発生の 1 時間前, min(発生の 30 分後, いま))` で、秒に切り捨てる。発生がいまより 1 時間以上先（時計のずれ）のときは、発生の 30 分後までにする。
 - 応答（`IncidentTimelineAlarmClues`）は、対象と窓（`anchor_utc` は発生時刻）、`first_signal`、`new_event_types`、構成変更（`config_changes`・`config_changes_total`・`config_change_counts`・`config_changes_truncated`）、`omitted_sources` を持つ。構成変更は窓の始まりから発生まで（発生を含む）で、`sources` に `event` が無いときは `config_changes` が `null` になる。新しい種別は、窓の直前の同じ長さの期間と比べる。
 - 平常との比較、障害パターン、初出のログパターン、影響の大きい対象、件数の推移は計算しない。件数の推移のためのイベントとログの時間帯ごとの GROUP BY（条件に合う全行を読む）も走らせない。
@@ -491,7 +518,7 @@
 
 ### 2.11 ログのホストの対応
 
-ログのホストの表記（`log_records.host`。SSH の接続先の FQDN・短い名前・IP）を、インベントリの ESXi ホストの moid に結ぶ（Issue #569）。正本は [計画書](../plans/2026-12-29-log-kinds-and-host-moid.md) の 2.3。どの API も admin だけが使え、プラグイン管理（`VEA_PLUGIN_MANAGEMENT_ENABLED`）が無効でも使える。実装は `services/log_host_links.py`、表は `log_host_links`（移行 `a569b1c2d3e4`）。**ログを絞る側（タイムライン・平常比較）は、まだ対応を読まない。**
+ログのホストの表記（`log_records.host`。SSH の接続先の FQDN・短い名前・IP）を、インベントリの ESXi ホストの moid に結ぶ（Issue #569）。正本は [計画書](../plans/2026-12-29-log-kinds-and-host-moid.md) の 2.3。どの API も admin だけが使え、プラグイン管理（`VEA_PLUGIN_MANAGEMENT_ENABLED`）が無効でも使える。実装は `services/log_host_links.py`、表は `log_host_links`（移行 `a569b1c2d3e4`）。タイムラインと平常比較が、対応をどう使うかは [2.6](#26-タイムライン) に書いた。
 
 - `GET /api/log-hosts` は、ホストの表記の一覧に、今の対応・対応の状態・候補を付けて返す。
   - 応答: `settings_readable`（真偽）・`unreadable_collectors`（設定を読めない収集の ID）・`vcenters`。`vcenters` は登録したすべての vCenter を名前の順に並べ、`vcenter_id`・`vcenter_name`・`inventory_synced`・`inventory_hosts`（今見えている ESXi ホストの `host_moid`・`host_name`）・`hosts`・`hosts_total` を持つ。

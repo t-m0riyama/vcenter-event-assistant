@@ -23,6 +23,7 @@ export function AlarmClueCards({ clues, tab, loadedPeriod, clueConditions, clueA
   const includesEvents = clueConditions.sources?.includes('event') !== false
   const eventsUnselected = !includesEvents && (tab === 'detection' || clues.new_event_types.length === 0)
   const logsNotCollected = clueConditions.sources?.includes('log') !== false && !clues.entity_name.trim()
+    && clues.log_scope !== 'linked'
   const fromMs = parseApiUtcInstantMs(loadedPeriod.from)
   const toMs = parseApiUtcInstantMs(loadedPeriod.to)
   const canSetAnchor = (timestamp: string) => {

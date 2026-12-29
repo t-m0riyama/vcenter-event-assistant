@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { VIEW_RESPONSE_EXAMPLE } from '../../test/timelineViewFixtures'
 import { eventPatternsResponseSchema } from './eventPatterns'
+import { incidentTimelineAlarmCluesSchema } from './incidentTimelineAlarmClues'
 import { incidentTimelineViewResponseSchema } from './incidentTimelineView'
 
 describe('incidentTimelineViewResponseSchema', () => {
@@ -231,6 +232,21 @@ describe('incidentTimelineViewResponseSchema', () => {
     expect(parsed.highlights.detected_patterns[0].history).toMatchObject({ status: 'recorded', count: 2 })
     const [, newGroup] = parsed.highlights.detected_pattern_rows ?? []
     expect(newGroup.kind === 'group' && newGroup.group.history?.status).toBe('later')
+  })
+
+  it('ログの絞り方（log_scope）を読み、項目の無い保存済みの結果も読める（Issue #569）', () => {
+    const clues = {
+      alarm_interval_id: '11111111-1111-4111-8111-111111111111', vcenter_id: '22222222-2222-4222-8222-222222222222',
+      alarm_name: 'A', entity_moid: 'host-1', entity_name: '', entity_type: 'HostSystem',
+      from_utc: '2026-03-22T00:00:00Z', to_utc: '2026-03-22T01:00:00Z', anchor_utc: '2026-03-22T00:30:00Z',
+    }
+    for (const [schema, body] of [
+      [incidentTimelineViewResponseSchema, VIEW_RESPONSE_EXAMPLE], [incidentTimelineAlarmCluesSchema, clues],
+    ] as const) {
+      expect(schema.parse(body).log_scope).toBeUndefined()
+      expect(schema.parse({ ...body, log_scope: null }).log_scope).toBeNull()
+      expect(schema.parse({ ...body, log_scope: 'linked' }).log_scope).toBe('linked')
+    }
   })
 
   it('パターン一覧でデバイスの発生を読める', () => {

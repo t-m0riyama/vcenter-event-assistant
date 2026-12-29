@@ -161,9 +161,14 @@ def _conditions(
     zone: ZoneInfo,
     current_vcenter_name: str | None,
 ) -> list[str]:
+    # 対応を使ったときだけ書く。対応の無い環境の報告書は変えない（Issue #569）。
+    log_scope = (
+        ["- ログの絞り込み: ログのホストの対応（対応の無いホストは、名前の完全一致）"] if result.log_scope == "linked" else []
+    )
     if request is None:
         return [
             f"- 期間: {_time(result.from_utc, zone)} ～ {_time(result.to_utc, zone)}",
+            *log_scope,
             f"- その他の条件: {_CONDITIONS_UNREADABLE}",
         ]
     vcenter = (
@@ -183,6 +188,7 @@ def _conditions(
         f"- vCenter: {vcenter}",
         f"- {entity_label}: {_code(request.entity)}",
         f"- {_moid_label(result, request)}: {_code(request.entity_moid)}",
+        *log_scope,
         f"- 種別: {sources}",
         f"- min_score: {_number(request.min_score)}",
         f"- メトリクスのしきい値: CPU {_percent(request.metric_threshold_cpu_pct)}、"
@@ -858,9 +864,9 @@ def _items_csv(result: IncidentTimelineViewResponse, zone: ZoneInfo) -> bytes:
             fields["kind_label"] = _SOURCES[item.kind]
             # 共通の対象の鍵（Issue #573 の PR F）の scope_kind・scope_value は列に足さない（今の列を変えない）。
             # 対象は detail の「対象: クラスタ cl01」に出る。
-            # ログの行の log_host・log_kind（Issue #569）も同じ。題の「ホストの表記 種類」に出る。
+            # ログの行の log_host・log_kind・log_link_unused（Issue #569）も同じ。題の「ホストの表記 種類」に出る。
             fields.update(item.ref.model_dump(
-                exclude={"peak_at_utc", "scope_kind", "scope_value", "log_host", "log_kind"},
+                exclude={"peak_at_utc", "scope_kind", "scope_value", "log_host", "log_kind", "log_link_unused"},
             ))
             for key, value in (
                 ("timestamp", item.timestamp_utc),

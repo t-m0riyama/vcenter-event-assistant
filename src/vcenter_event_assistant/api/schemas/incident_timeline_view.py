@@ -161,6 +161,10 @@ class IncidentTimelineItemRef(BaseModel):
     # ログの行（kind="log"）でだけ入る（Issue #569）。この項目より前に保存した結果には無い。
     log_host: str | None = Field(default=None, description="ログを集めたホストの、接続先の表記")
     log_kind: str | None = Field(default=None, description="ログの種類")
+    log_link_unused: bool | None = Field(
+        default=None,
+        description="ホストの対応はあるが、確かめ直すまで使わない表記のログなら真。名前が同じでも、moid のある対象のログとはみなさない",
+    )
     # 以下はメトリクスの超過区間（kind="metric"）の行でだけ入る。
     threshold_pct: float | None = Field(default=None, description="当てた閾値（%）")
     peak_value: float | None = Field(default=None, description="期間内の区間のピーク値（%）")
@@ -548,6 +552,8 @@ class IncidentTimelineOmittedSource(BaseModel):
     )
 
 
+# ログをどう絞ったか（Issue #569）。``services/log_host_links.py`` が決める。
+LogScope = Literal["all", "linked", "name", "none"]
 TimelineContextSection = Literal["impact", "top_vms", "alarm_intervals"]
 
 
@@ -587,6 +593,14 @@ class IncidentTimelineViewResponse(BaseModel):
             "行数が上限を超えたため、一覧（items）とハイライトから省いた種別（metric / log）。"
             "log の俯瞰の件数（log_error）は返す。metric の俯瞰（metric_breach）は区間を作れないので 0 になり、"
             "実際の件数は分からない。省いていなければ空の配列。"
+        ),
+    )
+    log_scope: LogScope | None = Field(
+        default=None,
+        description=(
+            "ログをどう絞ったか（Issue #569）。all は絞っていない、linked はホストの対応で絞った（対応の無いホストの名前の"
+            "完全一致を含む）、name は名前だけで絞った、none は当てるホストが無く集計していない。null はログを読み込んで"
+            "いないか、この項目より前に保存した結果"
         ),
     )
     # 以下の 4 つは、サーバーが保存と出力をするときだけ入れる（Issue #578）。None なら直列化で欄ごと外す。
@@ -657,6 +671,7 @@ class IncidentTimelineAlarmClues(BaseModel):
     config_change_counts: dict[str, int] = Field(default_factory=dict)
     config_changes_truncated: bool = False
     omitted_sources: list[IncidentTimelineOmittedSource] = Field(default_factory=list)
+    log_scope: LogScope | None = Field(default=None, description="ログをどう絞ったか。値は /view と同じ")
     member_scope: Literal["cluster", "datacenter"] | None = Field(
         default=None,
         description=(

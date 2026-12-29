@@ -82,6 +82,8 @@ TIMELINE_FIELDS: dict[str, dict[str, str]] = {
         "overview": "M+", "items": "S:items", "highlights": "M", "omitted_sources": "M",
         # 影響範囲・原因 VM・アラームの区間（Issue #578）は送らない（計画書 docs/plans/2026-12-10-detection-history-and-evidence.md の 9 章）。
         **_rules("N", "impact", "top_vms", "alarm_intervals", "omitted_sections"),
+        # ログをどう絞ったか（Issue #569）は画面と調査資料の注記に使う値で、送らない。
+        "log_scope": "N",
     },
     "IncidentTimelineOverviewBucket": _rules(
         "P", "bucket_start_utc", "event_total", "event_notable", "alert", "metric_breach", "log_error",
@@ -101,7 +103,7 @@ TIMELINE_FIELDS: dict[str, dict[str, str]] = {
         "alert_rule_type": "V:alert_rule_type", "alert_state": "V:alert_state",
         "metric_key": "V:metric_key", "entity_moid": "I:moid", "scope_value": "S:scope_value",
         "log_host": "I:host", "log_kind": "V:log_kind",
-        **_rules("N", "alert_rule_name", "event_id", "alert_history_id", "alert_rule_id", "log_id"),
+        **_rules("N", "alert_rule_name", "event_id", "alert_history_id", "alert_rule_id", "log_id", "log_link_unused"),
     },
     "IncidentTimelineHighlights": {
         **_rules("M", "first_signal", "top_entities", "new_event_types", "new_log_patterns",

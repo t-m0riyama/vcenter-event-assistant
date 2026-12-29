@@ -29,7 +29,7 @@ EVENT_SEVERITIES = frozenset({"error", "warning", "info", "user"})
 LOG_SEVERITIES = frozenset({"panic", "critical", "error", "warning", "info", "debug", "verbose"})
 # 遠隔のログのコレクタの組み込みの種類（config.py の PRESETS）。
 LOG_KINDS = frozenset({"vmkernel", "hostd", "vpxa", "vpxd"})
-# タイムラインのログの項目の entity_type（incident_timeline_view.py の _LOG_ENTITY_TYPE）。
+# ホストの対応の無い、タイムラインのログの項目の entity_type（incident_timeline_view.py の _LOG_ENTITY_TYPE）。
 LOG_ENTITY_TYPE = "host"
 # 対象の種類: プラグイン API が受け付ける vSphere の管理対象の型と、ログの項目の値。
 ENTITY_TYPES = frozenset({

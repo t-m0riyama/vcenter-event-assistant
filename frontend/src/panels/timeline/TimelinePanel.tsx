@@ -714,7 +714,9 @@ export function TimelinePanel({
   const includesEvents = resultSources.includes('event')
   const resultEntity = c.savedView ? c.conditions.entity : c.loadedRequest?.entity
   const resultEntityMoid = c.savedView ? entityMoid : c.loadedRequest?.entity_moid
+  // ホストの対応で絞れたとき（linked）は、対象名が無くてもログを集計している（Issue #569）
   const logsNotCollected = resultSources.includes('log') && Boolean(resultEntityMoid) && !resultEntity?.trim()
+    && data?.log_scope !== 'linked'
   const unknownItemSources = unknownTimelineItemSources(resultSources, data?.omitted_sources ?? [], logsNotCollected)
   const itemFilterNotes = [
     (data?.truncated || data?.config_change_items_truncated) && '（一部の行だけ）',
