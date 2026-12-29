@@ -597,6 +597,30 @@ describe('matchHighlight', () => {
     expect(match({ vcenterId: VC, entityMoid: 'host-1' })).toEqual(['alert:1'])
   })
 
+  it('対応を使わないログの行（log_link_unused）は、同名でも moid の対象に当てない（バックエンドと同じ。Issue #569）', () => {
+    const log = (id: string, unused: boolean) => row(id, {
+      kind: 'log', level: 'error', timestamp_utc: '2026-03-22T00:12:00Z', end_utc: null, entity_name: 'esx01',
+      ref: { log_host: 'esx01', log_kind: 'vmkernel', log_link_unused: unused || null },
+    })
+    const named = row('event:2', { ref: { event_type: 'HostEvent' } })
+    const items = [row('event:1'), named, log('log:1', true), log('log:2', false)]
+    const target = { ...TARGET, vcenter_name: null, item_count: 1, first_seen_utc: START }
+    const clue = (data: typeof target | (Omit<typeof target, 'entity_moid'> & { entity_moid: null }), rows = items) => clueRows(
+      { kind: 'target', data },
+      { ...listing(rows), highlights: { top_entities: [target, { ...target, entity_moid: null }] } },
+    ).primary.map(({ id }) => id)
+    // 名前だけの対象が並ぶのは、使わない対応の行を別に数えたから。ほかの同名の行は、今までどおり moid の対象に入る
+    expect(clue(target)).toEqual(['event:1', 'event:2', 'log:2'])
+    expect(clue({ ...target, entity_moid: null })).toEqual(['log:1'])
+    const scoped = (scope: HighlightScope) => ids(matchHighlight({ ids: new Set(), rule: marker({ lane: 'log', scope }) }, listing(items)))
+    expect(scoped({ vcenterId: VC, entityMoid: 'host-1', entity: 'esx01' })).toEqual(['log:2'])
+    expect(scoped({ entity: 'esx01' })).toEqual(['log:1', 'log:2'])
+    const alarm = { ...TARGET, from_utc: '2026-03-22T00:00:00Z', to_utc: '2026-03-22T01:00:00Z' }
+    const signal = (data: TimelineViewItem) => clueRows({ kind: 'signal', data }, listing([data]), { alarm }).primary.map(({ id }) => id)
+    expect(signal(items[2])).toEqual([])
+    expect(signal(items[3])).toEqual(['log:2'])
+  })
+
   it('名前だけの絞り込みは、ログの行ではホストの表記に当てる（バックエンドと同じ。Issue #569）', () => {
     const log = (id: string, name: string, ref: Partial<TimelineViewItem['ref']>) => row(id, {
       kind: 'log', level: 'error', timestamp_utc: '2026-03-22T00:12:00Z', end_utc: null, entity_name: name, ref,

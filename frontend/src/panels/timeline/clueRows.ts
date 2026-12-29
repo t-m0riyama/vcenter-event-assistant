@@ -58,6 +58,7 @@ function sameTarget(row: TimelineViewItem, target: Target): boolean {
 
 function inAlarmScope(row: TimelineViewItem, alarm: AlarmScope, start: number, end: number): boolean {
   if (!sameCenter(row, alarm) || !overlaps(row, start, end, true)) return false
+  if (alarm.entity_moid && row.ref.log_link_unused) return false
   // 収集と同じく、moid の無いイベントやログは名前で照合できる。
   return alarm.entity_moid && row.ref.entity_moid
     ? sameMoid(row, alarm)
@@ -104,11 +105,15 @@ function topEntityRows(data: TimelineTopEntity, items: readonly TimelineViewItem
     else namedTop.add(entity.entity_name.toLowerCase())
   }
   if (data.vcenter_id && data.entity_moid) addOwner(data.entity_name, data.entity_moid)
+  // 使わない対応のログは、サーバーが名前だけの対象として別に数える。そのために並んだ対象は、同名の持ち主が複数ある印ではない。
+  for (const row of centerRows) {
+    if (row.ref.log_link_unused && row.entity_name) namedTop.delete(row.entity_name.toLowerCase())
+  }
   return centerRows.filter((row) => {
     if (row.vcenter_id && row.ref.entity_moid) return row.ref.entity_moid === data.entity_moid
     const name = row.entity_name?.toLowerCase()
     if (!name) return false
-    const owners = moidsByName.get(name)
+    const owners = row.ref.log_link_unused ? undefined : moidsByName.get(name)
     if (owners?.size === 1 && !namedTop.has(name)) return Boolean(data.entity_moid && owners.has(data.entity_moid))
     return !data.entity_moid && name === data.entity_name.toLowerCase()
   })
@@ -367,6 +372,7 @@ function inScope(row: TimelineViewItem, scope: HighlightScope): boolean {
   if (scope.entityMoid) {
     // クラスタの共通の対象の鍵のアラート（Issue #573 の PR F）は、バックエンドと同じくクラスタの moid で当てる。
     if (row.kind === 'alert' && row.ref.scope_kind === 'cluster') return row.ref.scope_value === scope.entityMoid
+    if (row.ref.log_link_unused) return false
     // moid の無いイベントやログは、収集と同じく名前の完全一致（大文字・小文字は区別しない）で照合する。
     return row.ref.entity_moid ? row.ref.entity_moid === scope.entityMoid : Boolean(name) && rowName === name
   }

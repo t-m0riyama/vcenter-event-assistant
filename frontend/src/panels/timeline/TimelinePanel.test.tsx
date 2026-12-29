@@ -888,6 +888,24 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(within(comparison).queryByRole('region', { name: 'エラーログが多いホスト' })).not.toBeInTheDocument()
   })
 
+  it('moid だけでも、ホストの対応でログを絞れたときは注記を出さず、ログのカードを出す（Issue #569）', async () => {
+    window.history.replaceState(null, '', `/#/timeline?range=1h&vcenter_id=${VC}&entity_moid=host-1`)
+    setup()
+    renderTimeline()
+    await answer(0, populated({
+      log_scope: 'linked',
+      highlights: {
+        ...populated().highlights,
+        new_log_patterns: [NEW_LOG_PATTERN_EXAMPLE], new_log_patterns_total: 1,
+        baseline_status: 'ok', unusual_log_hosts: [], unusual_log_hosts_total: 0,
+      },
+    }))
+    openClueComparison()
+    expect(screen.getByRole('region', { name: '初めて警告以上で出たログの型' })).toBeVisible()
+    expect(screen.getByRole('region', { name: 'エラーログが多いホスト' })).toBeVisible()
+    expect(document.body).not.toHaveTextContent(/集計していません|取得していません/)
+  })
+
   it('ログだけを選んで取得できなかったときは、影響の大きい対象と最初の兆候を 0 件扱いしない', async () => {
     window.history.replaceState(null, '', FIXED_IMPACT_HASH + '&sources=log')
     setup()

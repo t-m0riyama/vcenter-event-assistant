@@ -864,9 +864,9 @@ def _items_csv(result: IncidentTimelineViewResponse, zone: ZoneInfo) -> bytes:
             fields["kind_label"] = _SOURCES[item.kind]
             # 共通の対象の鍵（Issue #573 の PR F）の scope_kind・scope_value は列に足さない（今の列を変えない）。
             # 対象は detail の「対象: クラスタ cl01」に出る。
-            # ログの行の log_host・log_kind（Issue #569）も同じ。題の「ホストの表記 種類」に出る。
+            # ログの行の log_host・log_kind・log_link_unused（Issue #569）も同じ。題の「ホストの表記 種類」に出る。
             fields.update(item.ref.model_dump(
-                exclude={"peak_at_utc", "scope_kind", "scope_value", "log_host", "log_kind"},
+                exclude={"peak_at_utc", "scope_kind", "scope_value", "log_host", "log_kind", "log_link_unused"},
             ))
             for key, value in (
                 ("timestamp", item.timestamp_utc),

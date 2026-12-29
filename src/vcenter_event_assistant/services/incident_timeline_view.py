@@ -763,7 +763,7 @@ def top_entities(
     *,
     limit: int = _TOP_ENTITIES_LIMIT,
 ) -> list[IncidentTimelineTopEntity]:
-    """vCenter と moid ごとに数え、moid の無い行は同名の対象が一意なら合算する。
+    """vCenter と moid ごとに数え、moid の無い行は同名の対象が一意なら合算する（使わない対応のあるログを除く）。
 
     イベントなどは ``count``（まとめる前の件数）で数える。ログはまとめた行を 1 件として数える。
     moid のある行から先に集計し、表示名はその対象の最新の名前、種別は moid のある行の値を優先する。
@@ -794,7 +794,9 @@ def top_entities(
     for entry in named_only:
         vid, name = entry.vcenter_id, entry.entity_name
         assert name is not None
-        owners = name_owners.get((vid, name.lower())) if vid is not None else None
+        # 使わない対応のあるログは、名前が同じでも、そのホストのものとは言えない（Issue #569）。
+        unused = entry.ref.get("log_link_unused")
+        owners = name_owners.get((vid, name.lower())) if vid is not None and not unused else None
         if vid is not None and owners is not None and len(owners) == 1:
             by_moid[(vid, next(iter(owners)))].add(entry)
             continue
@@ -2709,6 +2711,8 @@ async def _collect_logs(session: AsyncSession, scope: _Scope) -> _Collected:
         linked = scope.log_links.find(row.vcenter_id, row.host)
         if linked is not None:
             ref["entity_moid"] = linked.host_moid
+        elif scope.log_links.is_unused(row.vcenter_id, row.host):
+            ref["log_link_unused"] = True
         entries.append(
             TimelineEntry(
                 kind="log",

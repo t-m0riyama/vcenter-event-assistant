@@ -146,6 +146,15 @@ describe('AlarmClueCards', () => {
     expect(screen.queryByRole('heading', { name: '初めて出たイベント種別' })).not.toBeInTheDocument()
   })
 
+  it('対象名が無くても、ホストの対応でログを絞れたときは未取得と書かない（Issue #569）', () => {
+    const note = 'ログは取得していません（対象名がないため）。'
+    const conditions = { ...props.clueConditions, sources: ['event', 'log'] } as typeof props.clueConditions
+    const { rerender } = render(<AlarmClueCards {...props} clueConditions={conditions} clues={{ ...ALARM_CLUES, entity_name: '', log_scope: 'none' }} />)
+    expect(screen.getByText(note)).toBeVisible()
+    rerender(<AlarmClueCards {...props} clueConditions={conditions} clues={{ ...ALARM_CLUES, entity_name: '', log_scope: 'linked' }} />)
+    expect(screen.queryByText(note)).not.toBeInTheDocument()
+  })
+
   describe('配下の対象（Issue #573 の PR E）', () => {
     const cluster = {
       ...ALARM_CLUES,

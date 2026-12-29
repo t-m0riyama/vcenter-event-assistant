@@ -342,8 +342,9 @@
 - 使う対応は、状態が `ok`・`unverified`・`host_missing` のもの。`ambiguous`・`vcenter_log`・`instance_changed` の対応と、別の moid の対応がある表記は、名前が `entity` と同じでも拾わない。`unverified`（収集の設定の一部を読めない）を `ok` と同じに使うのは、利用者の決定（2026-12-29）。
 - プラグインの一覧がまだ無いとき（起動の途中など）も `unverified` と同じに扱い、500 にしない。このときは、接続先から決まる `ambiguous` と、`product` による `vcenter_log` を見分けられない。
 - ログの行・件数の推移（`log_error`）・`new_log_patterns`・`unusual_log_hosts` は、同じ条件（`LogHostFilter`）を使う。`unusual_log_hosts` は表記ごとに数え、同じ moid に結んだ表記を足し合わせない。
-- 照合は表記の `host_key`（小文字にした値）で行う。SQLite の `lower()` は ASCII だけを、PostgreSQL の `lower()` はロケールに従って小文字にするので、対応の表記に出てくる ASCII 以外の文字は、大文字を SQL の `replace()` で置き換えてから比べる。語末のシグマ（`ς`）のように前後の文字で小文字が変わる文字は拾えない。
+- 照合は表記の `host_key`（小文字にした値）で行う。SQLite の `lower()` は ASCII だけを、PostgreSQL の `lower()` はロケールに従って小文字にするので、対応の表記に出てくる ASCII 以外の文字は、大文字を SQL の `replace()` で置き換えてから比べる。置き換えるのは 1 つの表記につき 32 種の文字まで（`_MAX_FOLDED_LETTERS`）で、超えた分は大文字の綴りを拾わない。語末のシグマ（`ς`）のように前後の文字で小文字が変わる文字は、拾えないか、別の表記を拾うことがある（`ασ` と `ΑΣ` を別の moid に結ぶと、片方で絞ったときに、もう片方の行が出る）。`İ` は、PostgreSQL でだけ同じことが起きうる。
 - 使う対応のある行は、`ref.entity_moid` に moid、`entity_name` にインベントリの今の名前（見えなければ、確定したときの名前）、`entity_type` に `HostSystem` を入れる。`title`（「ホストの表記 ログの種類」）と、行をまとめる単位は変えない。ほかの行は、`entity_name` が表記、`entity_type` が `host` のまま。
+- 対応はあるが使わない（`ambiguous`・`vcenter_log`・`instance_changed`）行には、`ref.log_link_unused` に真を入れる。ほかの行では `null`。`top_entities` は、この行を同名の moid の対象に合算せず、名前だけの対象として数える。画面の照合（`clueRows.ts`）も同じに扱う。`items.csv` と LLM の材料には入れない。
 - 応答の `log_scope` は、ログをどう絞ったかを表す。手掛かり（`/alarm-clues`）の応答にも入る。
 
   | 値 | 意味 |

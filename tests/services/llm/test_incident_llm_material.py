@@ -521,7 +521,8 @@ def test_linked_log_row_and_log_scope() -> None:
     """対応のある行（Issue #569 の PR C1b）の名前・表記・moid はトークンにし、絞り方（log_scope）は送らない。"""
     item = IncidentTimelineViewItem(
         id="log:1", kind="log", timestamp_utc=_T0, level="error", title="10.0.0.5 vmkernel", entity_name="esx01.example.com",
-        entity_type="HostSystem", ref={"log_id": 1, "entity_moid": "host-77", "log_host": "10.0.0.5", "log_kind": "vmkernel"},
+        entity_type="HostSystem", ref={"log_id": 1, "entity_moid": "host-77", "log_host": "10.0.0.5", "log_kind": "vmkernel",
+                                 "log_link_unused": True},
     )
     sent, reverse = _build(_response(items=[item], log_scope="linked"))
     (row,) = sent[0]["items"]
@@ -529,7 +530,7 @@ def test_linked_log_row_and_log_scope() -> None:
         "esx01.example.com", "10.0.0.5", "host-77",
     ]
     text = json.dumps(sent, ensure_ascii=False)
-    assert not [raw for raw in ("esx01", "10.0.0.5", "host-77", "log_scope", "linked") if raw in text]
+    assert not [raw for raw in ("esx01", "10.0.0.5", "host-77", "log_scope", "linked", "log_link") if raw in text]
 
 
 # --- 件数の上限と選び方（3.3） --------------------------------------------------------------------------------------

@@ -34,6 +34,8 @@ export const timelineItemRefSchema = z.object({
   // ログの行だけに入る、集めたホストの表記とログの種類（Issue #569）。保存済みの古い結果には無い
   log_host: z.string().nullable().optional(),
   log_kind: z.string().nullable().optional(),
+  /** ホストの対応はあるが、確かめ直すまで使わない表記のログ。名前が同じでも、moid のある対象の行とみなさない */
+  log_link_unused: z.boolean().nullable().optional(),
   // 以下はメトリクスの超過区間の行だけに入る構造化した値（古いサーバには無いので任意）
   threshold_pct: z.number().nullable().optional(),
   peak_value: z.number().nullable().optional(),

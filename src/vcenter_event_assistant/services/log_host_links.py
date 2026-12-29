@@ -41,6 +41,8 @@ NotationProblem = Literal["ambiguous", "vcenter_log"]
 # 前にあるものほど優先する。``unverified`` は、設定を読めず、``ambiguous`` と ``vcenter_log`` ではないと言えないこと。
 LinkStatus = Literal["ambiguous", "vcenter_log", "instance_changed", "host_missing", "unverified", "ok"]
 CandidateMatch = Literal["inventory_host", "name", "short_name"]
+# 1 つの表記で、SQL の ``replace()`` を重ねる数の上限。重ねすぎると、式の組み立てが再帰の上限を超える。
+_MAX_FOLDED_LETTERS = 32
 # 読む側が使う状態。ほかの状態の表記は、その moid のログとしても、名前の一致でも拾わない。
 _USED_STATUSES: frozenset[LinkStatus] = frozenset({"ok", "unverified", "host_missing"})
 
@@ -461,7 +463,8 @@ def _host_key_in(column: ColumnElement[str], keys: Sequence[str]) -> ColumnEleme
     """列の値の ``host_key`` が、``keys`` のどれかと同じ。
 
     SQLite の ``lower()`` は ASCII だけを、PostgreSQL の ``lower()`` はロケールに従って小文字にする。残る大文字は、
-    ``keys`` に出てくる文字の分だけ置き換える。語末のシグマ（``ς``）のように、前後の文字で小文字が変わる文字は拾えない。
+    ``keys`` に出てくる文字の分だけ置き換える。語末のシグマ（``ς``）のように、前後の文字で小文字が変わる文字は、拾えないか、
+    別の表記を拾うことがある（``ασ`` と ``ας`` は、大文字がどちらも ``ΑΣ``）。``İ`` は、PostgreSQL でだけ同じことが起きうる。
     """
     lowered = func.lower(column)
     plain = [key for key in keys if key.isascii()]
@@ -469,11 +472,14 @@ def _host_key_in(column: ColumnElement[str], keys: Sequence[str]) -> ColumnEleme
     for key in keys:
         if key.isascii():
             continue
+        letters = [
+            char for char in sorted(set(key))
+            if not char.isascii() and char.upper() != char and char.upper().lower() == char
+        ]
         folded = lowered
-        for char in sorted(set(key)):
-            upper = char.upper()
-            if not char.isascii() and upper != char and upper.lower() == char:
-                folded = func.replace(folded, upper, char)
+        # 超えた分の文字は置き換えず、大文字の綴りを拾わない側に倒す。
+        for char in letters[:_MAX_FOLDED_LETTERS]:
+            folded = func.replace(folded, char.upper(), char)
         clauses.append(folded == key)
     return or_(*clauses)
 
@@ -510,6 +516,11 @@ class LogHostReadLinks:
     def find(self, vcenter_id: UUID, host: str) -> HostRef | None:
         """その表記のログが、どのホストのものか。分からなければ None。"""
         return self.hosts.get((vcenter_id, host_key(host))) if self.hosts else None
+
+    def is_unused(self, vcenter_id: UUID, host: str) -> bool:
+        """対応はあるが、今は使わない表記か。同名のホストのログとしても数えない。"""
+        key = (vcenter_id, host_key(host))
+        return key in self.hosts and self.hosts[key] is None
 
     def narrow(self, *, vcenter_id: UUID | None, entity: str | None, entity_moid: str | None) -> LogHostFilter:
         """要求の対象から条件を作る。moid は vCenter と組でだけ使う（同じ moid が別の vCenter にもあるため）。"""

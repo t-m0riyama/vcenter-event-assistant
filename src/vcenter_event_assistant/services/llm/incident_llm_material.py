@@ -103,7 +103,7 @@ TIMELINE_FIELDS: dict[str, dict[str, str]] = {
         "alert_rule_type": "V:alert_rule_type", "alert_state": "V:alert_state",
         "metric_key": "V:metric_key", "entity_moid": "I:moid", "scope_value": "S:scope_value",
         "log_host": "I:host", "log_kind": "V:log_kind",
-        **_rules("N", "alert_rule_name", "event_id", "alert_history_id", "alert_rule_id", "log_id"),
+        **_rules("N", "alert_rule_name", "event_id", "alert_history_id", "alert_rule_id", "log_id", "log_link_unused"),
     },
     "IncidentTimelineHighlights": {
         **_rules("M", "first_signal", "top_entities", "new_event_types", "new_log_patterns",

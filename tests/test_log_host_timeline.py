@@ -29,6 +29,7 @@ from vcenter_event_assistant.db.models import (
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.plugins.config import CollectorConfig
 from vcenter_event_assistant.plugins.registry import CollectorRegistration, CollectorRegistry, set_collector_registry
+from vcenter_event_assistant.services import log_host_links
 from vcenter_event_assistant.services.baseline import compare
 from vcenter_event_assistant.services.log_host_links import load_read_links
 from vcenter_event_assistant.services.log_patterns.masking import MASK_VERSION
@@ -117,6 +118,13 @@ async def link(vid: UUID, host: str, moid: str = "host-1", *, name: str = NAME, 
         vcenter_id=vid, host=host, host_key=host.lower(), host_moid=moid, host_name=name,
         vcenter_instance_uuid=instance, created_by="admin", updated_by="admin", created_at=NOW, updated_at=NOW,
     ))
+
+
+def host_event(vid: UUID) -> EventRecord:
+    return EventRecord(
+        vcenter_id=vid, occurred_at=HOUR + timedelta(minutes=59), event_type="E", message="m", entity_name=NAME,
+        entity_type="HostSystem", entity_moid="host-1", notable_score=70, vmware_key=1,
+    )
 
 
 async def view(client, **body: object) -> dict:
@@ -213,6 +221,96 @@ async def test_same_notation_in_two_vcenters_is_not_mixed(incident_db, client):
 
 
 @BOTH_DATABASES
+@pytest.mark.parametrize("state", ["instance_changed", "ambiguous", "vcenter_log"])
+async def test_unusable_link_is_not_merged_into_the_host_by_name(incident_db, client, state):
+    """使わない対応の表記のログは、絞らない表示の「影響の大きい対象」でも、同名のホストに数えない。"""
+    vid = await add_vcenter()
+    await add_logs(vid, NAME)
+    await link(vid, NAME, instance="old" if state == "instance_changed" else "uuid-1")
+    if state == "ambiguous":
+        use_sources(*({"vcenter_id": str(vid), "host": NAME, "port": port} for port in (22, 2222)))
+    elif state == "vcenter_log":
+        use_sources({"vcenter_id": str(vid), "host": NAME, "product": "vcenter"})
+    await add(host_event(vid))
+    data = await view(client)
+    assert {(e["entity_moid"], e["entity_name"], e["item_count"]) for e in data["highlights"]["top_entities"]} == {
+        ("host-1", NAME, 1), (None, NAME, 1),
+    }
+    # 画面が同じように見分けるための印。使える行と、ほかの種別の行には付かない。
+    assert {item["kind"]: item["ref"]["log_link_unused"] for item in data["items"]} == {"event": None, "log": True}
+
+
+@BOTH_DATABASES
+async def test_unlinked_log_is_still_merged_by_name(incident_db, client):
+    vid = await add_vcenter()
+    await add_logs(vid, NAME)
+    await add(host_event(vid))
+    data = await view(client)
+    (entity,) = data["highlights"]["top_entities"]
+    assert (entity["entity_moid"], entity["item_count"]) == ("host-1", 2)
+    assert {item["ref"]["log_link_unused"] for item in data["items"]} == {None}
+
+
+@BOTH_DATABASES
+async def test_link_of_another_vcenter_does_not_add_a_notation(incident_db, client):
+    """同じ moid が別の vCenter にもある。そこで結んだ表記は、この vCenter のログには使わない。"""
+    vid, other = await add_vcenter(), await add_vcenter("vc-2")
+    await add_logs(vid, IP, "192.0.2.50")
+    await link(vid, IP)
+    await link(other, "192.0.2.50")
+    data = await view(client, vcenter_id=vid, entity_moid="host-1")
+    assert counted_hosts(data) == {IP}
+
+
+async def test_source_for_every_vcenter_makes_the_link_ambiguous(client):
+    vid = await add_vcenter()
+    await add_logs(vid, NAME)
+    await link(vid, NAME)
+    use_sources(*({"vcenter_id": "", "host": NAME, "port": port} for port in (22, 2222)))
+    data = await view(client, vcenter_id=vid, entity_moid="host-1", entity=NAME)
+    assert (counted_hosts(data), data["log_scope"]) == (set(), "none")
+
+
+@BOTH_DATABASES
+async def test_entity_name_in_another_case_does_not_bypass_the_link(incident_db, client):
+    vid = await add_vcenter()
+    await add_logs(vid, NAME)
+    await link(vid, NAME, "host-2")
+    data = await view(client, vcenter_id=vid, entity_moid="host-1", entity=NAME.upper())
+    assert (counted_hosts(data), data["log_scope"]) == (set(), "none")
+
+
+@BOTH_DATABASES
+async def test_notation_with_many_non_ascii_letters_does_not_fail(incident_db, client):
+    """置き換える文字の数には上限がある。超えても 500 にせず、綴りが同じ行は拾う。"""
+    letters = ((0xE0, 0xF7), (0x3B1, 0x3C2), (0x430, 0x450), (0x561, 0x587))
+    host = "".join(chr(code) for start, end in letters for code in range(start, end))
+    vid = await add_vcenter()
+    await add_logs(vid, host)
+    await link(vid, host)
+    assert counted_hosts(await view(client, vcenter_id=vid, entity_moid="host-1")) == {host}
+
+
+@BOTH_DATABASES
+async def test_letter_whose_upper_case_has_another_lower_case(incident_db, client):
+    """``\u03d0`` の大文字は ``\u0392`` で、その小文字は ``\u03b2`` になる。大文字の表記は別のホストなので拾わない。"""
+    vid = await add_vcenter()
+    await add_logs(vid, "esx\u03d0-1", "esx\u0392-1", "esx\u03b2-1")
+    await link(vid, "esx\u03d0-1")
+    assert counted_hosts(await view(client, vcenter_id=vid, entity_moid="host-1")) == {"esx\u03d0-1"}
+
+
+async def test_settings_are_not_read_without_links(client, monkeypatch):
+    async def fail(*_args):
+        raise AssertionError("対応が無いのに収集の設定を読んだ")
+
+    monkeypatch.setattr(log_host_links, "configured_log_sources", fail)
+    vid = await add_vcenter()
+    await add_logs(vid, NAME)
+    assert log_items(await view(client, vcenter_id=vid))
+
+
+@BOTH_DATABASES
 async def test_name_of_an_unusable_link_is_not_searched(incident_db, client):
     """対象と同名の表記が別の moid に結んであり、この moid の対応も無ければ、ログは集計していない。"""
     vid = await add_vcenter()
@@ -243,10 +341,7 @@ async def test_linked_row_and_named_event_are_one_entity(incident_db, client):
     await add_logs(vid, IP)
     # 確定したときの名前より、インベントリの今の名前を優先する。
     await link(vid, IP, name="old-name.example.net")
-    await add(EventRecord(
-        vcenter_id=vid, occurred_at=HOUR + timedelta(minutes=59), event_type="E", message="m", entity_name=NAME,
-        entity_type="HostSystem", entity_moid="host-1", notable_score=70, vmware_key=1,
-    ))
+    await add(host_event(vid))
     data = await view(client)
     (row,) = log_items(data)
     assert data["log_scope"] == "all"
@@ -261,6 +356,10 @@ async def test_linked_row_and_named_event_are_one_entity(incident_db, client):
 async def test_removed_host_keeps_the_confirmed_name(client):
     vid = await add_vcenter()
     await add_logs(vid, IP)
+    # 同じ moid でも、ホストでないものの名前は使わない。
+    await add(InventoryObject(
+        vcenter_id=vid, moid="host-gone", entity_type="VirtualMachine", name="app-1", first_seen_at=HOUR,
+    ))
     await link(vid, IP, "host-gone", name="esxi-9.example.net")
     (row,) = log_items(await view(client))
     assert (row["entity_name"], row["ref"]["entity_moid"]) == ("esxi-9.example.net", "host-gone")

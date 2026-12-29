@@ -1136,7 +1136,7 @@ async def test_log_row_keeps_the_csv_columns(viewer_client: AsyncClient) -> None
         "entity_name": "esx01.example.com", "entity_type": "host", "ref": {"log_id": 1},
     }
     rows = []
-    for ref in ({"log_id": 1}, {"log_id": 1, "log_host": "esx01.example.com", "log_kind": "vmkernel"}):
+    for ref in ({"log_id": 1}, {"log_id": 1, "log_host": "esx01.example.com", "log_kind": "vmkernel", "log_link_unused": True}):
         url = await _snapshot(_result(items=[{**log, "ref": ref}], total_items=1))
         response = await viewer_client.get(url, params={"format": "zip"})
         assert response.status_code == 200, response.text
@@ -1146,7 +1146,7 @@ async def test_log_row_keeps_the_csv_columns(viewer_client: AsyncClient) -> None
         assert (item["ref"]["log_host"], item["ref"]["log_kind"]) == (ref.get("log_host"), ref.get("log_kind"))
     # 項目の無い保存済みの結果と、項目のある結果で、CSV はまったく同じになる
     assert rows[0] == rows[1]
-    assert b"log_id" in rows[1] and b"log_host" not in rows[1] and b"log_kind" not in rows[1]
+    assert b"log_id" in rows[1] and b"log_host" not in rows[1] and b"log_kind" not in rows[1] and b"log_link" not in rows[1]
 
 
 @pytest.mark.asyncio
