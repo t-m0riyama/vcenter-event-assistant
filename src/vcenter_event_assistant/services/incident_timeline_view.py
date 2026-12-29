@@ -2693,7 +2693,7 @@ async def _collect_logs(session: AsyncSession, scope: _Scope) -> _Collected:
                 vcenter_id=row.vcenter_id,
                 # level が違うもの（error と critical など）はまとめない（悪化した時点を別の行に残す）
                 merge_key=("log", row.vcenter_id, row.host, row.log_kind, level),
-                ref={"log_id": int(row.id)},
+                ref={"log_id": int(row.id), "log_host": row.host, "log_kind": row.log_kind},
             )
         )
     return _Collected(entries=entries, overview={"log_error": counts})

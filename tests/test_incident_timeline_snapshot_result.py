@@ -12,7 +12,13 @@ import re
 
 from sqlalchemy import event, func, select, text
 
-from vcenter_event_assistant.db.models import EventEntity, EventRecord, IncidentTimelineManualSnapshot, VCenter
+from vcenter_event_assistant.db.models import (
+    EventEntity,
+    EventRecord,
+    IncidentTimelineManualSnapshot,
+    LogRecord,
+    VCenter,
+)
 from vcenter_event_assistant.api.routes import incident_timeline as route_module
 from vcenter_event_assistant.db.session import get_engine, session_scope
 from vcenter_event_assistant.services.chat.aggregation_limiter import aggregation_slot
@@ -274,6 +280,31 @@ async def test_saved_result_without_pattern_rows_returns_null_rows_and_keeps_det
     exported = await client.get(f"{URL}/{sid}/export", params={"format": "md"})
     assert exported.status_code == 200, exported.text
     assert "esx-host-1" in exported.text and "esx-host-2" in exported.text
+
+
+@pytest.mark.asyncio
+async def test_saved_log_row_without_host_and_kind_still_loads(client: AsyncClient) -> None:
+    """Issue #569 の PR C1a より前に保存した結果（ref に log_host・log_kind のキーが無い）も、ほかの項目を保って読める。"""
+    vid = await _seed_events(1)
+    async with session_scope() as session:
+        session.add(LogRecord(
+            vcenter_id=vid, collector_id="c", source_id="s", host="esx01.example.com", log_kind="vmkernel",
+            file_generation="g", byte_offset=0, occurred_at=T0 + timedelta(minutes=5),
+            collected_at=T0 + timedelta(minutes=5), effective_at=T0 + timedelta(minutes=5), severity="error",
+            message="lost access",
+        ))
+    view = await client.post("/api/incident-timeline/view", json=_view_request())
+    assert view.status_code == 200, view.text
+    legacy = view.json()
+    for item in (*legacy["items"], legacy["highlights"]["first_signal"]):
+        del item["ref"]["log_host"], item["ref"]["log_kind"]
+    sid = await _insert_row(result_payload=legacy, view_request_payload=_view_request(), snapshot_kind="manual")
+
+    detail = (await client.get(f"{URL}/{sid}")).json()
+    assert detail["has_result"] is True
+    (log,) = [i for i in detail["result"]["items"] if i["kind"] == "log"]
+    assert (log["title"], log["entity_name"]) == ("esx01.example.com vmkernel", "esx01.example.com")
+    assert log["ref"]["log_host"] is None and log["ref"]["log_kind"] is None
 
 
 @pytest.mark.asyncio

@@ -233,6 +233,15 @@ describe('clueRows', () => {
     expect(match({ kind: 'unusualLog', data: { ...data, hour_start_utc: null } }, items).primary).toEqual([overlap, outside])
   })
 
+  it('エラーログが多いホストは、対象名がホストの表記と違う行も log_host で選ぶ（Issue #569）', () => {
+    const data = { vcenter_id: VC, host: '10.0.0.5', hour_start_utc: START, error_count: 3, band: BAND }
+    const ref = { log_host: '10.0.0.5', log_kind: 'vmkernel' }
+    const renamed = row('log:1', { kind: 'log', entity_name: 'esx01', ref: { ...ref, entity_moid: 'host-1' } })
+    const saved = row('log:2', { kind: 'log', entity_name: '10.0.0.5', ref: {} })
+    const otherHost = row('log:3', { kind: 'log', entity_name: '10.0.0.5', ref: { ...ref, log_host: '10.0.0.6' } })
+    expect(match({ kind: 'unusualLog', data }, [renamed, saved, otherHost]).primary).toEqual([renamed, saved])
+  })
+
   it('一覧の上限で行が落ちた兆候と、期間外や上限に達していないときの不一致を区別する', () => {
     const clue = { kind: 'signal', data: row('event:2', { timestamp_utc: START }) } as const
     expect(match(clue, [], { truncated: true }).missingAtLimit).toBe(true)
@@ -576,6 +585,21 @@ describe('matchHighlight', () => {
     // 種別だけの event_score（vcenter_id が null）だけが、別の vCenter で絞っても残る
     expect(match({ vcenterId: VC })).toEqual(['alert:1', 'alert:2', 'alert:4', 'alert:5'])
     expect(match({ vcenterId: VC, entityMoid: 'host-1' })).toEqual(['alert:1'])
+  })
+
+  it('名前だけの絞り込みは、ログの行ではホストの表記に当てる（バックエンドと同じ。Issue #569）', () => {
+    const log = (id: string, name: string, ref: Partial<TimelineViewItem['ref']>) => row(id, {
+      kind: 'log', level: 'error', timestamp_utc: '2026-03-22T00:12:00Z', end_utc: null, entity_name: name, ref,
+    })
+    const items = [
+      log('log:1', 'esx01', { entity_moid: 'host-1', log_host: '10.0.0.5', log_kind: 'vmkernel' }),
+      log('log:2', '10.0.0.5', {}),
+      log('log:3', '10.0.0.5', { log_host: '10.0.0.6', log_kind: 'vmkernel' }),
+    ]
+    const match = (scope: HighlightScope) => ids(matchHighlight({ ids: new Set(), rule: marker({ lane: 'log', scope }) }, listing(items)))
+    expect(match({ entity: '10.0.0.5' })).toEqual(['log:1', 'log:2'])
+    expect(match({ entity: 'esx01' })).toEqual([])
+    expect(match({ vcenterId: VC, entityMoid: 'host-1', entity: 'esx01' })).toEqual(['log:1'])
   })
 
   it('クラスタの moid で絞ると、そのクラスタの共通の対象の鍵のアラートも当てる（バックエンドと同じ）', () => {

@@ -171,6 +171,37 @@ describe('describeBackgroundUpdate の重なる期間での比較（レビュー
   })
 })
 
+describe('describeBackgroundUpdate のログの行（Issue #569）', () => {
+  // 窓がずれて、まとめた行の先頭が log:1 から log:2 に替わる。前後で対象名と moid も変わる（ホストの対応を付けた）
+  const window = { from_utc: '2026-03-22T00:05:00Z', to_utc: '2026-03-22T01:05:00Z' }
+  const rows = (kind: 'log' | 'event', nextExtra: Record<string, unknown> = {}) => {
+    const common = { kind, level: 'error', title: '10.0.0.5 vmkernel', end_utc: '2026-03-22T00:08:00Z' }
+    return [
+      view({ items: [row(`${kind}:1`, '2026-03-22T00:04:00Z', { ...common, count: 2, entity_name: '10.0.0.5', ref: {} })] }),
+      view({
+        ...window,
+        items: [row(`${kind}:2`, '2026-03-22T00:06:00Z', {
+          ...common, count: 1, entity_name: 'esx01', ref: { entity_moid: 'host-1' }, ...nextExtra,
+        })],
+      }),
+    ] as const
+  }
+
+  it('ホストの対応を付けて対象名と moid が変わっただけなら知らせない', () => {
+    expect(describeBackgroundUpdate(...rows('log'))).toEqual({ kind: 'none' })
+  })
+
+  it('表記か種類（題）・レベル・vCenter が違うログの行は、新しい出来事とする', () => {
+    for (const extra of [{ title: '10.0.0.6 vmkernel' }, { title: '10.0.0.5 hostd' }, { level: 'warning' }, { vcenter_id: 'vc-other' }]) {
+      expect(describeBackgroundUpdate(...rows('log', extra)).kind).not.toBe('none')
+    }
+  })
+
+  it('ログでない行は、今と同じく対象名と moid でも見分ける', () => {
+    expect(describeBackgroundUpdate(...rows('event')).kind).not.toBe('none')
+  })
+})
+
 describe('autoRefreshNoticeText', () => {
   it('件数があれば件数を、数えられないときは件数なしの文にする', () => {
     expect(autoRefreshNoticeText({ kind: 'count', count: 3 })).toBe('新しい出来事が 3 件あります')

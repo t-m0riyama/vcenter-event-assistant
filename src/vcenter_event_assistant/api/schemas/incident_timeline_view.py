@@ -158,6 +158,9 @@ class IncidentTimelineItemRef(BaseModel):
     scope_kind: Literal["cluster", "device"] | None = None
     scope_value: str | None = None
     log_id: int | None = None
+    # ログの行（kind="log"）でだけ入る（Issue #569）。この項目より前に保存した結果には無い。
+    log_host: str | None = Field(default=None, description="ログを集めたホストの、接続先の表記")
+    log_kind: str | None = Field(default=None, description="ログの種類")
     # 以下はメトリクスの超過区間（kind="metric"）の行でだけ入る。
     threshold_pct: float | None = Field(default=None, description="当てた閾値（%）")
     peak_value: float | None = Field(default=None, description="期間内の区間のピーク値（%）")

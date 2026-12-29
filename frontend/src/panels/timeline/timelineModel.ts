@@ -22,6 +22,7 @@ import {
   type TimelineConditions,
   type TimelineRange,
 } from '../../routing/timelineHash'
+import { itemLogHost } from './timelineLabels'
 
 /** UTC の期間（ISO 8601）。 */
 export type ResolvedRange = { readonly from: string; readonly to: string }
@@ -82,7 +83,8 @@ export type EntityCandidate = {
  * 読み込んだ一覧の行から、対象を 1 つに決める候補を作る（4.4）。
  *
  * 対象名に入力が含まれ（大文字と小文字は区別しない。サーバの部分一致と同じ）、vCenter と moid を持つ行の対象を、
- * vCenter と moid で重ならないように、一覧に先に出てきた順で並べる。
+ * vCenter と moid で重ならないように、一覧に先に出てきた順で並べる。ログの行は、サーバがホストの表記に当てるので、
+ * 対象名と違う表記（IP など）に入力が含まれるときも候補にする（Issue #569）。
  */
 export function entityCandidates(items: readonly TimelineViewItem[], entity: string): EntityCandidate[] {
   const needle = entity.trim().toLowerCase()
@@ -93,7 +95,8 @@ export function entityCandidates(items: readonly TimelineViewItem[], entity: str
     const name = item.entity_name?.trim()
     const vcenterId = item.vcenter_id?.trim()
     const entityMoid = item.ref.entity_moid?.trim()
-    if (!name || !vcenterId || !entityMoid || !name.toLowerCase().includes(needle)) continue
+    if (!name || !vcenterId || !entityMoid) continue
+    if (![name, itemLogHost(item)].some((text) => text?.toLowerCase().includes(needle))) continue
     const key = JSON.stringify([vcenterId, entityMoid])
     if (seen.has(key)) continue
     seen.add(key)
