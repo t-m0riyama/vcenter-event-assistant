@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 import scripts.ci_postgres_local as ci_postgres_local
+from scripts.pytest_ci_shard import _case_files, _read_profile
 
 
 def test_reads_postgres_steps_from_the_real_workflow():
@@ -122,6 +123,16 @@ def test_sharded_jobs_run_every_shard():
                 assert job["strategy"]["fail-fast"] is False, name
                 assert job["strategy"]["matrix"] == {"shard": list(range(1, int(total.group(1)) + 1))}, name
     assert set(sharded) == {"python-tests", "data-postgres"}
+
+
+def test_data_postgres_splits_the_heaviest_file_by_case():
+    """この設定が外れても抜けは出ないが、重いファイルが 1 つのジョブに戻り、CI が黙って遅くなる。"""
+    steps = ci_postgres_local.load_workflow()["jobs"]["data-postgres"]["steps"]
+    run = next(step["run"] for step in steps if "PYTEST_SHARD" in step.get("env", {}))
+    timings = re.search(r"--ci-shard-timings (\S+)", run)
+    assert timings is not None
+    profile = _read_profile(ci_postgres_local.REPOSITORY_ROOT / timings.group(1))
+    assert _case_files(profile) == {"tests/services/alerting/test_baseline_unusual_alerts.py"}
 
 
 # PostgreSQL の URL を受け取るテストの目印。conftest.py の incident_db は URL を代わりに読む。

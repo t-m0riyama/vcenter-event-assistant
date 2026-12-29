@@ -98,3 +98,37 @@ def test_case(db, n):
     }
     assert homes.pop("test_split.py") > 1
     assert set(homes.values()) == {1}
+
+
+@pytest.mark.parametrize("skipped", [2, 3], ids=["as_many_skipped_as_passed", "more_skipped_than_passed"])
+def test_rewriting_the_profile_keeps_cases_and_stops_when_most_tests_are_skipped(tmp_path, skipped) -> None:
+    """DB の URL を付け忘れると、ほとんどが skip のまま成功する。そのときは、元の表を残して止める。"""
+    (tmp_path / "test_split.py").write_text(
+        "import pytest\n\n@pytest.mark.parametrize('n', range(2))\ndef test_case(n):\n    pass\n", encoding="utf-8"
+    )
+    (tmp_path / "test_skipped.py").write_text(
+        f"import pytest\n\n@pytest.mark.parametrize('n', range({skipped}))\ndef test_skip(n):\n    pytest.skip()\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    profile = tmp_path / "profile.json"
+    before = json.dumps({"test_split.py::test_case[0]": 5000, "test_old.py": 1})
+    profile.write_text(before, encoding="utf-8")
+
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "scripts.pytest_ci_shard", "-p", "no:cacheprovider", "-q",
+         "--rootdir", str(tmp_path), "-c", str(tmp_path / "pytest.ini"), str(tmp_path),
+         "--ci-shard-timings", str(profile), "--ci-write-timings", str(profile)],
+        cwd=Path(__file__).parent.parent, capture_output=True, text=True, timeout=60, check=False,
+    )
+
+    if skipped > 2:
+        assert result.returncode == pytest.ExitCode.USAGE_ERROR, result.stdout + result.stderr
+        assert "timing profile not written" in result.stderr
+        assert profile.read_text(encoding="utf-8") == before
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        # 分けていたファイルは、作り直した後もテストごとの行を持つ。
+        assert set(json.loads(profile.read_text(encoding="utf-8"))) == {
+            "test_split.py::test_case[0]", "test_split.py::test_case[1]", "test_skipped.py",
+        }

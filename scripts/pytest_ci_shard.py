@@ -96,12 +96,21 @@ class _TimingRecorder:
         self.output = output
         self.case_files = case_files
         self.seconds: dict[str, float] = defaultdict(float)
+        self.passed_minus_skipped = 0
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         self.seconds[_group_key(report.nodeid, self.case_files)] += report.duration
+        if report.skipped:
+            self.passed_minus_skipped -= 1
+        elif report.when == "call" and report.passed:
+            self.passed_minus_skipped += 1
 
     def pytest_sessionfinish(self, exitstatus: int) -> None:
         if exitstatus == pytest.ExitCode.OK:
+            if self.passed_minus_skipped < 0:
+                raise pytest.UsageError(
+                    "most tests were skipped; timing profile not written (is VEA_TEST_POSTGRES_URL set?)"
+                )
             milliseconds = {
                 key: max(1, round(seconds * 1000))
                 for key, seconds in self.seconds.items()

@@ -303,7 +303,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
-    # 振り分けは実測の時間の表で決める。表に無いファイルも、どれか 1 つのジョブで必ず流れる。
+    # 振り分けは時間の表（手元の実行からの推定）で決める。表に無いファイルも、どれか 1 つのジョブで必ず流れる。
     strategy:
       fail-fast: false
       matrix:

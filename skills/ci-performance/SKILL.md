@@ -45,7 +45,8 @@ git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ \
   "$instrumentation_commit^" "$instrumentation_commit" -- .github/workflows/ci.yml > "$patch_file"
 python3 scripts/ci_workflow_compare.py "$benchmark_ref" "$implementation_ref" --instrumentation-patch "$patch_file"
 git diff --exit-code "$benchmark_ref" "$implementation_ref" -- \
-  scripts/pytest_ci_shard.py scripts/pytest_ci_shard_timings.json
+  scripts/pytest_ci_shard.py scripts/pytest_ci_shard_timings.json \
+  scripts/pytest_ci_shard_postgres_timings.json
 ```
 
 ## このリポジトリでの計測例
