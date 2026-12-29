@@ -1147,3 +1147,14 @@ async def test_log_row_keeps_the_csv_columns(viewer_client: AsyncClient) -> None
     # 項目の無い保存済みの結果と、項目のある結果で、CSV はまったく同じになる
     assert rows[0] == rows[1]
     assert b"log_id" in rows[1] and b"log_host" not in rows[1] and b"log_kind" not in rows[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", [None, "all", "linked", "name", "none"])
+async def test_report_says_when_logs_were_narrowed_by_links(viewer_client: AsyncClient, scope: str | None) -> None:
+    """ホストの対応で絞ったときだけ、条件に 1 行足す。ほかの報告書は変えない（Issue #569 の PR C1b）。"""
+    payload = _result(**({"log_scope": scope} if scope else {}))
+    response = await viewer_client.get(await _snapshot(payload), params={"format": "md"})
+    assert response.status_code == 200, response.text
+    lines = [line for line in response.text.splitlines() if line.startswith("- ログの絞り込み")]
+    assert lines == (["- ログの絞り込み: ログのホストの対応（対応の無いホストは、名前の完全一致）"] if scope == "linked" else [])

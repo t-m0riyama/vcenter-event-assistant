@@ -30,7 +30,6 @@ from sqlalchemy import (
     String,
     and_,
     case,
-    false,
     func,
     literal,
     or_,
@@ -84,6 +83,7 @@ from vcenter_event_assistant.db.models import (
 )
 from vcenter_event_assistant.db.sqlite_hints import indexed_by
 from vcenter_event_assistant.plugins.builtin import EventsCollector, TasksCollector
+from vcenter_event_assistant.plugins.registry import CollectorRegistry
 from vcenter_event_assistant.rules.config_changes import (
     CONFIG_CHANGE_DEFINITIONS,
     CONFIG_CHANGE_EVENT_TYPES,
@@ -137,9 +137,15 @@ from vcenter_event_assistant.services.event_patterns.grouping import DetectionGr
 from vcenter_event_assistant.services.event_patterns.query import query_event_patterns, sort_detections_for_display
 from vcenter_event_assistant.services.inventory_config_diffs import config_recorded_since, read_config_diffs
 from vcenter_event_assistant.services.baseline.compare import collect_baseline_comparison
+from vcenter_event_assistant.services.log_host_links import (
+    LogHostFilter,
+    LogHostReadLinks,
+    collector_registry_or_none,
+    load_read_links,
+)
 from vcenter_event_assistant.services.log_patterns.timeline import collect_new_log_patterns
 from vcenter_event_assistant.services.metric_vcenter_filter import metric_vcenter_clause, pin_metric_covering_index
-from vcenter_event_assistant.services.sql_like import contains_case_insensitive, equals_case_insensitive
+from vcenter_event_assistant.services.sql_like import contains_case_insensitive
 from vcenter_event_assistant.services.sql_time import (
     bucket_index_expr,
     epoch_seconds_expr,
@@ -213,8 +219,8 @@ _LOG_LEVEL_BY_SEVERITY: dict[str, TimelineLevel] = {
     "emerg": "error",
 }
 _LOG_ERROR_SEVERITIES: tuple[str, ...] = tuple(sorted(_LOG_LEVEL_BY_SEVERITY))
-# ログの行の entity_type。``LogRecord.host`` は収集の接続先（ESXi・vCenter のホスト名や IP）で、
-# vSphere の管理対象（HostSystem など）と一致するとは限らないので、列の名前をそのまま使う。
+# 対応（``log_host_links``）の無いログの行の entity_type。``LogRecord.host`` は収集の接続先（ESXi・vCenter のホスト名や
+# IP）で、vSphere の管理対象（HostSystem など）と一致するとは限らないので、列の名前をそのまま使う。
 _LOG_ENTITY_TYPE = "host"
 # detail に入れるメッセージの文字数の上限（超えたら切って "…" を付ける）。
 _LOG_DETAIL_MAX_CHARS = 1000
@@ -353,6 +359,9 @@ class _Scope:
     # 件数の推移（イベントとログの DB 側の GROUP BY）を計算するか。件数の推移を返さない手掛かりでは省く。
     # 省いたときの俯瞰の件数はすべて 0 になる。
     with_overview: bool = True
+    # ログのホストの対応と、対応を使った絞り込み（Issue #569）。ログを読まない要求では既定の値のまま。
+    log_links: LogHostReadLinks = field(default_factory=LogHostReadLinks)
+    log_filter: LogHostFilter = field(default_factory=LogHostFilter)
 
 
 @dataclass
@@ -912,6 +921,7 @@ async def build_incident_timeline_view(
 
     # サービス層なので bind 済みの Settings を直接読む（ルートの Depends(get_app_settings) の差し替えは効かない）。
     settings = require_settings()
+    registry = collector_registry_or_none()
     try:
         with timeline_aggregation_slot(owner_key):
             result = await _build_in_slot(
@@ -924,6 +934,7 @@ async def build_incident_timeline_view(
                 metric_max_gap_seconds=settings.effective_metric_staleness_window_seconds,
                 metric_breach_sample_limit=settings.timeline_metric_breach_sample_limit,
                 config_retention_days=settings.inventory_config_retention_days,
+                registry=registry,
             )
             if not collect_context:
                 return result
@@ -1042,6 +1053,7 @@ async def _build_in_slot(
     metric_max_gap_seconds: int,
     metric_breach_sample_limit: int | None = None,
     config_retention_days: int,
+    registry: CollectorRegistry | None,
 ) -> IncidentTimelineViewResponse:
     bucket_sec = choose_bucket_seconds(ft, tt)
     n_buckets = overview_bucket_count(ft, tt, bucket_sec)
@@ -1067,6 +1079,8 @@ async def _build_in_slot(
     )
 
     requested = set(body.sources)
+    if "log" in requested:
+        scope = await _with_log_links(session, scope, registry)
     anchor = to_utc(body.anchor_time) if body.anchor_time is not None else None
     config_to = _config_window_end(ft, tt, anchor)
     gathered = await _gather_entries(session, scope, requested, config_to)
@@ -1116,7 +1130,7 @@ async def _build_in_slot(
         highlights.omitted_patterns = detected.omitted
     await collect_baseline_comparison(
         session, highlights, settings=require_settings(), from_utc=ft, to_utc=tt, vcenter_id=scope.vcenter_id,
-        entity=scope.entity, entity_moid=scope.entity_moid, sources=requested,
+        entity=scope.entity, entity_moid=scope.entity_moid, log_filter=scope.log_filter, sources=requested,
         exclude_event_types={t.event_type for t in new_types},
     )
 
@@ -1134,6 +1148,7 @@ async def _build_in_slot(
         config_change_items_truncated=len(added_merged) > added_limit,
         highlights=highlights,
         omitted_sources=omitted,
+        log_scope=scope.log_filter.scope if "log" in requested else None,
     )
 
 
@@ -1167,14 +1182,15 @@ async def build_alarm_clues(
     anchor = to_utc(interval.triggered_at)
     ft, tt = alarm_clues_window(anchor, utcnow())
     settings = require_settings()
+    registry = collector_registry_or_none()
     bucket_sec = choose_bucket_seconds(ft, tt)
     bind = session.get_bind()
     scope = _Scope(
         from_utc=ft,
         to_utc=tt,
         vcenter_id=interval.vcenter_id,
-        # /view と同じく moid と対象名を組で渡す。moid の無いイベントと、ホスト名で照合するログは
-        # 対象名（完全一致）で拾う。名前が無いと、ログは 1 件も入らない
+        # /view と同じく moid と対象名を組で渡す。moid の無いイベントと、対応の無いホストのログは
+        # 対象名（完全一致）で拾う
         entity=interval.entity_name or None,
         entity_moid=interval.entity_moid,
         min_score=body.min_score,
@@ -1199,6 +1215,8 @@ async def build_alarm_clues(
         with timeline_aggregation_slot(
             f"{owner_key}{_ALARM_CLUES_SLOT_SUFFIX}", per_owner_limit=_ALARM_CLUES_PER_OWNER_LIMIT
         ):
+            if "log" in requested:
+                scope = await _with_log_links(session, scope, registry)
             # 配下を含めるときは、新しい種別をアラームの対象と配下を合わせて判定し直すので、ここでは判定しない。
             gathered = await _gather_entries(session, scope, requested, config_to, judge_new_types=member is None)
             merged = merge_consecutive(sort_entries(gathered.entries), max_gap=merge_max_gap(bucket_sec))
@@ -1241,6 +1259,7 @@ async def build_alarm_clues(
                 first_signal=signal.to_item() if signal is not None else None,
                 new_event_types=gathered.new_types,
                 omitted_sources=gathered.omitted,
+                log_scope=scope.log_filter.scope if "log" in requested else None,
             )
             if member is not None and members is not None:
                 clues.member_scope = member.scope
@@ -2598,6 +2617,14 @@ async def _collect_metrics(session: AsyncSession, scope: _Scope) -> _Collected:
 # --- 収集: エラーログ -------------------------------------------------------------------
 
 
+async def _with_log_links(session: AsyncSession, scope: _Scope, registry: CollectorRegistry | None) -> _Scope:
+    """ログのホストの対応を読み、絞り込みの条件を決める。要求ごとに 1 度だけ呼ぶ。"""
+    links = await load_read_links(session, registry, scope.vcenter_id)
+    return replace(scope, log_links=links, log_filter=links.narrow(
+        vcenter_id=scope.vcenter_id, entity=scope.entity, entity_moid=scope.entity_moid,
+    ))
+
+
 def _log_filters(scope: _Scope) -> list[ColumnElement[bool]]:
     clauses: list[ColumnElement[bool]] = [
         # occurred_at は無いことがあるので、取り込み時に決まる effective_at を使う。
@@ -2607,12 +2634,9 @@ def _log_filters(scope: _Scope) -> list[ColumnElement[bool]]:
     ]
     if scope.vcenter_id is not None:
         clauses.append(LogRecord.vcenter_id == scope.vcenter_id)
-    if scope.entity:
-        # ログには entity_name が無いので、対象の絞り込みは host に当てる。
-        match_name = equals_case_insensitive if scope.entity_moid is not None else contains_case_insensitive
-        clauses.append(match_name(LogRecord.host, scope.entity))
-    elif scope.entity_moid is not None:
-        clauses.append(false())
+    host_clause = scope.log_filter.clause(LogRecord.host)
+    if host_clause is not None:
+        clauses.append(host_clause)
     return clauses
 
 
@@ -2627,10 +2651,10 @@ async def _collect_logs(session: AsyncSession, scope: _Scope) -> _Collected:
     俯瞰の ``log_error`` は GROUP BY の件数なので、省いたときも返す。
 
     ホスト名は正規化しない（FQDN と短い名前を同じホストとみなさない）。``host`` は接続先の表記
-    （IP のこともある）で、イベントやメトリクスの対象名と突き合わせる確かな手がかりが無く、別のホストを
-    混ぜるほうが調査を誤らせるため。
+    （IP のこともある）で、別のホストを混ぜるほうが調査を誤らせるため。対象と突き合わせるのは、利用者が付けた対応
+    （Issue #569）だけにする。使える対応のある行は、対象をインベントリのホストにする。題とまとめる鍵は表記のまま。
     """
-    if scope.entity_moid is not None and scope.entity is None:
+    if scope.log_filter.scope == "none":
         return _Collected()
     filters = [
         *_log_filters(scope),
@@ -2681,6 +2705,10 @@ async def _collect_logs(session: AsyncSession, scope: _Scope) -> _Collected:
         level = log_level(row.severity)
         if level is None:
             continue
+        ref = {"log_id": int(row.id), "log_host": row.host, "log_kind": row.log_kind}
+        linked = scope.log_links.find(row.vcenter_id, row.host)
+        if linked is not None:
+            ref["entity_moid"] = linked.host_moid
         entries.append(
             TimelineEntry(
                 kind="log",
@@ -2688,12 +2716,12 @@ async def _collect_logs(session: AsyncSession, scope: _Scope) -> _Collected:
                 timestamp_utc=to_utc(row.effective_at),
                 level=level,
                 title=f"{row.host} {row.log_kind}",
-                entity_name=row.host,
-                entity_type=_LOG_ENTITY_TYPE,
+                entity_name=linked.host_name if linked is not None else row.host,
+                entity_type="HostSystem" if linked is not None else _LOG_ENTITY_TYPE,
                 vcenter_id=row.vcenter_id,
                 # level が違うもの（error と critical など）はまとめない（悪化した時点を別の行に残す）
                 merge_key=("log", row.vcenter_id, row.host, row.log_kind, level),
-                ref={"log_id": int(row.id), "log_host": row.host, "log_kind": row.log_kind},
+                ref=ref,
             )
         )
     return _Collected(entries=entries, overview={"log_error": counts})

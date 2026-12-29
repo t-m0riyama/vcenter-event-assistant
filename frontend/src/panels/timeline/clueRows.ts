@@ -64,6 +64,11 @@ function inAlarmScope(row: TimelineViewItem, alarm: AlarmScope, start: number, e
     : Boolean(alarm.entity_name) && row.entity_name?.toLowerCase() === alarm.entity_name.toLowerCase()
 }
 
+/** 兆候の行と対象が同じか。ログは、ホストの対応を付けると対象が変わるので、題のホストの表記（`sameSignalType`）に任せる。 */
+function sameSignalTarget(row: TimelineViewItem, signal: TimelineViewItem): boolean {
+  return signal.kind === 'log' ? sameCenter(row, signal) : sameTarget(row, { ...signal, entity_moid: signal.ref.entity_moid })
+}
+
 function sameSignalType(row: TimelineViewItem, signal: TimelineViewItem): boolean {
   if (row.kind !== signal.kind) return false
   switch (signal.kind) {
@@ -183,7 +188,7 @@ export function clueRows(
       const at = parseApiUtcInstantMs(data.timestamp_utc)
       const exact = items.find((row) => row.id === data.id)
       primary = exact ? [exact] : items.filter((row) => sameSignalType(row, data)
-        && sameTarget(row, { ...data, entity_moid: data.ref.entity_moid }) && overlaps(row, at, at))
+        && sameSignalTarget(row, data) && overlaps(row, at, at))
       limited = truncated && withinPeriod(at, at)
       break
     }

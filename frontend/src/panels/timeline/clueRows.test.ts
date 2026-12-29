@@ -242,6 +242,16 @@ describe('clueRows', () => {
     expect(match({ kind: 'unusualLog', data }, [renamed, saved, otherHost]).primary).toEqual([renamed, saved])
   })
 
+  it('ログの最初の兆候は、押した後にホストの対応が付いて対象が変わった行にも当てる（Issue #569）', () => {
+    const ref = { log_host: '10.0.0.5', log_kind: 'vmkernel' }
+    const log = (id: string, overrides: Parameters<typeof row>[1] = {}) =>
+      row(id, { kind: 'log', title: '10.0.0.5 vmkernel', entity_name: '10.0.0.5', ref, ...overrides })
+    const linked = log('log:1', { entity_name: 'esx01', ref: { ...ref, entity_moid: 'host-1' } })
+    const items = [linked, log('log:2', { title: '10.0.0.6 vmkernel' }), log('log:3', otherCenter)]
+    expect(match({ kind: 'signal', data: log('log:9') }, items).primary).toEqual([linked])
+    expect(match({ kind: 'signal', data: { ...linked, id: 'log:9' } }, [log('log:1')]).primary).toEqual([log('log:1')])
+  })
+
   it('一覧の上限で行が落ちた兆候と、期間外や上限に達していないときの不一致を区別する', () => {
     const clue = { kind: 'signal', data: row('event:2', { timestamp_utc: START }) } as const
     expect(match(clue, [], { truncated: true }).missingAtLimit).toBe(true)

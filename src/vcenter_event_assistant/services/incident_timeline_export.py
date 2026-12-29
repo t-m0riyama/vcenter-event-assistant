@@ -161,9 +161,14 @@ def _conditions(
     zone: ZoneInfo,
     current_vcenter_name: str | None,
 ) -> list[str]:
+    # 対応を使ったときだけ書く。対応の無い環境の報告書は変えない（Issue #569）。
+    log_scope = (
+        ["- ログの絞り込み: ログのホストの対応（対応の無いホストは、名前の完全一致）"] if result.log_scope == "linked" else []
+    )
     if request is None:
         return [
             f"- 期間: {_time(result.from_utc, zone)} ～ {_time(result.to_utc, zone)}",
+            *log_scope,
             f"- その他の条件: {_CONDITIONS_UNREADABLE}",
         ]
     vcenter = (
@@ -183,6 +188,7 @@ def _conditions(
         f"- vCenter: {vcenter}",
         f"- {entity_label}: {_code(request.entity)}",
         f"- {_moid_label(result, request)}: {_code(request.entity_moid)}",
+        *log_scope,
         f"- 種別: {sources}",
         f"- min_score: {_number(request.min_score)}",
         f"- メトリクスのしきい値: CPU {_percent(request.metric_threshold_cpu_pct)}、"

@@ -22,6 +22,7 @@ from vcenter_event_assistant.db.models import (
     VCenter,
 )
 from vcenter_event_assistant.services.baseline.compare import collect_baseline_comparison, plan_window
+from vcenter_event_assistant.services.log_host_links import LogHostReadLinks
 from vcenter_event_assistant.services.baseline import compare
 from vcenter_event_assistant.services.baseline.hours import hour_start, hour_starts
 from vcenter_event_assistant.services.baseline.judge import (
@@ -181,11 +182,13 @@ async def judge(
     vcenter_id, from_utc: datetime, to_utc: datetime = NOW, *, settings: Settings | None = None, **kwargs
 ) -> IncidentTimelineHighlights:
     highlights = IncidentTimelineHighlights()
+    entity, moid = kwargs.pop("entity", None), kwargs.pop("entity_moid", None)
     async with db.session_scope() as session:
         await collect_baseline_comparison(
             session, highlights, settings=settings or make_settings(), from_utc=from_utc, to_utc=to_utc,
-            vcenter_id=kwargs.pop("vcenter_filter", vcenter_id), entity=kwargs.pop("entity", None),
-            entity_moid=kwargs.pop("entity_moid", None), sources=kwargs.pop("sources", ALL),
+            vcenter_id=kwargs.pop("vcenter_filter", vcenter_id), entity=entity,
+            entity_moid=moid, log_filter=LogHostReadLinks().narrow(vcenter_id=vcenter_id, entity=entity, entity_moid=moid),
+            sources=kwargs.pop("sources", ALL),
             exclude_event_types=kwargs.pop("exclude", ()), now=kwargs.pop("now", NOW),
         )
     assert not kwargs

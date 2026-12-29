@@ -284,7 +284,7 @@ async def test_saved_result_without_pattern_rows_returns_null_rows_and_keeps_det
 
 @pytest.mark.asyncio
 async def test_saved_log_row_without_host_and_kind_still_loads(client: AsyncClient) -> None:
-    """Issue #569 の PR C1a より前に保存した結果（ref に log_host・log_kind のキーが無い）も、ほかの項目を保って読める。"""
+    """Issue #569 より前に保存した結果（ref の log_host・log_kind と、log_scope のキーが無い）も、ほかの項目を保って読める。"""
     vid = await _seed_events(1)
     async with session_scope() as session:
         session.add(LogRecord(
@@ -298,6 +298,7 @@ async def test_saved_log_row_without_host_and_kind_still_loads(client: AsyncClie
     legacy = view.json()
     for item in (*legacy["items"], legacy["highlights"]["first_signal"]):
         del item["ref"]["log_host"], item["ref"]["log_kind"]
+    assert legacy.pop("log_scope") == "all"
     sid = await _insert_row(result_payload=legacy, view_request_payload=_view_request(), snapshot_kind="manual")
 
     detail = (await client.get(f"{URL}/{sid}")).json()
@@ -305,6 +306,7 @@ async def test_saved_log_row_without_host_and_kind_still_loads(client: AsyncClie
     (log,) = [i for i in detail["result"]["items"] if i["kind"] == "log"]
     assert (log["title"], log["entity_name"]) == ("esx01.example.com vmkernel", "esx01.example.com")
     assert log["ref"]["log_host"] is None and log["ref"]["log_kind"] is None
+    assert detail["result"]["log_scope"] is None
 
 
 @pytest.mark.asyncio

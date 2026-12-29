@@ -33,7 +33,7 @@ from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import ColumnElement, false, func, or_, select
+from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.api.schemas.incident_timeline_view import (
@@ -70,7 +70,8 @@ from vcenter_event_assistant.services.baseline.judge import (
 )
 from vcenter_event_assistant.services.baseline.rollup import ROLLUP_INTERVAL_SECONDS
 from vcenter_event_assistant.services.digest.digest_timezone import resolve_digest_timezone
-from vcenter_event_assistant.services.sql_like import contains_case_insensitive, equals_case_insensitive
+from vcenter_event_assistant.services.log_host_links import LogHostFilter
+from vcenter_event_assistant.services.sql_like import contains_case_insensitive
 from vcenter_event_assistant.settings import Settings
 
 # 7 日を超える期間は判定しない。24 時間以内は時間帯ごとに比べる。
@@ -492,16 +493,6 @@ def _metric_series_filter(
     return clauses
 
 
-def _log_host_filter(*, entity: str | None, entity_moid: str | None) -> ColumnElement[bool] | None:
-    """タイムラインのエラーログと同じく、対象の絞り込みはホスト名に当てる。"""
-    if entity:
-        match_name = equals_case_insensitive if entity_moid is not None else contains_case_insensitive
-        return match_name(HourlyLogCount.host, entity)
-    if entity_moid is not None:
-        return false()
-    return None
-
-
 def _ranked(found: dict[Any, _Found], sort_key: Any) -> list[tuple[Any, _Found]]:
     return sorted(found.items(), key=lambda item: (-item[1].deviation, sort_key(item[0])))[:LIST_LIMIT]
 
@@ -532,11 +523,15 @@ async def collect_baseline_comparison(
     vcenter_id: UUID | None,
     entity: str | None,
     entity_moid: str | None,
+    log_filter: LogHostFilter,
     sources: Collection[str],
     exclude_event_types: Collection[str] = (),
     now: datetime | None = None,
 ) -> None:
-    """平常との比較を ``highlights`` に書き込む。一覧は判定できたとき（``ok``）だけ埋め、ほかは None のまま。"""
+    """平常との比較を ``highlights`` に書き込む。一覧は判定できたとき（``ok``）だけ埋め、ほかは None のまま。
+
+    ``log_filter`` は、タイムラインのエラーログを絞ったのと同じ条件（``services/log_host_links.py``）。
+    """
     weeks = settings.baseline_weeks
     highlights.baseline_weeks = weeks
     if not settings.baseline_enabled:
@@ -569,7 +564,7 @@ async def collect_baseline_comparison(
         if "event" in sources:
             events = await comparison.unusual_event_types(usable, exclude_event_types)
         if "log" in sources:
-            logs = await comparison.unusual_log_hosts(_log_host_filter(entity=entity, entity_moid=entity_moid))
+            logs = await comparison.unusual_log_hosts(log_filter.clause(HourlyLogCount.host))
         if "metric" in sources:
             metrics = await comparison.unusual_metrics(
                 _metric_series_filter(vcenter_id=vcenter_id, entity=entity, entity_moid=entity_moid)

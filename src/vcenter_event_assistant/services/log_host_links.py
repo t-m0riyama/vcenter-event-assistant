@@ -1,6 +1,6 @@
 """ログのホストの表記と、インベントリのホストの moid の対応（Issue #569）。
 
-決まりは ``docs/plans/2026-12-29-log-kinds-and-host-moid.md`` の 2.3。
+決まりは ``docs/plans/2026-12-29-log-kinds-and-host-moid.md`` の 2.3 と 2.4。
 """
 
 from __future__ import annotations
@@ -13,10 +13,12 @@ from sqlite3 import SQLITE_CONSTRAINT_FOREIGNKEY, SQLITE_CONSTRAINT_UNIQUE
 from typing import Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, delete, select, update
+from sqlalchemy import and_, delete, false, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
+from vcenter_event_assistant.api.schemas.incident_timeline_view import LogScope
 from vcenter_event_assistant.auth.timeutil import utcnow
 from vcenter_event_assistant.db.constraints import is_constraint
 from vcenter_event_assistant.db.models import (
@@ -29,6 +31,7 @@ from vcenter_event_assistant.db.models import (
 )
 from vcenter_event_assistant.plugins.registry import CollectorRegistry, get_collector_registry
 from vcenter_event_assistant.services.plugin_settings import load_collector_db_overrides
+from vcenter_event_assistant.services.sql_like import contains_case_insensitive, equals_case_insensitive
 
 _DEFAULT_SSH_PORT = 22
 # 一覧に出す、過去のログにだけある表記の数の上限（vCenter ごと）。設定の接続先と、対応のある表記は省かない。
@@ -38,6 +41,8 @@ NotationProblem = Literal["ambiguous", "vcenter_log"]
 # 前にあるものほど優先する。``unverified`` は、設定を読めず、``ambiguous`` と ``vcenter_log`` ではないと言えないこと。
 LinkStatus = Literal["ambiguous", "vcenter_log", "instance_changed", "host_missing", "unverified", "ok"]
 CandidateMatch = Literal["inventory_host", "name", "short_name"]
+# 読む側が使う状態。ほかの状態の表記は、その moid のログとしても、名前の一致でも拾わない。
+_USED_STATUSES: frozenset[LinkStatus] = frozenset({"ok", "unverified", "host_missing"})
 
 
 class LogHostLinkError(Exception):
@@ -444,12 +449,128 @@ def _vcenter_not_found() -> LogHostLinkError:
     return LogHostLinkError(404, "vcenter_not_found", "vCenter が見つかりません。")
 
 
+def collector_registry_or_none() -> CollectorRegistry | None:
+    """今のプラグインの一覧。起動の途中などでまだ無ければ None。"""
+    try:
+        return get_collector_registry()
+    except RuntimeError:
+        return None
+
+
+def _host_key_in(column: ColumnElement[str], keys: Sequence[str]) -> ColumnElement[bool]:
+    """列の値の ``host_key`` が、``keys`` のどれかと同じ。
+
+    SQLite の ``lower()`` は ASCII だけを、PostgreSQL の ``lower()`` はロケールに従って小文字にする。残る大文字は、
+    ``keys`` に出てくる文字の分だけ置き換える。語末のシグマ（``ς``）のように、前後の文字で小文字が変わる文字は拾えない。
+    """
+    lowered = func.lower(column)
+    plain = [key for key in keys if key.isascii()]
+    clauses = [lowered.in_(plain)] if plain else []
+    for key in keys:
+        if key.isascii():
+            continue
+        folded = lowered
+        for char in sorted(set(key)):
+            upper = char.upper()
+            if not char.isascii() and upper != char and upper.lower() == char:
+                folded = func.replace(folded, upper, char)
+        clauses.append(folded == key)
+    return or_(*clauses)
+
+
+@dataclass(frozen=True, slots=True)
+class LogHostFilter:
+    """1 つの要求でログを絞る条件。行・件数・初出の型・平常比較のすべてが、同じものを使う。"""
+
+    scope: LogScope = "all"
+    name: str | None = None
+    # 名前の全体が一致すること。偽なら部分一致。
+    exact: bool = False
+    # 対象の moid に結んだ表記（``host_key`` の形）。
+    keys: tuple[str, ...] = ()
+
+    def clause(self, host: ColumnElement[str]) -> ColumnElement[bool] | None:
+        """ホストの表記の列に当てる条件。絞らなければ None。"""
+        if self.scope == "all":
+            return None
+        clauses = []
+        if self.name:
+            clauses.append((equals_case_insensitive if self.exact else contains_case_insensitive)(host, self.name))
+        if self.keys:
+            clauses.append(_host_key_in(host, self.keys))
+        return or_(*clauses) if clauses else false()
+
+
+@dataclass(frozen=True, slots=True)
+class LogHostReadLinks:
+    """読む側が使う対応。鍵は vCenter と ``host_key``。対応があっても使わない表記は、値が None になる。"""
+
+    hosts: Mapping[tuple[UUID, str], HostRef | None] = field(default_factory=dict)
+
+    def find(self, vcenter_id: UUID, host: str) -> HostRef | None:
+        """その表記のログが、どのホストのものか。分からなければ None。"""
+        return self.hosts.get((vcenter_id, host_key(host))) if self.hosts else None
+
+    def narrow(self, *, vcenter_id: UUID | None, entity: str | None, entity_moid: str | None) -> LogHostFilter:
+        """要求の対象から条件を作る。moid は vCenter と組でだけ使う（同じ moid が別の vCenter にもあるため）。"""
+        if entity_moid is None:
+            return LogHostFilter("name", entity) if entity else LogHostFilter()
+        keys = tuple(sorted(
+            key for (owner, key), host in self.hosts.items()
+            if owner == vcenter_id and host is not None and host.host_moid == entity_moid
+        ))
+        # 対応のある表記は、結んだ先でだけ拾う。使わない対応や別の moid の対応の表記を、名前の側から入れない。
+        name = entity if entity and (vcenter_id, host_key(entity)) not in self.hosts else None
+        return LogHostFilter("linked" if keys else "name" if name else "none", name, True, keys)
+
+
+async def load_read_links(
+    session: AsyncSession, registry: CollectorRegistry | None, vcenter_id: UUID | None,
+) -> LogHostReadLinks:
+    """対応を、今の状態と合わせて読む。要求ごとに 1 度だけ呼ぶ。``vcenter_id`` が None なら、すべての vCenter の分を読む。
+
+    ``registry`` が無ければ、接続先を 1 件も読めなかったとき（``unverified``）と同じに扱う。
+    """
+    # moid・名前・``instance_uuid`` は、確定のとき（``find_host``）と同じく 1 つの文で読む。
+    query = (
+        select(LogHostLink, VCenter.host, InventorySyncState.instance_uuid, InventoryObject.name)
+        .join(VCenter, VCenter.id == LogHostLink.vcenter_id)
+        .outerjoin(InventorySyncState, InventorySyncState.vcenter_id == LogHostLink.vcenter_id)
+        .outerjoin(InventoryObject, and_(
+            InventoryObject.vcenter_id == LogHostLink.vcenter_id,
+            InventoryObject.moid == LogHostLink.host_moid,
+            InventoryObject.entity_type == "HostSystem",
+            InventoryObject.removed_at.is_(None),
+            InventorySyncState.last_success_at.is_not(None),
+        ))
+    )
+    if vcenter_id is not None:
+        query = query.where(LogHostLink.vcenter_id == vcenter_id)
+    rows = (await session.execute(query)).tuples().all()
+    if not rows:
+        return LogHostReadLinks()
+    configured: defaultdict[tuple[UUID | None, str], list[LogSource]] = defaultdict(list)
+    if registry is not None:
+        for source in (await configured_log_sources(session, registry))[0]:
+            configured[source.vcenter_id, host_key(source.host)].append(source)
+    hosts: dict[tuple[UUID, str], HostRef | None] = {}
+    for link, vcenter_host, instance_uuid, name in rows:
+        key = (link.vcenter_id, link.host_key)
+        problem = notation_problem(
+            vcenter_host, link.host_key, [*configured.get((None, link.host_key), ()), *configured.get(key, ())],
+        )
+        status = link_status(
+            link, problem, instance_uuid=instance_uuid, host_moids=() if name is None else (link.host_moid,),
+            # ``unverified`` は ``ok`` と同じに使うので、読めない設定があるかは調べない。
+            settings_readable=True,
+        )
+        hosts[key] = HostRef(link.host_moid, name or link.host_name) if status in _USED_STATUSES else None
+    return LogHostReadLinks(hosts)
+
+
 async def list_log_hosts(session: AsyncSession) -> LogHostList:
     """ホストの表記の一覧。設定の接続先・件数の集計・対応のどれかにあるものを、vCenter ごとに集める。"""
-    try:
-        registry = get_collector_registry()
-    except RuntimeError:
-        registry = None
+    registry = collector_registry_or_none()
     sources: list[LogSource] = []
     unreadable: set[str] = set()
     if registry is not None:
