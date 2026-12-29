@@ -478,8 +478,10 @@ def _fill_hosts(
         sources = configured.get(key, [])
         link = links.get(key)
         problem = notation_problem(vcenter_host, key, sources)
-        # 対応を付けられない表記は出さない。付けた後で vCenter のログになった対応は、消せるように出す。
-        if problem == "vcenter_log" and link is None:
+        # vCenter のログの表記は出さない。ポート違いの重なりは、ESXi の接続先が混ざるときだけ出す。
+        # 付けた後で vCenter のログになった対応は、消せるように出す。
+        only_vcenter = host_key(vcenter_host) == key or bool(sources) and all(s.product == "vcenter" for s in sources)
+        if link is None and (problem == "vcenter_log" or only_vcenter):
             continue
         vcenter.hosts_total += 1
         if link is None and not sources:

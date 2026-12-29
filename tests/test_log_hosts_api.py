@@ -673,3 +673,18 @@ async def test_broken_inventory_host_is_ignored(client, name):
     vcenter_id = await add_vcenter()
     use_sources({"id": "a", "vcenter_id": vcenter_id, "product": "esxi", "host": "192.0.2.11", "inventory_host": name})
     assert (await listed_hosts(client, vcenter_id))["192.0.2.11"]["candidates"] == []
+
+
+@pytest.mark.parametrize(("host", "products", "listed"), [
+    ("vc-1.example.net", ("esxi", "esxi"), []),
+    ("192.0.2.11", ("vcenter", "vcenter"), []),
+    ("192.0.2.11", ("esxi", "vcenter"), ["192.0.2.11"]),
+], ids=["registered-host", "only-vcenter-sources", "esxi-and-vcenter"])
+async def test_vcenter_notation_on_two_ports_is_not_listed(client, host, products, listed):
+    """ポート違いの重なりがあっても、vCenter のログだけの表記は出さない。ESXi が混ざれば、重なりとして出す。"""
+    vcenter_id = await add_vcenter()
+    use_sources(*(
+        {"id": "a", "vcenter_id": vcenter_id, "product": product, "host": host, "port": port}
+        for product, port in zip(products, (2201, 2202), strict=True)
+    ))
+    assert list(await listed_hosts(client, vcenter_id)) == listed
