@@ -40,10 +40,17 @@ def test_workflow_commands_and_exclusions(xdist):
     assert [step.run for step in (lint, unit, e2e)] == ["npm run lint", "npm run test", "npm run e2e"]
     assert all(step.directory == "frontend" for step in (lint, unit, e2e))
     assert e2e.env == {"CI": "true", "VEA_REQUIRE_LOOPBACK": "1"}
-    assert [(step.job, step.run, step.env) for step in postgres] == [
-        (step.job, step.run, {**workflow["env"], **step.env})
-        for step in ci_postgres_local.postgres_steps(workflow, ci_postgres_local.DEFAULT_PORT)
+    postgres_steps = ci_postgres_local.postgres_steps(workflow, ci_postgres_local.DEFAULT_PORT)
+    assert [(step.job, step.env) for step in postgres] == [
+        (step.job, {**workflow["env"], **step.env}) for step in postgres_steps
     ]
+    if xdist:
+        assert [step.run for step in postgres] == [step.run for step in postgres_steps]
+    else:
+        # xdist を読み込めない環境では、並列の引数だけを外す（残すと pytest が引数の誤りで止まる）。
+        assert [shlex.split(step.run) for step in postgres] == [
+            shlex.split(step.run.replace(" -n 4 --dist loadfile", "")) for step in postgres_steps
+        ]
 
     excluded = {(step.job, step.name) for step in steps if step.exclusion}
     assert {
