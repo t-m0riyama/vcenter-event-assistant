@@ -23,15 +23,16 @@ const endMs = (item: IncidentTimelineViewItem) => parseApiUtcInstantMs(item.end_
 
 /** まとめる単位（サーバーの merge_key に近いもの）。窓がずれて先頭が替わった行を見分けるのに使う。 */
 const groupKey = (item: IncidentTimelineViewItem) =>
-  // 同じ名前の対象が同じ vCenter に 2 つあっても取り違えないよう、moid も入れる（サーバーも moid でまとめる）。
+  // ログの行は、表記と種類が title に入っている。対象名と moid はホストの対応を付けると変わるので使わない（Issue #569）。
+  // ほかの行は、同じ名前の対象が同じ vCenter に 2 つあっても取り違えないよう、moid も入れる（サーバーも moid でまとめる）。
   JSON.stringify([
     item.kind,
     item.title,
     // メトリクスの区間のレベルは窓の中のピークから決まるので、古いピークが窓から外れるだけで変わる。
     // 同じ系列（指標としきい値は title、対象は moid）の続きを見分けるのに、レベルは使わない。
     item.kind === 'metric' ? null : item.level,
-    item.ref.entity_moid ?? null,
-    item.entity_name ?? null,
+    item.kind === 'log' ? null : item.ref.entity_moid ?? null,
+    item.kind === 'log' ? null : item.entity_name ?? null,
     item.vcenter_id ?? null,
   ])
 

@@ -35,6 +35,21 @@ describe('incidentTimelineViewResponseSchema', () => {
     })
   })
 
+  it('ログの行のホストの表記と種類を読み、項目の無い保存済みの結果も受け付ける（Issue #569）', () => {
+    const log = { id: 'log:1', kind: 'log', timestamp_utc: '2026-03-22T00:01:00Z', level: 'error', title: '10.0.0.5 vmkernel' }
+    const parsed = incidentTimelineViewResponseSchema.parse({
+      ...VIEW_RESPONSE_EXAMPLE,
+      items: [
+        { ...log, ref: { log_id: 1, log_host: '10.0.0.5', log_kind: 'vmkernel' } },
+        { ...log, id: 'log:2', ref: { log_id: 2, log_host: null, log_kind: null } },
+        { ...log, id: 'log:3', ref: { log_id: 3 } },
+      ],
+    })
+    expect(parsed.items.map(({ ref }) => [ref.log_host, ref.log_kind])).toEqual([
+      ['10.0.0.5', 'vmkernel'], [null, null], [undefined, undefined],
+    ])
+  })
+
   it('平常との比較の項目が無い旧スナップショットは未判定として読める', () => {
     const parsed = incidentTimelineViewResponseSchema.parse({ ...VIEW_RESPONSE_EXAMPLE, highlights: {} })
     expect(parsed.highlights.baseline_status).toBeUndefined()

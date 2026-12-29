@@ -1,10 +1,11 @@
 import { parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import { patternGroupScopeLabel } from './clueSummary'
+import { itemTitleIncludesEntity, titleStartsWithEntity, type LabeledItem } from './timelineLabels'
 
 type PatternSource = { title: string; entity_name?: string | null; entity_moid?: string | null; first_utc?: string | null }
 
 type ClueTimelineSource = {
-  first_signal?: { title: string; entity_name?: string | null; timestamp_utc?: string | null; entity_match?: 'primary' | 'related' | 'member' | null } | null
+  first_signal?: LabeledItem & { timestamp_utc?: string | null; entity_match?: 'primary' | 'related' | 'member' | null } | null
   detected_patterns?: readonly PatternSource[]
   /** まとまりを 1 行とした一覧（Issue #573）。あればこちらで並べる。null・省略は古い結果。 */
   detected_pattern_rows?: readonly (
@@ -17,6 +18,7 @@ type ClueTimelineSource = {
 type Clue = {
   kind: 'signal' | 'pattern' | 'change'
   title: string
+  /** 題に添える対象。題に既に入っているときは null（重ねて出さない）。 */
   target?: string | null
   timeMs: number | null
   /** 最初の兆候が、絞り込んだ対象を関連する対象としてだけ持つイベントか（Issue #572）。 */
@@ -25,7 +27,7 @@ type Clue = {
 
 function clue(kind: Clue['kind'], title: string, target: Clue['target'], at?: string | null): Clue {
   const ms = at ? parseApiUtcInstantMs(at) : NaN
-  return { kind, title, target, timeMs: Number.isFinite(ms) ? ms : null }
+  return { kind, title, target: titleStartsWithEntity(title, target) ? null : target, timeMs: Number.isFinite(ms) ? ms : null }
 }
 
 /** 開始時刻の昇順。同時刻と時刻不明の項目は、兆候・障害・変更の順と種別内の応答順を保つ。 */
@@ -33,7 +35,9 @@ export function chronologicalClues({ first_signal, detected_patterns = [], detec
   const clues: Clue[] = []
   if (first_signal) {
     clues.push({
-      ...clue('signal', first_signal.title, first_signal.entity_name, first_signal.timestamp_utc),
+      ...clue('signal', first_signal.title, null, first_signal.timestamp_utc),
+      // ログの行は、前方一致ではなくホストの表記と比べる（Issue #569）。
+      target: itemTitleIncludesEntity(first_signal) ? null : first_signal.entity_name,
       ...(first_signal.entity_match === 'related' ? { related: true } : {}),
     })
   }

@@ -1055,6 +1055,7 @@ async def test_metric_consecutive_breach_becomes_one_interval(client: AsyncClien
     assert item["ref"]["metric_key"] == CPU
     assert item["ref"]["entity_moid"] == "host-1"
     assert item["ref"]["event_id"] is None and item["ref"]["log_id"] is None
+    assert item["ref"]["log_host"] is None and item["ref"]["log_kind"] is None
     # 構造化した値（画面がタイムゾーンの設定で時刻を表示するため）
     assert item["ref"]["threshold_pct"] == 80
     assert item["ref"]["peak_value"] == 92.5
@@ -1352,6 +1353,9 @@ async def test_log_error_becomes_log_item(client: AsyncClient) -> None:
     assert item["count"] == 1
     assert item["score"] is None
     assert item["ref"]["log_id"] == log_id
+    # ホストの表記と種類は、画面が題や対象名から読まずに済むよう ref にも入れる（Issue #569 の PR C1a）
+    assert (item["ref"]["log_host"], item["ref"]["log_kind"]) == ("esx01.example.com", "vmkernel")
+    assert data["highlights"]["first_signal"]["ref"] == item["ref"]
     # メトリクス用の構造化した値はログでは null
     for key in ("threshold_pct", "peak_value", "peak_at_utc", "sample_count", "continues_from_before"):
         assert item["ref"][key] is None
@@ -1400,6 +1404,9 @@ async def test_log_consecutive_same_source_is_merged_with_count(client: AsyncCli
         ("esx02.example.com vmkernel", 1, "other host"),
         ("esx01.example.com vmkernel", 1, "again"),
         ("esx01.example.com vmkernel", 1, "after a 6 minute gap"),
+    ]
+    assert [(i["ref"]["log_host"], i["ref"]["log_kind"]) for i in _log_items(data)] == [
+        tuple(title.split(" ")) for title, _, _ in got
     ]
     first = _log_items(data)[0]
     assert first["ref"]["log_id"] == ids[0]

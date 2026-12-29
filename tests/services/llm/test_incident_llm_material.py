@@ -497,6 +497,26 @@ def test_host_name_gets_one_token_across_fields() -> None:
     assert host not in json.dumps(sent, ensure_ascii=False)
 
 
+@pytest.mark.parametrize("name, tokens", [("10.0.0.5", 1), ("esx01.example.com", 2)], ids=["same_as_log_host", "inventory_name"])
+def test_log_host_and_kind_on_the_ref(name: str, tokens: int) -> None:
+    """ログの行のホストの表記（Issue #569 の PR C1a）はトークンにし、種類は一覧にある値だけを送る。"""
+    items = [
+        IncidentTimelineViewItem(
+            id=f"log:{i}", kind="log", timestamp_utc=_T0, level="error", title=f"10.0.0.5 {kind}", entity_name=name,
+            entity_type="host", ref={"log_id": i, "log_host": "10.0.0.5", "log_kind": kind},
+        )
+        for i, kind in enumerate(("vmkernel", "secret-kind"), 1)
+    ]
+    sent, reverse = _build(_response(items=items))
+    listed, unlisted = sent[0]["items"]
+    assert listed["ref"]["log_kind"] == "vmkernel" and "log_kind" not in unlisted["ref"]
+    assert reverse[listed["ref"]["log_host"]] == "10.0.0.5" and reverse[listed["entity_name"]] == name
+    assert len({listed["ref"]["log_host"], listed["entity_name"]}) == tokens
+    assert all(token.startswith("__LM_HOST_") for token in (listed["ref"]["log_host"], listed["entity_name"]))
+    text = json.dumps(sent, ensure_ascii=False)
+    assert "10.0.0.5" not in text and "esx01" not in text and "secret-kind" not in text
+
+
 # --- 件数の上限と選び方（3.3） --------------------------------------------------------------------------------------
 
 

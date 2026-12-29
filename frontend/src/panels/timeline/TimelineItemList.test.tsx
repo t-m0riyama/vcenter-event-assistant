@@ -151,6 +151,24 @@ describe('この出来事を説明させる（Issue #557）', () => {
     expect(handoff.draftWithoutEntity).toContain('- 種別: vmkernel')
   })
 
+  it.each([
+    ['対象名と表記が同じ', '10.0.0.5', { log_host: '10.0.0.5', log_kind: 'vmkernel' }, 'vmkernel'],
+    ['項目の無い保存済みの結果', '10.0.0.5', {}, 'vmkernel'],
+    ['対象名と表記が違う', 'esx01', { log_host: '10.0.0.5', log_kind: 'vmkernel' }, 'vmkernel（10.0.0.5）'],
+  ])('ログの行は、対象名と題を重ねずに並べ、種別には種類だけを渡す: %s（Issue #569）', (_, name, ref, title) => {
+    const open = vi.fn()
+    renderWithChat(open, [
+      { ...base, id: 'log:1', kind: 'log', title: '10.0.0.5 vmkernel', entity_name: name, entity_type: 'host', ref: { log_id: 1, ...ref } },
+    ])
+    const button = rowButton('log:1')
+    expect(button.querySelector('.timeline-row__entity')?.textContent).toBe(name)
+    expect(button.querySelector('.timeline-row__title')?.textContent).toBe(title)
+    fireEvent.click(screen.getByRole('button', BUTTON))
+    const handoff = open.mock.calls[0][0] as ChatHandoff
+    expect(handoff.draft).toContain(`- 種類: ログ\n- 種別: vmkernel\n- 対象: ${name}`)
+    expect(handoff.draftWithoutEntity).not.toContain('10.0.0.5')
+  })
+
   describe('対象の名前を入れられないとき、下書きのどの欄にも名前が残らない', () => {
     const MARK = 'MARK-x9'
     // 行の種類ごとに、サーバーが見出し（title）・本文（detail）に名前を混ぜて作る行

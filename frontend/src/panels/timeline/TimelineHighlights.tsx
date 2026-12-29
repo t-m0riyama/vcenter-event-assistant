@@ -22,7 +22,7 @@ import { ClueRowActions } from './ClueRowActions'
 import { DETECTION_HISTORY_NOTE, detectionHistoryLine, memberHistoryFinder } from './detectionHistory'
 import { clueFocusProps, patternGroupScope, type ClueActions, type ClueTab } from './clueLinks'
 import { RelatedEntityMark } from './RelatedEntityMark'
-import { CONFIG_CHANGE_LABELS, KIND_LABELS, LEVEL_BADGE_CLASS, LEVEL_LABELS, titleStartsWithEntity } from './timelineLabels'
+import { CONFIG_CHANGE_LABELS, itemTitleBesideEntity, itemTitleIncludesEntity, KIND_LABELS, LEVEL_BADGE_CLASS, LEVEL_LABELS } from './timelineLabels'
 
 const CLUE_TABS: readonly ClueTab[] = ['detection', 'comparison']
 
@@ -63,9 +63,9 @@ type Props = {
 }
 
 function firstSignalLabel(item: TimelineViewItem): string {
-  // ログの行はタイトルが「ホスト名 ログの種類」で、対象名が重なる。重ねて出さない
-  if (titleStartsWithEntity(item.title, item.entity_name)) return item.title
-  return [item.entity_name, item.title].filter(Boolean).join(' / ')
+  // ログの行はタイトルが「ホストの表記 ログの種類」で、対象名が表記と同じなら重なる。重ねて出さない
+  if (itemTitleIncludesEntity(item)) return item.title
+  return [item.entity_name, itemTitleBesideEntity(item)].filter(Boolean).join(' / ')
 }
 
 const CHRONOLOGY_LABELS = { signal: '最初の兆候', pattern: '障害パターン', change: '構成変更' }
@@ -101,7 +101,7 @@ export function ClueChronology({ source, timeZone, hasUnjudgedClues }: {
                   {'・'}{CHRONOLOGY_LABELS[kind]}
                 </span>
                 <span>
-                  {title}{target && !titleStartsWithEntity(title, target) && `（${target}）`}
+                  {title}{target && `（${target}）`}
                   {/* 最初の兆候が関連する対象としての一致なら、カードと同じ印を付ける（Issue #572） */}
                   {related && <>{' '}<RelatedEntityMark item={{ entity_match: 'related' }} /></>}
                 </span>

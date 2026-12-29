@@ -80,4 +80,15 @@ describe('chronologicalClues', () => {
     })
     expect(primary[0]).not.toHaveProperty('related')
   })
+
+  it.each([
+    ['対象名と表記が同じ', 'esx01.example.com', { log_host: 'esx01.example.com', log_kind: 'vmkernel' }, null],
+    ['項目の無い保存済みの結果', 'esx01.example.com', {}, null],
+    ['対象名が表記の先頭と同じ', 'esx01', { log_host: 'esx01.example.com', log_kind: 'vmkernel' }, 'esx01'],
+  ])('最初の兆候がログの行なら、題に入っている対象名を重ねない: %s（Issue #569）', (_, name, ref, target) => {
+    const [signal] = chronologicalClues({
+      first_signal: { kind: 'log', title: 'esx01.example.com vmkernel', entity_name: name, timestamp_utc: '2026-10-03T01:00:00Z', ref },
+    })
+    expect(signal).toMatchObject({ title: 'esx01.example.com vmkernel', target })
+  })
 })

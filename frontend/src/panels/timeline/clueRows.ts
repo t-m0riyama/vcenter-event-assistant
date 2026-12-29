@@ -13,6 +13,7 @@ import type {
 import type { IncidentTimelineAlarmClues } from '../../api/schemas/incidentTimelineAlarmClues'
 import type { TimelineNewLogPattern } from '../../api/schemas/logPatterns'
 import { parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
+import { itemLogHost } from './timelineLabels'
 import { itemMarkerLane, type ItemMarkerKind } from './timelineModel'
 
 export type TimelineClue =
@@ -69,7 +70,7 @@ function sameSignalType(row: TimelineViewItem, signal: TimelineViewItem): boolea
     case 'event':
       return Boolean(signal.ref.event_type) && row.ref.event_type === signal.ref.event_type && row.level === signal.level
     case 'log':
-      // ログの title は「ホスト名 ログの種類」で、別途 log_kind は返らない。
+      // ログの title は「ホストの表記 ログの種類」。項目の無い保存済みの結果とも比べられるよう、title で比べる。
       return row.title === signal.title && row.level === signal.level
     case 'metric':
       return Boolean(signal.ref.metric_key) && row.ref.metric_key === signal.ref.metric_key
@@ -244,7 +245,7 @@ export function clueRows(
       break
     case 'unusualLog':
       primary = items.filter((row) => row.kind === 'log' && row.vcenter_id === data.vcenter_id
-        && row.entity_name === data.host && overlapsHour(row, data.hour_start_utc))
+        && itemLogHost(row) === data.host && overlapsHour(row, data.hour_start_utc))
       break
     case 'newLog':
       primary = []
@@ -345,7 +346,7 @@ export function timelineMergeKey(row: TimelineViewItem): string | null {
     const moid = row.vcenter_id ? row.ref.entity_moid || null : null
     return JSON.stringify(['event', row.ref.event_type ?? null, row.entity_name ?? null, row.vcenter_id ?? null, moid, row.level])
   }
-  // ログの title は「ホスト名 ログの種類」で、まとめる鍵のホストとログの種類を含む。
+  // ログの title は「ホストの表記 ログの種類」で、まとめる鍵のホストとログの種類を含む。
   if (row.kind === 'log') return JSON.stringify(['log', row.vcenter_id ?? null, row.title, row.level])
   return null
 }
@@ -364,8 +365,9 @@ function inScope(row: TimelineViewItem, scope: HighlightScope): boolean {
     // moid の無いイベントやログは、収集と同じく名前の完全一致（大文字・小文字は区別しない）で照合する。
     return row.ref.entity_moid ? row.ref.entity_moid === scope.entityMoid : Boolean(name) && rowName === name
   }
-  // 名前だけの絞り込みは部分一致。
-  return !name || Boolean(rowName?.includes(name))
+  // 名前だけの絞り込みは部分一致。ログの行は、収集と同じくホストの表記に当てる（対象名とは違うことがある。Issue #569）。
+  const matched = row.kind === 'log' ? itemLogHost(row)?.toLowerCase() : rowName
+  return !name || Boolean(matched?.includes(name))
 }
 
 /** バックエンドの entry_sort_key と同じ並びの位置（時刻、alert → event → metric → log、元の ID）。 */

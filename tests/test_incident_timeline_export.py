@@ -1126,3 +1126,24 @@ async def test_shared_key_alert_row_keeps_the_csv_columns(viewer_client: AsyncCl
     (row,) = list(reader)
     assert "scope_kind" not in (reader.fieldnames or [])
     assert (row["id"], row["entity_moid"], row["detail"]) == ("alert:1", "", alert["detail"])
+
+
+@pytest.mark.asyncio
+async def test_log_row_keeps_the_csv_columns(viewer_client: AsyncClient) -> None:
+    """ログの行の ref の log_host・log_kind（Issue #569 の PR C1a）は、items.csv の列を増やさない。"""
+    log = {
+        **_item(1), "id": "log:1", "kind": "log", "title": "esx01.example.com vmkernel",
+        "entity_name": "esx01.example.com", "entity_type": "host", "ref": {"log_id": 1},
+    }
+    rows = []
+    for ref in ({"log_id": 1}, {"log_id": 1, "log_host": "esx01.example.com", "log_kind": "vmkernel"}):
+        url = await _snapshot(_result(items=[{**log, "ref": ref}], total_items=1))
+        response = await viewer_client.get(url, params={"format": "zip"})
+        assert response.status_code == 200, response.text
+        files = _archive(response.content)
+        rows.append(files["items.csv"])
+        (item,) = json.loads(files["result.json"])["items"]
+        assert (item["ref"]["log_host"], item["ref"]["log_kind"]) == (ref.get("log_host"), ref.get("log_kind"))
+    # 項目の無い保存済みの結果と、項目のある結果で、CSV はまったく同じになる
+    assert rows[0] == rows[1]
+    assert b"log_id" in rows[1] and b"log_host" not in rows[1] and b"log_kind" not in rows[1]

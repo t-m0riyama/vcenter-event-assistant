@@ -60,6 +60,24 @@ describe('entityCandidates（対象が未確定のときの候補）', () => {
     expect(entityCandidates(items, 'db')).toEqual([])
     expect(entityCandidates([vm('4', 'db-04', 'a', 'vm-4')], '  ')).toEqual([])
   })
+
+  it('ログの行は、集めたホストの表記に入力が含まれるときも、対象名で候補にする（Issue #569）', () => {
+    const log = (id: string, ref: Partial<TimelineViewItem['ref']>, name = 'esx01') => vm(id, name, 'a', null, {
+      kind: 'log', entity_type: 'HostSystem', title: '10.0.0.5 vmkernel', ref,
+    })
+    const linked = { entity_moid: 'host-1', log_host: '10.0.0.5', log_kind: 'vmkernel' }
+    const candidate = { entityName: 'esx01', entityType: 'HostSystem', vcenterId: 'a', vcenterName: 'vc-a', entityMoid: 'host-1' }
+    const items = [log('1', linked), log('2', linked)]
+    expect(entityCandidates(items, '10.0.0.5')).toEqual([candidate])
+    expect(entityCandidates(items, 'ESX01')).toEqual([candidate])
+    expect(entityCandidates(items, '10.0.0.6')).toEqual([])
+    // moid の無い行（対応の無いホスト）は、今と同じく候補にしない
+    expect(entityCandidates([log('3', { log_host: '10.0.0.5', log_kind: 'vmkernel' }, '10.0.0.5')], '10.0.0.5')).toEqual([])
+    // 項目の無い行は対象名だけで見る。ログでない行の log_host は使わない
+    expect(entityCandidates([log('4', { entity_moid: 'host-1' })], '10.0.0.5')).toEqual([])
+    expect(entityCandidates([log('5', { entity_moid: 'host-1' })], 'esx01')).toEqual([candidate])
+    expect(entityCandidates([{ ...log('6', linked), kind: 'event' }], '10.0.0.5')).toEqual([])
+  })
 })
 
 describe('一覧の絞り込み', () => {

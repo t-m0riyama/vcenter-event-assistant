@@ -3,7 +3,7 @@ import type { IncidentTimelineAlarmClues } from '../../api/schemas/incidentTimel
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
 import { clueRows, type HighlightRule, type TimelineClue } from './clueRows'
 import { detectedPatternRows, patternGroupScopeLabel } from './clueSummary'
-import { titleStartsWithEntity } from './timelineLabels'
+import { itemTitleBesideEntity, itemTitleIncludesEntity } from './timelineLabels'
 
 export type ClueTab = 'detection' | 'comparison'
 
@@ -55,7 +55,10 @@ function describeClue({ kind, data }: TimelineClue): { identity: unknown[]; name
       return {
         identity: [data.id],
         name: '最初の兆候',
-        details: [data.title, titleStartsWithEntity(data.title, data.entity_name) ? null : data.entity_name, data.vcenter_name ?? data.vcenter_id],
+        details: [
+          ...(itemTitleIncludesEntity(data) ? [data.title] : [itemTitleBesideEntity(data), data.entity_name]),
+          data.vcenter_name ?? data.vcenter_id,
+        ],
       }
     case 'pattern':
       return {
