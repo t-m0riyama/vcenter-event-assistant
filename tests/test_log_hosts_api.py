@@ -756,6 +756,15 @@ async def test_reload_during_the_listing_does_not_mix_generations(client, replac
     assert [(row.host, row.ambiguous) for row in listed.vcenters[0].hosts] == [("192.0.2.11", True)]
 
 
+async def test_sources_are_read_from_the_given_registry(client):
+    use_sources({"id": "a", "product": "esxi", "host": "192.0.2.11"})
+    given = registry_module.get_collector_registry()
+    set_collector_registry(None)
+    async with session_scope() as session:
+        sources, dropped = await log_host_links.configured_log_sources(session, given)
+    assert ([source.host for source in sources], dropped) == (["192.0.2.11"], set())
+
+
 @BOTH_DATABASES
 async def test_hosts_of_another_vcenter_are_not_mixed(incident_db, client):
     first, second = await add_vcenter(), await add_vcenter("vc-2")
