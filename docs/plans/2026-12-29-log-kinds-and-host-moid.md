@@ -339,6 +339,7 @@
 | `log_scope` が無く、今の推測に当たる | 「対象名が無いため、エラーログは集計していません。」（今までと同じ） |
 
 - 対象名なしの文は「使える」対応と書く。その moid への対応が `instance_changed` などで使えないときも、`none` になるため。
+- 対象名ありの `none` で一覧が空のとき、ほかの種別も読み込んでいれば **期間を広げる** を出す（ほかの種別は見つかりうるため）。ログだけなら、広げても出ないので、調査条件で種別を見直してもらう。
 - 対象名ありの `none` では、別のホストに結んであるのか、使えない状態なのかを、応答から見分けられない。どちらでも正しい文にする。
 - 画面の文には、対応を付ける場所（API か設定の画面か）を書かない。場所は利用者ガイドに書き、D で直す。
 - `ref.log_link_unused` の行は、開いた詳細に「ホストの対応: 使えない状態のため、このログを対象のホストに数えていません（管理者の確かめ直しが必要です）」と出す（C2 で足した）。閉じた行には印を付けない。同じホストの行すべてに並び、直せるのは管理者だけのため。
@@ -353,6 +354,7 @@
 - 付け替えと削除では、「過去のログの表示も変わる」ことを確認の文に書く。
 - ログの収集の設定を適用した後の画面に、この区画への案内を 1 行足す。
 - プラグイン管理が無効の環境でも、この区画だけは使えるようにする。
+- **画像の撮り直しの候補:** `docs/images/timeline-top-vms.png`・`timeline-top-vms-dark.png` の状態の行に、C2 で替えた文（「ログは対象名が無いため集計していません」）が写っている。画像を撮り直すときに合わせて替える。
 - **C2 からの申し送り:** 利用者ガイド（`docs/userguide/timeline.md`）の「ログのホストの対応」と「ログを集計していないとき」は、対応を API で付ける・確かめると書いている。区画への案内に直す。画面の注記から区画へのリンクを足すなら、管理者にだけ出す（文は `logScopeNotes.ts` にある）。
 
 ### 2.6 ② 管理用の IP の候補（PR B2。6.1 の 6 で (a) に決めたので作らない）
@@ -525,7 +527,7 @@
 ### C2. タイムラインの画面の注記
 
 - **範囲:** 2.5 の前半。
-- **触るファイル:** `frontend/src/api/schemas/incidentTimelineView.ts`、`incidentTimelineAlarmClues.ts`、`frontend/src/panels/timeline/TimelinePanel.tsx`、`AlarmClueCards.tsx`、`symptomEmptyClues.ts`、`TimelineHighlights.tsx`、`TimelineItemList.tsx`、`logScopeNotes.ts`（新規）、`docs/userguide/timeline.md`
+- **触るファイル:** `frontend/src/api/schemas/incidentTimelineView.ts`、`incidentTimelineAlarmClues.ts`、`frontend/src/panels/timeline/TimelinePanel.tsx`、`AlarmClueCards.tsx`、`symptomEmptyClues.ts`、`TimelineHighlights.tsx`、`TimelineItemList.tsx`、`TimelinePanel.css`、`logScopeNotes.ts`（新規）、`docs/userguide/timeline.md`
 - **テスト:** `log_scope` の 5 つの値と、項目の無い古い結果。`linked` のときに「集計していない」がどこにも出ない（注記は、見出しの下・一覧・手掛かり・読み込みの知らせの 4 か所にある）。
 - **確かめる方法:** vitest、`tsc -b`、ビルド、タイムラインの E2E。
 

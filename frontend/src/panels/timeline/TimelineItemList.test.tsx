@@ -170,7 +170,7 @@ describe('この出来事を説明させる（Issue #557）', () => {
   })
 
   it('使わない対応のあるログの行は、開いた詳細にだけ、ホストに数えないことを文字で書く（Issue #569）', () => {
-    const log = (unused: boolean | null): TimelineViewItem => ({
+    const log = (unused: boolean | null | undefined): TimelineViewItem => ({
       ...base, id: 'log:1', kind: 'log', title: 'esx01 vmkernel', entity_name: 'esx01', entity_type: 'host',
       ref: { log_id: 1, log_host: 'esx01', log_kind: 'vmkernel', log_link_unused: unused },
     })
@@ -181,8 +181,13 @@ describe('この出来事を説明させる（Issue #557）', () => {
     const opened = renderList([log(true)], new Set(['log:1']))
     expect(screen.getByText('ホストの対応').nextElementSibling).toHaveTextContent(note)
     opened.unmount()
-    renderList([log(null)], new Set(['log:1']))
-    expect(screen.queryByText('ホストの対応')).not.toBeInTheDocument()
+    const withoutLink: TimelineViewItem[] = [log(null), log(undefined), log(false), { ...log(null), ref: { log_id: 1 } }, base]
+    for (const item of withoutLink) {
+      const view = renderList([item], new Set([item.id]))
+      expect(screen.getByText('vCenter')).toBeVisible()
+      expect(screen.queryByText('ホストの対応')).not.toBeInTheDocument()
+      view.unmount()
+    }
   })
 
   describe('対象の名前を入れられないとき、下書きのどの欄にも名前が残らない', () => {

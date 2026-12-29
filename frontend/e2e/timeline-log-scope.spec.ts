@@ -1,4 +1,5 @@
 import { expect, test } from './fixtures'
+import { ALARM_CLUES, ALARM_ID, alarmInterval } from '../src/test/alarmCluesFixtures'
 import { emptyViewResponse } from '../src/test/timelineViewFixtures'
 
 /**
@@ -41,5 +42,24 @@ for (const [label, host] of HOSTS) {
     await expect(items).toContainText('この期間に出来事はありません。')
     await expect(note).toHaveCount(0)
     await expect(page.getByText(/ログ.*(集計|取得)していません/)).toHaveCount(0)
+  })
+
+  test(`アラームの手掛かりの見出しは、4 つの横幅ではみ出さない（${label}）`, async ({ page }) => {
+    const target = { entity_name: host, entity_moid: 'host-1', entity_type: 'HostSystem' }
+    await page.route('**/api/incident-timeline/view', (route) => route.fulfill({ json: emptyViewResponse({ log_scope: 'none' }) }))
+    await page.route('**/api/incident-timeline/alarm-clues', (route) => route.fulfill({ json: { ...ALARM_CLUES, ...target, log_scope: 'none' } }))
+    await page.route('**/api/alarms/history?*', (route) => route.fulfill({
+      json: { items: [alarmInterval(ALARM_ID, target)], next_cursor: null, red_count: 1, yellow_count: 0 },
+    }))
+    const params = new URLSearchParams({ from: '2026-03-22T00:00:00Z', to: '2026-03-22T01:00:00Z', vcenter_id: VC, entity_moid: 'host-1' })
+    await page.goto(`/#/timeline?${params}`)
+    await page.getByRole('combobox', { name: '手掛かりを探すアラーム' }).selectOption(ALARM_ID)
+    const heading = page.getByRole('region', { name: 'アラームの手掛かり' }).getByRole('heading', { name: /^対象: / })
+    for (const width of [1440, 1100, 768, 390]) {
+      await page.setViewportSize({ width, height: 900 })
+      await expect(heading).toBeVisible()
+      expect(await heading.evaluate((el) => el.scrollWidth <= el.clientWidth), `${width}px の見出し`).toBe(true)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), `${width}px のページ`).toBe(true)
+    }
   })
 }
