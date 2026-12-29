@@ -13,12 +13,17 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 URL_ENV = "VEA_TEST_POSTGRES_URL"
 WORKER_ENV = "PYTEST_XDIST_WORKER"
+# PostgreSQL の識別子の上限。超えた分は黙って切られ、作業プロセスごとの名前が同じになりうる。
+MAX_NAME_BYTES = 63
 
 
 def worker_database_url(url: str, worker: str) -> str:
     """元の DB の名前に作業プロセスの名前を付けた URL を返す（``vea_ci`` と ``gw0`` なら ``vea_ci_gw0``）。"""
     parsed = make_url(url)
-    return parsed.set(database=f"{parsed.database}_{worker}").render_as_string(hide_password=False)
+    name = f"{parsed.database}_{worker}"
+    if len(name.encode()) > MAX_NAME_BYTES:
+        raise ValueError(f"DB の名前 {name} が {MAX_NAME_BYTES} バイトを超えています。元の DB の名前を短くしてください")
+    return parsed.set(database=name).render_as_string(hide_password=False)
 
 
 async def _recreate_database(url: str, worker_url: str) -> None:

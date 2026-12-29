@@ -134,6 +134,7 @@ async def _wait_for_snapshot_table_lock(task: asyncio.Task, mode: str, *, grante
         SELECT EXISTS (
             SELECT 1 FROM pg_locks
             WHERE locktype = 'relation' AND relation = to_regclass('incident_snapshots')
+              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
               AND mode = :mode AND granted = :granted
         )
     """)

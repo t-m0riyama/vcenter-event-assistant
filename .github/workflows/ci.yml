@@ -298,7 +298,7 @@ jobs:
         env:
           VEA_TEST_POSTGRES_URL: postgresql+asyncpg://vea_ci:vea_ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/vea_ci
 
-  # auth-postgres と並べて動かし、CI 全体を 3 分以内に収める（docs/plans/2026-11-29-ci-under-three-minutes.md）。
+  # auth-postgres と並べて動かす。ジョブの中は、作業プロセスごとに DB を分けて並列で流す（tests/postgres_worker_db.py）。
   data-postgres:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -327,6 +327,7 @@ jobs:
       - name: Verify timeline filtering, patterns, config changes, inventory, incidents, alarms, and collector runs
         run: >-
           uv run --no-sync pytest -q -n 4 --dist loadfile
+          tests/test_postgres_worker_db.py
           tests/services/test_aggregation_dialects.py tests/services/test_inventory.py
           tests/services/test_event_pattern_group_relations.py
           tests/services/alerting/test_event_pattern_grouping_eval.py
