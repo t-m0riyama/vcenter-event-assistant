@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(uv add *)",
+      "Bash(uv run --with *)",
+      "Bash(uv run --with=*)",
+      "Bash(uv run -w *)",
+      "Bash(uvx *)",
+      "Bash(uv tool install *)",
+      "Bash(uv tool run *)",
+      "Bash(uv pip install *)",
+      "Bash(pip install *)",
+      "Bash(pip3 install *)",
+      "Bash(python -m pip install *)",
+      "Bash(python3 -m pip install *)",
+      "Bash(npm install *)",
+      "Bash(npm i *)",
+      "Bash(npm add *)",
+      "Bash(pnpm add *)",
+      "Bash(yarn add *)",
+      "Bash(brew install *)"
+    ]
+  }
+}
