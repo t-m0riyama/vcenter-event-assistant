@@ -489,6 +489,33 @@
 - 権限はロールだけで決まる。viewer は、ここで返すものをすべて既存の API（`/api/entities/summary`・`/api/incidents/{id}`・`/api/event-type-guides`・`/api/events/event-types`）で読める。
 - 計測（Issue #552 の PR。イベント 50 万件・種別 300・構成の記録 5 万件・インシデント 2,000 件、1 回の要求の中央値）: PostgreSQL 16 で 32〜37ms、SQLite で 55〜140ms（多く一致する語ほど遅い）。種別の読み取りだけなら PostgreSQL 1.8ms・SQLite 1.5ms（`GROUP BY` で部分一致を数えると SQLite で約 170ms）。
 
+### 2.11 ログのホストの対応
+
+ログのホストの表記（`log_records.host`。SSH の接続先の FQDN・短い名前・IP）を、インベントリの ESXi ホストの moid に結ぶ（Issue #569）。正本は [計画書](../plans/2026-12-29-log-kinds-and-host-moid.md) の 2.3。どの API も admin だけが使え、プラグイン管理（`VEA_PLUGIN_MANAGEMENT_ENABLED`）が無効でも使える。実装は `services/log_host_links.py`、表は `log_host_links`（移行 `a569b1c2d3e4`）。**対応を読む側（一覧・タイムライン・平常比較）はまだ無い。**
+
+- `PUT /api/log-hosts/links` は、本文 `{"vcenter_id", "host", "host_moid", "revision"}` を受ける（未知の項目は 422）。`revision` を省くと対応を作って 201、付けると付け替えて 200 を返す。応答は `id`・`vcenter_id`・`host`・`host_moid`・`host_name`（確定したときのインベントリの名前）・`revision`・作成と更新の人と時刻。
+  - 対応は、vCenter と、小文字にした表記の組で 1 つ。大文字と小文字だけ違う表記は同じ対応で、末尾のドットや IP の書き方はそろえない。1 つの moid に、別の表記をいくつ結んでもよい。無効にした vCenter にも付けられる（過去のログが残っているため）。
+  - 同じ moid で付け替えると、名前と、保存した vCenter の `instance_uuid` が今の値になる（vCenter を作り直した後の確定し直し）。
+- `DELETE /api/log-hosts/links/{id}?revision=<revision>` は対応を消して 204 を返す。
+- 失敗は `X-VEA-Error-Code` で見分ける。
+
+  | 状態 | 符号 | 理由 |
+  |---|---|---|
+  | 404 | `vcenter_not_found` | vCenter が登録されていない |
+  | 404 | `log_host_link_not_found` | 付け替える・消す対応が無い |
+  | 409 | `log_host_link_exists` | `revision` を省いたが、対応がすでにある（同時の作成を含む） |
+  | 409 | `log_host_link_stale` | `revision` が古い |
+  | 422 | `log_host_inventory_not_synced` | vCenter のインベントリが一度も同期していない |
+  | 422 | `log_host_not_found` | moid が、その vCenter に今見えている `HostSystem` ではない |
+  | 422 | `log_host_ambiguous` | 適用済みの収集の設定に、同じ vCenter・同じ表記で、ポートの違う接続先が 2 つ以上ある |
+  | 422 | `log_host_is_vcenter` | vCenter のログの表記（登録のホストと同じか、`product` が `vcenter` の接続先） |
+
+- 適用済みの収集の設定は、メモリ上のプラグインの一覧と `ssh_connections` から読む（`configured_log_sources`）。無効にした収集の設定も数える。次の設定は読めない。その間は接続先が数えられず、ポート違いの重なり（`log_host_ambiguous`）と、`product` が `vcenter` の接続先を検出できない。
+  - 入っていないプラグインと、検出に失敗したプラグイン
+  - 環境変数の名前が重なって起動しないプラグイン
+  - 収集の間隔かタイムアウトの値に誤りがあるか、`config` が表でないプラグイン
+- 変更は、確定してから監査ログに `log_host_link.created`・`log_host_link.updated`・`log_host_link.deleted` として残す。
+
 ## 3. 設定の要点（環境変数）
 
 設定は `settings.py` の `Settings` に集約されています。主な運用項目は次のとおりです。

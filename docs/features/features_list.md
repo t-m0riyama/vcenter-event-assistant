@@ -162,6 +162,15 @@ vCenter Event Assistant のフロントエンドは、以下のタブなどで�
 | `GET`, `POST`, `DELETE` | `/diagnostics/ssh/credentials` と配下 | 診断用 SSH 鍵の登録、公開鍵の取得、削除 |
 | `GET`, `POST`, `PUT` | `/diagnostics/ssh/connections` と配下 | 診断用 SSH 接続先の登録・更新、ホスト鍵の取得・承認 |
 
+#### ログのホストの対応 (`/api/log-hosts`)
+
+プラグイン管理（`VEA_PLUGIN_MANAGEMENT_ENABLED`）が無効でも使えます。すべて admin 専用です。
+
+| メソッド | エンドポイント | 説明 |
+|--------|------------|------|
+| `PUT` | `/log-hosts/links` | ログのホストの表記を ESXi ホストの moid に結ぶ対応の作成と付け替え。付け替えはリビジョンを照合（監査に記録） |
+| `DELETE` | `/log-hosts/links/{id}` | 対応の削除。リビジョンを照合（監査に記録） |
+
 #### システム (`/api/config`, `/api/health`)
 
 | メソッド | エンドポイント | 説明 | 返却内容 | LLM連携 | DB操作 |
@@ -208,6 +217,7 @@ vCenter Event Assistant のフロントエンドは、以下のタブなどで�
 | **incident_llm_previews** | LLM に送る前のプレビューの一時保存（利用者とインシデントの組ごとに 1 行。匿名化の対応表を含む） | id, incident_id, owner_key, kind, target_scope, payload, reverse_map, refs, input_sha256, input_summary, expires_at | 期限（15 分）を過ぎたら `purge_llm_previews` が削除。インシデントの削除に連動 |
 | **ssh_credentials**, **ssh_connections** | SSH の鍵と接続先 | id, purpose（`logs` または `diagnostics`）, credential_id, revision | 接続先で使用中の鍵は削除不可 |
 | **diagnostic_targets** | 診断対象と接続先の紐付け | vcenter_id, product, host_moid, host_name, ssh_connection_id, revision | 手動削除または vCenter 削除まで保持 |
+| **log_host_links** | ログのホストの表記と、インベントリのホストの moid の対応 | vcenter_id, host, host_key (host の小文字), host_moid, host_name, vcenter_instance_uuid, revision | 手動削除または vCenter 削除まで保持 |
 | **diagnostic_commands** | 追加の診断コマンド | product, title, description, template, param_definitions, revision | 手動削除まで保持 |
 | **collector_runs** | 収集の実行 1 回ごとの履歴（Issue #571） | id, vcenter_id, collector_id, collector_version, started_at, finished_at, status (ok/failed), events/metrics/logs_inserted, truncated（読み残し）, error_type, error_message | 開始から `COLLECTOR_RUN_RETENTION_DAYS`（既定 30 日、0 で削除しない）で自動削除。vCenter 削除時に削除 |
 | **event_pattern_detection_records** | 障害パターンの検知の 1 回分（Issue #574） | id, vcenter_id, pattern_id, unit_kind (entity/cluster/device), subject_key, device_key, entity_type, name_snapshot, first_utc, last_utc, event_count（目安）, max_event_id, samples（見本。本文は入れない）, member_moids, member_overflow, members | 終わりの時刻から `DETECTION_RECORD_RETENTION_DAYS`（既定 90 日、0 で削除しない）で自動削除。vCenter 削除時に削除 |

@@ -1698,7 +1698,7 @@ class SSHConnection(Base):
 
 
 class DiagnosticSetting:
-    """診断設定の変更者、変更時刻、リビジョン。"""
+    """管理者が変える設定（診断と、ログのホストの対応）の変更者、変更時刻、リビジョン。"""
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     created_by: Mapped[str] = mapped_column(String(256))
@@ -1747,6 +1747,25 @@ class DiagnosticCommand(DiagnosticSetting, Base):
     description: Mapped[str] = mapped_column(String(1000))
     template: Mapped[str] = mapped_column(String(1000))
     param_definitions: Mapped[list[dict[str, str]]] = mapped_column(JSON)
+
+
+class LogHostLink(DiagnosticSetting, Base):
+    """ログのホストの表記（``log_records.host``）を、インベントリのホストの moid に結ぶ対応（Issue #569）。
+
+    接続先の ID ではなく表記に結ぶ。接続先は ID を変えずにホストを書き換えられるため。
+    """
+
+    __tablename__ = "log_host_links"
+    __table_args__ = (UniqueConstraint("vcenter_id", "host_key", name="uq_log_host_links_host"),)
+
+    vcenter_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("vcenters.id", ondelete="CASCADE"))
+    host: Mapped[str] = mapped_column(String(512))
+    # ``host`` を小文字にしただけの値。一意の判定と照合に使う。
+    host_key: Mapped[str] = mapped_column(String(512))
+    host_moid: Mapped[str] = mapped_column(String(256))
+    # 次の 2 つは、確定したときのインベントリの値。``instance_uuid`` が無い（空文字を含む）なら NULL。
+    host_name: Mapped[str] = mapped_column(String(1024))
+    vcenter_instance_uuid: Mapped[str | None] = mapped_column(String(256))
 
 
 class User(Base):

@@ -38,6 +38,7 @@ from vcenter_event_assistant.api.routes.event_patterns import router as event_pa
 from vcenter_event_assistant.api.routes.event_score_rules import router as event_score_rules_router
 from vcenter_event_assistant.api.routes.event_type_guides import router as event_type_guides_router
 from vcenter_event_assistant.api.routes.events import router as events_router
+from vcenter_event_assistant.api.routes.log_hosts import router as log_hosts_router
 from vcenter_event_assistant.api.routes.logs import router as logs_router
 from vcenter_event_assistant.api.routes.health import router as health_router
 from vcenter_event_assistant.api.routes.metrics import router as metrics_router
@@ -384,6 +385,7 @@ def create_app() -> FastAPI:
     api.include_router(vcenters_router)
     api.include_router(events_router)
     api.include_router(logs_router)
+    api.include_router(log_hosts_router)
     api.include_router(metrics_router)
     api.include_router(dashboard_router)
     api.include_router(digests_router)
