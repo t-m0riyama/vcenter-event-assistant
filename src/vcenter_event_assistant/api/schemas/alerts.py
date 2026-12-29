@@ -236,6 +236,23 @@ class AlertRulesImportResponse(BaseModel):
     unknown_notify_targets: list[str] = Field(default_factory=list)
 
 
+DeliveryStatus = Literal["pending", "retrying", "succeeded", "failed", "skipped"]
+
+
+class AlertDeliveryRead(BaseModel):
+    """1 件の通知の、1 つの通知先への配送の結果。URL・鍵・宛先の欄は無い。"""
+
+    channel: Literal["email", "webhook"]
+    destination: str = Field(description="通知先の名前（メールは `email`、Webhook は `ALERT_WEBHOOKS` の名前）")
+    status: DeliveryStatus
+    deadline_exceeded: bool = Field(
+        description="再送の期限を過ぎて打ち切った。`failed` で false なら、再送しない失敗（描画の失敗、再送しない HTTP の応答など）",
+    )
+    attempt_count: int
+    next_attempt_at: datetime | None = None
+    error_message: str | None = None
+
+
 class AlertHistoryRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -266,10 +283,15 @@ class AlertHistoryRead(BaseModel):
     stage: str | None = Field(default=None, exclude_if=lambda value: value is None)
     # 知らせなかった理由（Issue #576 の計画書 2.6）。rate_limit・cooldown・not_opened・webhook_only。普通の通知ではキーが無い。
     notify_reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    channel: str
+    channel: str = Field(description="`email`・`webhook`・`mock`・`none`（未送信）。配送が 2 つ以上なら `multiple`")
     success: bool | None
     error_message: str | None
-    delivery_status: Literal["pending", "retrying", "succeeded", "failed", "skipped"]
+    delivery_status: DeliveryStatus = Field(description="配送が 2 つ以上なら、全部のまとめ")
+    deadline_exceeded: bool = Field(default=False, description="再送の期限を過ぎて打ち切った配送がある")
+    deliveries: list[AlertDeliveryRead] = Field(
+        default_factory=list,
+        description="通知先ごとの結果（登録の順）。知らせなかった通知と、通知先が空のルール、配送の表を足す前に終わった通知では空",
+    )
     attempt_count: int | None = None
     last_attempt_at: datetime | None = None
     next_attempt_at: datetime | None = None

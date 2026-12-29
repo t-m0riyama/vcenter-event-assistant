@@ -287,3 +287,47 @@
   margin: var(--spacing-1) 0 0;
   padding-inline-start: var(--spacing-4);
 }
+
+/* 通知先（Issue #576）。64 文字までの送り先の名前を、狭い幅で折り返す。 */
+.alert-rule-targets {
+  grid-column: 1 / -1;
+  min-inline-size: 0;
+  margin: 0 0 var(--spacing-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm, 4px);
+  padding: var(--spacing-2) var(--spacing-3);
+}
+
+.alert-rule-targets__options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-1) var(--spacing-4);
+}
+
+.alert-rule-targets__options .check {
+  display: flex;
+  align-items: baseline;
+  gap: var(--spacing-1);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.alert-rule-targets__options .check span {
+  min-inline-size: 0;
+}
+
+.alert-rule-targets .hint {
+  margin: var(--spacing-1) 0 0;
+  overflow-wrap: anywhere;
+}
+
+/* 保存すると起きることの注意。 */
+.alert-rule-targets .alert-rule-targets__warning {
+  color: var(--color-warning-text);
+}
+
+.settings-row__badge.alert-rule-targets-badge {
+  flex-shrink: 1;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}

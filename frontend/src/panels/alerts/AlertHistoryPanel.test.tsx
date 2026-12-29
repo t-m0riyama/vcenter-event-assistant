@@ -36,7 +36,7 @@ describe('delivery history', () => {
       { ...base, id: 2, delivery_status: 'retrying', success: false, attempt_count: 2,
         error_message: 'timeout', next_attempt_at: '2026-10-03T00:02:00Z' },
       { ...base, id: 3, delivery_status: 'succeeded', success: true, attempt_count: 3 },
-      { ...base, id: 4, delivery_status: 'failed', success: false, attempt_count: 10 },
+      { ...base, id: 4, delivery_status: 'failed', success: false, attempt_count: 10, deadline_exceeded: true },
       { ...base, id: 5, delivery_status: 'skipped', channel: 'none', attempt_count: null },
     ] })
     show()
@@ -60,7 +60,7 @@ describe('delivery history', () => {
     fireEvent.click(within(row).getByRole('button', { name: '削除' }))
     const dialog = await screen.findByRole('alertdialog', { name: '通知履歴の削除' })
     expect(dialog).toHaveTextContent(`「${base.rule_name}」の「${base.context_key}」の通知履歴を 1 件削除しますか？`)
-    expect(dialog).toHaveTextContent('待機中の通知も取り消します。送信を始めたメールは取り消せません。')
+    expect(dialog).toHaveTextContent('待機中の通知も取り消します。送信を始めた通知は取り消せません。')
     expect(apiDelete).not.toHaveBeenCalled()
     fireEvent.click(within(dialog).getByRole('button', { name: '削除する' }))
     await waitFor(() => expect(apiDelete).toHaveBeenCalledWith('/api/alerts/history/42'))
@@ -130,6 +130,90 @@ describe('delivery history', () => {
       expect(apiPost).toHaveBeenCalledWith('/api/alerts/history/bulk-delete', { ids: [2] }),
     )
     confirm.mockRestore()
+  })
+})
+
+describe('通知先ごとの結果（Issue #576 の E4）', () => {
+  const mail = { channel: 'email', destination: 'email', status: 'succeeded', deadline_exceeded: false,
+    attempt_count: 1, next_attempt_at: null, error_message: null }
+  const ops = { ...mail, channel: 'webhook', destination: 'ops' }
+  const showItem = async (item: Record<string, unknown>) => {
+    vi.mocked(apiGet).mockResolvedValue({ total: 1, items: [{ ...base, id: 1, attempt_count: 1, ...item }] })
+    show()
+    const row = (await screen.findAllByRole('row'))[1]
+    return { result: row.querySelector('.col-status') as HTMLElement, state: row.querySelector('.col-state') as HTMLElement }
+  }
+  const lines = (result: HTMLElement) => within(within(result).getByRole('list', { name: '通知先ごとの結果' }))
+    .getAllByRole('listitem').map((line) => line.textContent)
+
+  it('multiple の行は、どこに届き、どこが失敗・未送信かを理由つきで出す', async () => {
+    const { result } = await showItem({
+      channel: 'multiple', delivery_status: 'retrying', success: false, attempt_count: 3, error_message: 'ops: HTTP 503',
+      deliveries: [
+        mail,
+        { ...ops, status: 'retrying', attempt_count: 3, next_attempt_at: '2026-10-03T00:02:00Z', error_message: 'HTTP 503' },
+        { ...ops, destination: 'gone', status: 'skipped', attempt_count: 0, error_message: '送り先 gone が ALERT_WEBHOOKS にありません' },
+        { ...ops, destination: 'chat', status: 'pending', attempt_count: 0 },
+      ],
+    })
+    expect(lines(result)).toEqual([
+      'メール: 成功',
+      expect.stringMatching(/^Webhook ops: 再送待ち（試行 3 回、次回 .*12:02:00.*）HTTP 503$/),
+      'Webhook gone: 未送信送り先 gone が ALERT_WEBHOOKS にありません',
+      'Webhook chat: 配送待ち（試行 0 回）',
+    ])
+    // まとめの結果と回数は重ねて出さない
+    expect(within(result).queryByText('試行: 3回')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['まとめの理由の先頭に通知先の名前が付いても、期限切れは打ち切り、再送しない失敗は失敗', [
+      { ...mail, status: 'failed', attempt_count: 0, deadline_exceeded: true, error_message: 'retry deadline exceeded: x' },
+      { ...ops, status: 'failed', error_message: 'HTTP 400' },
+    ], ['メール: 打ち切り（試行 0 回）retry deadline exceeded: x', 'Webhook ops: 失敗（試行 1 回）HTTP 400']],
+    ['欄だけで決め、文では決めない', [
+      { ...mail, status: 'failed', attempt_count: 9, error_message: 'retry deadline exceeded: x' },
+      { ...ops, status: 'failed', deadline_exceeded: true, error_message: null },
+    ], ['メール: 失敗（試行 9 回）retry deadline exceeded: x', 'Webhook ops: 打ち切り（試行 1 回）理由の記録がありません']],
+  ])('%s', async (_name, deliveries, expected) => {
+    const { result } = await showItem({
+      channel: 'multiple', delivery_status: 'failed', success: false, deadline_exceeded: true, attempt_count: 9,
+      error_message: 'email: retry deadline exceeded: x', deliveries,
+    })
+    expect(lines(result)).toEqual(expected)
+  })
+
+  it.each([
+    [{ delivery_status: 'failed', attempt_count: 0, deadline_exceeded: true, error_message: 'smtp down' }, '打ち切り', 'smtp down'],
+    [{ delivery_status: 'failed', attempt_count: 3, deadline_exceeded: false, error_message: 'retry deadline exceeded: x' }, '失敗', 'retry deadline exceeded: x'],
+    [{ delivery_status: 'skipped', attempt_count: 0, error_message: 'ルールの通知先が空のため、送っていません' }, '未送信', 'ルールの通知先が空のため、送っていません'],
+    // 理由が無くても、SMTP の未設定とは決めない
+    [{ delivery_status: 'skipped', attempt_count: 0 }, '未送信', '理由の記録がありません'],
+  ])('通知先がメール 1 つの行と、配送の無い行は、今までの形で出す: %j', async (item, label, title) => {
+    const { result } = await showItem({ ...item, deliveries: item.delivery_status === 'failed' ? [{ ...mail, status: 'failed' }] : [] })
+    expect(within(result).getByText(label)).toHaveAttribute('title', title)
+    expect(within(result).getByText(`試行: ${item.attempt_count}回`)).toBeInTheDocument()
+    expect(within(result).queryByRole('list')).not.toBeInTheDocument()
+  })
+
+  it('Webhook だけに送った行は、1 つでも送り先の名前を出す（メールで届いたと読ませない）', async () => {
+    const { result, state } = await showItem({ channel: 'webhook', delivery_status: 'succeeded', success: true, deliveries: [ops] })
+    expect(lines(result)).toEqual(['Webhook ops: 成功'])
+    expect(state).toHaveTextContent(/^発火中$/)
+  })
+
+  it.each([
+    ['resolved', '解消回復は未確認', '回復済み'],
+    ['firing', '発火中まとめ先の変更', null],
+  ])('webhook_only の %s は、普通の発火・回復と見分けられる', async (stateName, text, absent) => {
+    const { result, state } = await showItem({
+      state: stateName, notify_reason: 'webhook_only', channel: 'webhook', delivery_status: 'succeeded', deliveries: [ops],
+    })
+    expect(state).toHaveTextContent(new RegExp(`^${text}$`))
+    expect(state.querySelector('.state-badge')).not.toHaveClass(stateName)
+    if (absent) expect(state).not.toHaveTextContent(absent)
+    expect(lines(result)).toEqual(['Webhook ops: 成功'])
+    expect(result).toHaveTextContent('メールには送らず、Webhook だけに伝えます')
   })
 })
 
@@ -933,7 +1017,7 @@ it('知らせなかった行は、理由を見える文字で出し、SMTP 未�
     undefined,
   ])
   expect(cells.map((cell) => within(cell).getByText('未送信').getAttribute('title'))).toEqual([
-    null, null, null, null, null, 'SMTP 未設定',
+    null, null, null, null, null, '理由の記録がありません',
   ])
 })
 

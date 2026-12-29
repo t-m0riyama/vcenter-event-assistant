@@ -28,16 +28,21 @@ from vcenter_event_assistant.api.schemas import (
 )
 from vcenter_event_assistant.api.schemas.alerts import (
     EMAIL_NOTIFY_TARGET,
+    AlertDeliveryRead,
     AlertRuleType,
     AlertWebhookRead,
     ensure_alert_rule_config_json,
     validate_alert_rule_config,
 )
 from vcenter_event_assistant.auth.audit import audit
-from vcenter_event_assistant.db.models import AlertRule, AlertHistory, AlertState
+from vcenter_event_assistant.db.models import AlertDelivery, AlertRule, AlertHistory, AlertState
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.alert_evidence_report import CaptureState, read_capture_states
-from vcenter_event_assistant.services.alert_history_read import AlertHistoryTarget, resolve_alert_history_targets
+from vcenter_event_assistant.services.alert_history_read import (
+    AlertHistoryTarget,
+    read_history_deliveries,
+    resolve_alert_history_targets,
+)
 from vcenter_event_assistant.services.alerting.alert_eval import AlertEvaluator
 from vcenter_event_assistant.services.alerting.alert_eval_common import MANUALLY_RESOLVABLE_RULE_TYPES
 from vcenter_event_assistant.services.alerting.metric_run import METRIC_DURATION_KEYS, expected_read_range
@@ -45,6 +50,7 @@ from vcenter_event_assistant.services.alerting.notification.webhook_config impor
     WEBHOOK_NOTIFY_PREFIX,
     load_webhook_targets,
 )
+from vcenter_event_assistant.services.alerting.notification_outbox import deadline_exceeded
 from vcenter_event_assistant.services.alerting.notify_rules import AlertStateChanged
 from vcenter_event_assistant.services.incident_timeline_snapshot import alert_rule_captures_evidence
 from vcenter_event_assistant.settings import Settings
@@ -417,10 +423,34 @@ async def _capturing_names(session: AsyncSession, names: list[str]) -> set[str]:
     rows = await session.execute(select(AlertRule.name, AlertRule.config).where(AlertRule.name.in_(names)))
     return {name for name, config in rows if alert_rule_captures_evidence(config)}
 
+
+def _delivery_to_read(delivery: AlertDelivery) -> AlertDeliveryRead:
+    return AlertDeliveryRead(
+        channel=delivery.channel,
+        destination=delivery.destination,
+        status=delivery.status,
+        deadline_exceeded=deadline_exceeded(delivery.status, delivery.error_message),
+        attempt_count=delivery.attempt_count,
+        next_attempt_at=delivery.next_attempt_at,
+        error_message=delivery.error_message,
+    )
+
+
+def _history_deadline_exceeded(item: AlertHistory, deliveries: list[AlertDeliveryRead]) -> bool:
+    if deliveries:
+        return any(delivery.deadline_exceeded for delivery in deliveries)
+    # 配送の表を足す前に終わった行はメールだけで、1 回でも試みて終わった失敗は、期限で打ち切ったものとみなす。版を戻してから
+    # 上げ直した行には、ほかの失敗も混ざりうるが、見分けられない。
+    return item.delivery_status == "failed" and (
+        bool(item.attempt_count) or deadline_exceeded(item.delivery_status, item.error_message)
+    )
+
+
 def _history_item_to_read(
     item: AlertHistory, target: AlertHistoryTarget, open_targets: dict[tuple[int, str], list[str] | None],
-    evidence: CaptureState | None = None,
+    sent: list[AlertDelivery], evidence: CaptureState | None = None,
 ) -> AlertHistoryRead:
+    deliveries = [_delivery_to_read(delivery) for delivery in sent]
     rule_type = item.rule.rule_type if item.rule else ""
     key = (item.rule_id, item.context_key)
     can_resolve = rule_type in MANUALLY_RESOLVABLE_RULE_TYPES and key in open_targets
@@ -453,6 +483,8 @@ def _history_item_to_read(
         success=item.success,
         error_message=item.error_message,
         delivery_status=item.delivery_status,
+        deadline_exceeded=_history_deadline_exceeded(item, deliveries),
+        deliveries=deliveries,
         attempt_count=item.attempt_count,
         last_attempt_at=item.last_attempt_at,
         next_attempt_at=item.next_attempt_at,
@@ -504,8 +536,12 @@ async def list_alert_history(
         state.alert_history_id: state
         for state in await read_capture_states(session, history_ids=[item.id for item in items])
     }
+    deliveries = await read_history_deliveries(session, [item.id for item in items])
     return AlertHistoryListResponse(
-        items=[_history_item_to_read(item, targets[item.id], open_targets, evidence.get(item.id)) for item in items],
+        items=[
+            _history_item_to_read(item, targets[item.id], open_targets, deliveries.get(item.id, []), evidence.get(item.id))
+            for item in items
+        ],
         total=total,
     )
 

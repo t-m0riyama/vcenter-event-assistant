@@ -185,7 +185,56 @@
   overflow-wrap: anywhere;
 }
 
-.delivery-reason, .delivery-attempts, .delivery-next-attempt {
+/* 通知先ごとの結果（Issue #576）。64 文字までの送り先の名前と、長い理由を折り返す。幅の上限は、操作の列を狭めないため。 */
+.delivery-list {
+  display: grid;
+  min-width: 10rem;
+  max-width: 15rem;
+  margin: 0;
+  padding: 0;
+  gap: var(--spacing-1);
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+/* 理由を下に見える文字で出すので、title がある印を付けない。 */
+.delivery-list .error-tag {
+  text-decoration: none;
+  cursor: inherit;
+}
+
+.delivery-list :is(.success-tag, .error-tag, .skipped-tag) {
+  font-size: inherit;
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap; /* 「未／送信」のように、結果の語の途中で折らない */
+}
+
+/* 状態の印の補足（Webhook にだけ伝えた変化）。色の無い印と組で使う。 */
+.state-badge--webhook-only {
+  background: var(--color-gray-100);
+  color: var(--color-text-secondary);
+}
+
+.state-note {
+  margin-top: var(--spacing-1);
+  font-size: var(--font-size-caption2);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+/* 狭い幅では、表の中の横スクロールを減らす。補足は、語の切れ目（<wbr>）だけで折る。 */
+@media (max-width: 900px) {
+  .delivery-list {
+    min-width: 8rem;
+  }
+
+  .state-note {
+    white-space: normal;
+    word-break: keep-all;
+  }
+}
+
+.delivery-error, .delivery-reason, .delivery-attempts, .delivery-next-attempt {
   font-size: 0.8rem;
   margin-top: 0.25rem;
   color: var(--color-text-secondary);

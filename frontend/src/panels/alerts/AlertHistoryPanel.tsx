@@ -16,13 +16,15 @@ import { SEVERITY_LABELS } from '../../events/severityLabels'
 import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { useListLoad, type ListQuery } from '../../hooks/useListLoad'
 import { toErrorMessage } from '../../utils/errors'
+import { isWebhookOnly, type DeliveryOutcome } from './alertDelivery'
+import { AlertDeliveryResult } from './AlertDeliveryResult'
 import './AlertHistoryPanel.css'
 
 type AlertLevel = 'critical' | 'error' | 'warning'
 
 const ALERT_LEVEL_LABELS: Record<AlertLevel, string> = SEVERITY_LABELS
 
-interface AlertHistory {
+interface AlertHistory extends DeliveryOutcome {
   id: number
   rule_id: number
   rule_name: string | null
@@ -46,15 +48,9 @@ interface AlertHistory {
   target_label?: string | null
   condition?: string | null
   stage?: string | null
-  /** 知らせなかった理由（Issue #576 の PR B2a）。普通の通知と、古いサーバの応答ではキーが無い。 */
-  notify_reason?: string | null
   channel: string
   success: boolean | null
-  error_message: string | null
-  delivery_status: 'pending' | 'retrying' | 'succeeded' | 'failed' | 'skipped'
-  attempt_count: number | null
   last_attempt_at: string | null
-  next_attempt_at: string | null
   can_resolve: boolean
   /** 発火をどこにも知らせていないので、解消しても回復通知を送らない（Issue #576 の PR B2b）。ほかの行と、古いサーバの応答ではキーが無い。 */
   resolves_silently?: boolean
@@ -66,13 +62,6 @@ interface AlertHistory {
   /** インシデントに紐付けられるか（サーバが紐付けと同じ条件で返す）。 */
   evidence_linkable?: boolean
 }
-
-const NOTIFY_REASON_TEXTS = new Map([
-  ['rate_limit', '通知の上限のため送っていません'],
-  ['cooldown', '再通知の間隔の中のため送っていません'],
-  ['not_opened', '発火を知らせていないため送っていません'],
-  ['webhook_only', 'メールには送らず、Webhook だけに伝えます'],
-])
 
 /** 行の対象の表示名。共通の対象の鍵と、対象を列に持つ行なら通知に出した表記、それ以外は対象名。 */
 function targetName(h: AlertHistory): string | null | undefined {
@@ -100,7 +89,7 @@ const REFRESH_INTERVAL_MS = 30_000
 /** 通知履歴を消したときに起きること。待機中の通知があれば、それも取り消す */
 function historyDeleteEffect(queued: boolean): string {
   return queued
-    ? '待機中の通知も取り消します。送信を始めたメールは取り消せません。アラートの発火・回復の状態は変わりません。この操作は元に戻せません。'
+    ? '待機中の通知も取り消します。送信を始めた通知は取り消せません。アラートの発火・回復の状態は変わりません。この操作は元に戻せません。'
     : 'アラートの発火・回復の状態は変わりません。この操作は元に戻せません。'
 }
 
@@ -444,9 +433,7 @@ export function AlertHistoryPanel({ onError, active = true, onOpenEvidence, evid
                     </span>
                   </td>
                   <td className="col-state">
-                    <span className={`state-badge ${h.state}`}>
-                      {alertStateLabel(h.state)}
-                    </span>
+                    <AlertStateBadge item={h} />
                   </td>
                   <td className="col-context">
                     {targetName(h) ? (
@@ -459,28 +446,7 @@ export function AlertHistoryPanel({ onError, active = true, onOpenEvidence, evid
                     )}
                   </td>
                   <td className="col-status">
-                    {h.delivery_status === 'pending' || h.delivery_status === 'retrying' ? (
-                      <span className="skipped-tag" title={h.error_message || undefined}>
-                        {h.delivery_status === 'pending' ? '配送待ち' : '再送待ち'}
-                      </span>
-                    ) : h.delivery_status === 'skipped' ? (
-                      <span className="skipped-tag" title={h.error_message || (h.notify_reason ? undefined : 'SMTP 未設定')}>
-                        未送信
-                      </span>
-                    ) : h.delivery_status === 'succeeded' ? (
-                      <span className="success-tag">成功</span>
-                    ) : (
-                      <span className="error-tag" title={h.error_message || '不明なエラー'}>
-                        {h.attempt_count !== null && (h.attempt_count > 0 || h.error_message?.startsWith('retry deadline exceeded')) ? '打ち切り' : '失敗'}
-                      </span>
-                    )}
-                    {h.notify_reason && (
-                      <div className="delivery-reason">{NOTIFY_REASON_TEXTS.get(h.notify_reason) ?? `理由: ${h.notify_reason}`}</div>
-                    )}
-                    <div className="delivery-attempts">試行: {h.attempt_count ?? '不明'}回</div>
-                    {h.next_attempt_at && (
-                      <div className="delivery-next-attempt">次回: {formatIsoInTimeZone(h.next_attempt_at, timeZone)}</div>
-                    )}
+                    <AlertDeliveryResult item={h} timeZone={timeZone} />
                   </td>
                   <td className="col-actions">
                     <div className="alert-history-actions">
@@ -529,6 +495,21 @@ export function AlertHistoryPanel({ onError, active = true, onOpenEvidence, evid
       {total > 0 && <Pagination position="bottom" {...pagination} />}
       {confirmDialog}
     </IncidentLinkDialogProvider>
+  )
+}
+
+/**
+ * 状態の印。Webhook にだけ伝えた変化（`webhook_only`）は、普通の発火・回復と見分ける。解消は、直ったことを確かめて
+ * いない。発火は、続いているアラートのまとめ先が変わったときだけで、新しい発火ではない。
+ */
+function AlertStateBadge({ item }: { item: AlertHistory }) {
+  if (!isWebhookOnly(item)) return <span className={`state-badge ${item.state}`}>{alertStateLabel(item.state)}</span>
+  const resolved = item.state === 'resolved'
+  return (
+    <>
+      <span className="state-badge state-badge--webhook-only">{resolved ? '解消' : alertStateLabel(item.state)}</span>
+      <div className="state-note">{resolved ? <>回復は<wbr />未確認</> : <>まとめ先の<wbr />変更</>}</div>
+    </>
   )
 }
 

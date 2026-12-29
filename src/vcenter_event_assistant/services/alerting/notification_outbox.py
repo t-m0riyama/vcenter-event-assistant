@@ -71,6 +71,8 @@ WEBHOOK_CHANNEL = "webhook"
 EMAIL_DESTINATION = "email"
 # メールには送らず Webhook にだけ伝えた通知の ``AlertHistory.notify_reason``。ほかの理由の通知は、どこにも送らない。
 WEBHOOK_ONLY = "webhook_only"
+# 保存済みの行も、この文で見分ける（``deadline_exceeded()``）ので変えない。
+_DEADLINE_EXCEEDED = "retry deadline exceeded"
 _NO_TARGETS = "ルールの通知先が空のため、送っていません"
 
 
@@ -374,6 +376,20 @@ def _claim_snapshot(history: AlertHistory, now: datetime) -> bool:
         return False
     history.snapshot_claimed_at = now
     return True
+
+
+def _expired_reason(last_reason: str | None) -> str:
+    """再送の期限で打ち切った配送の理由。見分けるのは ``deadline_exceeded()``。"""
+    return f"{_DEADLINE_EXCEEDED}: {last_reason}"
+
+
+def deadline_exceeded(status: str, reason: str | None) -> bool:
+    """再送の期限で打ち切った配送か。描画の失敗と、再送しない HTTP の失敗は、同じ ``failed`` でも偽。
+
+    期限で終わったことの列は無いので、``_expired_reason()`` が書いた理由で見分ける。渡すのは 1 つの配送の理由。履歴の
+    まとめ（``multiple``）の理由は、通知先の名前が先に付くので渡さない。
+    """
+    return status == "failed" and (reason or "").startswith(_DEADLINE_EXCEEDED)
 
 
 def _finish(delivery: AlertDelivery, status: str, error_message: str | None) -> None:
@@ -724,7 +740,7 @@ async def start_attempt(
         history, delivery, row = loaded
         if as_utc(row.expires_at) <= now:
             reason = delivery.error_message or "delivery not completed"
-            _finish(delivery, "failed", f"retry deadline exceeded: {reason}")
+            _finish(delivery, "failed", _expired_reason(reason))
             await _update_history(session, history)
             await session.delete(row)
             return "failed"
@@ -803,7 +819,7 @@ async def record_result(
         if result != "retry":
             _finish(delivery, result, error_message)
         elif finished >= as_utc(current.expires_at):
-            _finish(delivery, "failed", f"retry deadline exceeded: {error_message}")
+            _finish(delivery, "failed", _expired_reason(error_message))
         else:
             delivery.status = "retrying"
             delivery.error_message = error_message

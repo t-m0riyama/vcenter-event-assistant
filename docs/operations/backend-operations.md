@@ -443,17 +443,17 @@ TLS:
 
 監視:
 
-- 通知履歴の `delivery_status` は `pending`（配送待ち）、`retrying`（再送待ち）、`succeeded`、`failed`、`skipped`。再送しても1通知1行を更新する。
+- 通知履歴の `delivery_status` は `pending`（配送待ち）、`retrying`（再送待ち）、`succeeded`、`failed`、`skipped`。再送しても1通知1行を更新する。通知先ごとの結果は `GET /api/alerts/history` の `deliveries` にある。`failed` のうち、再送の期限を過ぎて打ち切ったものは `deadline_exceeded` が true。
 - `success` は配送待ち・未送信で null、再送待ち・最終失敗で false、成功で true。`attempt_count`、`last_attempt_at`、`next_attempt_at` を確認する。旧履歴の試行回数は不明（null）。
 - `notified_at` は配送待ちでは登録時刻、試行後は最新試行時刻。待機通知は保持期間パージから除外する。
-- `alert delivery complete queued=... oldest_age_seconds=... succeeded=... retrying=... failed=... skipped=...` で残件数・最古の待機時間・サイクル内結果を確認する。`failed > 0` は打ち切りの調査対象。
+- `alert delivery complete queued=... oldest_age_seconds=... succeeded=... retrying=... failed=... skipped=...` で残件数・最古の待機時間・サイクル内結果を確認する。`failed > 0` は、打ち切りか、再送しない失敗の調査対象。
 - `Alert delivery failed history_id=...; continuing batch` は配送途中のDB等の異常。後続の配送を続行し、残った送信予定は再試行する。
 - `alert notification delivery job failed` と `alert evaluation job failed` はジョブ全体の異常。SMTP未設定の警告も、メール必須運用では監視する。
 - 本文・宛先は未配送の間DBに保存される。配送終了時にoutbox（`alert_delivery_outbox`）を削除し、本文を含まない結果履歴と、通知先ごとの配送の結果（`alert_deliveries`。本文と宛先は含まない）は従来の保持期間で管理する。
 
 #### F) Webhook
 
-アラートを Webhook に送る設定（Issue #576）。**2 つがそろったルールだけが送る。** 送り先を `ALERT_WEBHOOKS` に書いて再起動し、ルールの通知先（`notify_targets`）に `webhook:名前` を入れる。通知先を選ぶ画面はまだ無く、API（`PATCH /api/alerts/rules/{id}`）か、設定 → アラートの JSON の読み込みで入れる。設定にある名前は `GET /api/alerts/webhooks` で分かる（URL と鍵は返さない）。
+アラートを Webhook に送る設定（Issue #576）。**2 つがそろったルールだけが送る。** 送り先を `ALERT_WEBHOOKS` に書いて再起動し、ルールの通知先（`notify_targets`）に `webhook:名前` を入れる。通知先は、設定 → アラートのルールの **通知先** で選ぶ（admin だけ）。API（`PATCH /api/alerts/rules/{id}`）と、JSON の読み込みでも入れられる。設定にある名前は `GET /api/alerts/webhooks` で分かる（URL と鍵は返さない）。
 
 | `notify_targets` | 送り先 |
 |---|---|

@@ -8,6 +8,7 @@ import {
   buildAlertRulesExportPayload,
   type AlertRuleRow,
 } from '../../api/schemas'
+import { alertWebhooksSchema } from '../../api/schemas/alerts'
 import { eventPatternsResponseSchema, type EventPattern } from '../../api/schemas/eventPatterns'
 import { useAuth } from '../../auth/useAuth'
 import { useConfirmDialog } from '../../hooks/useConfirmDialog'
@@ -86,6 +87,8 @@ import {
 import { AlertRuleEvidenceField } from './AlertRuleEvidenceField'
 import { AlertRuleKeyByField } from './AlertRuleKeyByField'
 import { AlertRuleStateFields } from './AlertRuleStateFields'
+import { AlertRuleTargetsField } from './AlertRuleTargetsField'
+import { isMailOnly, sameTargets, targetsSummary, type AlertWebhooks, type NotifyTargets } from './alertRuleTargets'
 import {
   dropUnusedStateKeys,
   rejectedConditions,
@@ -311,6 +314,8 @@ export function AlertRulesPanel({
   const [newGrouping, setNewGrouping] = useState<AlertRuleGrouping>('host')
   const [newKeyBy, setNewKeyBy] = useState<AlertRuleKeyBy>('event_type')
   const [newCaptureEvidence, setNewCaptureEvidence] = useState(false)
+  const [newTargets, setNewTargets] = useState<NotifyTargets>(null)
+  const [webhooks, setWebhooks] = useState<AlertWebhooks>({ status: 'loading' })
   const [newDurations, setNewDurations] = useState<DurationTexts>({ for_minutes: '', resolve_minutes: '' })
   const [newStates, setNewStates] = useState<StateValues>(NO_STATE)
   const [newExcludedTypes, setNewExcludedTypes] = useState('')
@@ -352,6 +357,19 @@ export function AlertRulesPanel({
         setMetricKeyOptions(mergeMetricKeyOptions([]))
       })
       .catch(() => undefined)
+  }, [])
+
+  useEffect(() => {
+    let live = true
+    void apiGet<unknown>('/api/alerts/webhooks')
+      .then((data) => {
+        const items = alertWebhooksSchema.parse(data)
+        if (live) setWebhooks({ status: 'ready', items })
+      })
+      .catch(() => {
+        if (live) setWebhooks({ status: 'error' })
+      })
+    return () => { live = false }
   }, [])
 
   useEffect(() => {
@@ -474,6 +492,8 @@ export function AlertRulesPanel({
         rule_type: newType,
         alert_level: newAlertLevel,
         config,
+        // 選んだときだけ送る（送らなければ未設定 = メールだけ）。
+        ...(newTargets === null ? {} : { notify_targets: newTargets }),
       }, undefined, timeoutSignal(ADD_TIMEOUT_MS))
       // 条件を戻すと日数と重さの欄が消える。そこにフォーカスがあれば、ルール名へ移す（ほかの場所からは奪わない）。
       const hidden = [addErrors.fieldId('expiry_days'), addErrors.fieldId('sensor_level')]
@@ -484,6 +504,7 @@ export function AlertRulesPanel({
       setNewName((current) => (current === newName ? '' : current))
       setNewKeyBy((current) => (current === newKeyBy ? 'event_type' : current))
       setNewCaptureEvidence((current) => (current === newCaptureEvidence ? false : current))
+      setNewTargets((current) => (current === newTargets ? null : current))
       setNewDurations((current) => (current === newDurations ? { for_minutes: '', resolve_minutes: '' } : current))
       setNewStates((current) => (current === newStates ? NO_STATE : current))
       setNewExcludedTypes((current) => (current === newExcludedTypes ? '' : current))
@@ -511,7 +532,7 @@ export function AlertRulesPanel({
       message: (
         <>
           <p>アラートルール「{rule.name}」を削除しますか？</p>
-          <p>このルールで発火中のアラート、通知履歴、待機中の通知も削除されます。インシデントに紐付けたアラートは残ります。送信を始めたメールは取り消せません。この操作は元に戻せません。</p>
+          <p>このルールで発火中のアラート、通知履歴、待機中の通知も削除されます。インシデントに紐付けたアラートは残ります。送信を始めた通知は取り消せません。この操作は元に戻せません。</p>
         </>
       ),
       confirmLabel: '削除する',
@@ -577,6 +598,7 @@ export function AlertRulesPanel({
     if (rule.rule_type === 'event_pattern' && groupingOf(rule.config) !== draft.grouping) return true
     if (rule.rule_type === 'event_score' && keyByOf(rule) !== draft.key_by) return true
     if (capturesEvidence(rule.config) !== draft.capture_evidence) return true
+    if (!sameTargets(rule.notify_targets ?? null, draft.notify_targets)) return true
     if (rule.rule_type === 'entity_state') return !sameStateValues(editValuesFromRule(rule), draft)
     if (rule.rule_type === 'baseline_unusual') return !sameExcludedTypes(editValuesFromRule(rule).exclude_event_types, draft.exclude_event_types)
     if (rule.rule_type !== 'event_pattern' && Number(rule.config.threshold ?? 0) !== draft.threshold) return true
@@ -628,6 +650,8 @@ export function AlertRulesPanel({
     if (edits.name !== undefined) body.name = nextName
     if (edits.alert_level !== undefined) body.alert_level = edits.alert_level
     if (edits.is_enabled !== undefined) body.is_enabled = edits.is_enabled
+    // null（未設定に戻す）も送る。触っていなければ送らず、サーバーが今の値を保つ。
+    if (edits.notify_targets !== undefined) body.notify_targets = edits.notify_targets
     let nextConfig: AlertRule['config'] = { ...rule.config }
     let configEdited = false
     if (edits.threshold !== undefined) {
@@ -984,6 +1008,7 @@ export function AlertRulesPanel({
                 settings={evidenceSettings}
                 onChange={setNewCaptureEvidence}
               />
+              <AlertRuleTargetsField value={newTargets} stored={null} webhooks={webhooks} onChange={setNewTargets} />
             </div>
 
             <button type="submit" className="btn btn--filled" disabled={adding}>
@@ -1035,6 +1060,8 @@ export function AlertRulesPanel({
             const level = r.alert_level as AlertLevel
             const typeLabel = RULE_TYPE_LABELS[r.rule_type]
             const captures = capturesEvidence(r.config)
+            const targets = r.notify_targets ?? null
+            const targetsText = targetsSummary(targets, webhooks)
             const evidenceLabel = stopped ? '材料を保存（全体で停止中）' : '材料を保存'
             let condition: string
             switch (r.rule_type) {
@@ -1069,11 +1096,12 @@ export function AlertRulesPanel({
                     {conflict ? (
                       <span className="settings-row__badge settings-row__badge--caution">ほかの操作で変更あり</span>
                     ) : null}
+                    <span className="settings-row__badge alert-rule-targets-badge">{targetsText}</span>
                   </>
                 }
                 preview={condition}
                 onOpen={r.rule_type === 'baseline_unusual' ? loadEventTypes : undefined}
-                ariaLabel={`${r.name}、${ALERT_LEVEL_LABELS[level]}、${typeLabel}、${r.is_enabled ? '有効' : '無効'}${captures ? `、${evidenceLabel}` : ''}${conflict ? '、ほかの操作で変更あり' : ''}`}
+                ariaLabel={`${r.name}、${ALERT_LEVEL_LABELS[level]}、${typeLabel}、${r.is_enabled ? '有効' : '無効'}${captures ? `、${evidenceLabel}` : ''}${isMailOnly(targets) ? '' : `、${targetsText}`}${conflict ? '、ほかの操作で変更あり' : ''}`}
               >
                 <div className="settings-row__fields">
                   <label>
@@ -1218,6 +1246,14 @@ export function AlertRulesPanel({
                     settings={evidenceSettings}
                     disabled={!editable}
                     onChange={(capture_evidence) => updateDraft(r, { capture_evidence })}
+                  />
+                  <AlertRuleTargetsField
+                    value={draft.notify_targets}
+                    stored={targets}
+                    webhooks={webhooks}
+                    ruleName={r.name}
+                    disabled={!editable}
+                    onChange={(notify_targets) => updateDraft(r, { notify_targets })}
                   />
                   {r.rule_type === 'event_pattern' && (
                     <PatternSelection
