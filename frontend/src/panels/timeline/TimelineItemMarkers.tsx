@@ -2,7 +2,7 @@ import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
 
 import type { TimelineOverviewBucket, TimelineViewItem } from '../../api/schemas'
 import { formatIsoInTimeZone } from '../../datetime/formatIsoInTimeZone'
-import { LEVEL_LABELS, titleBesideEntity } from './timelineLabels'
+import { itemTitleBesideEntity, LEVEL_LABELS } from './timelineLabels'
 import { bucketRange, bucketRangeLabel, buildItemMarkers, type ItemMarkerKind } from './timelineModel'
 
 const LANE_LABELS = { event: 'イベント', configChange: '構成変更', alert: 'アラート', log: 'ログ' } as const
@@ -115,7 +115,7 @@ export function TimelineItemMarkers({
       time: formatIsoInTimeZone(item.timestamp_utc, timeZone),
       level: LEVEL_LABELS[item.level],
       entity: item.entity_name,
-      title: titleBesideEntity(item.title, item.entity_name),
+      title: itemTitleBesideEntity(item),
       count: item.count >= 2 ? ` ×${item.count}` : '',
     }))]))
   }, [lanes, sortedItems, timeZone])

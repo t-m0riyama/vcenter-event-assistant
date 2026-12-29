@@ -9,7 +9,7 @@ import { ExplainInChatButton } from '../../components/ExplainInChatButton'
 import type { GuideLoader } from './eventTypeGuideLoader'
 import { TimelineEventGuide } from './TimelineEventGuide'
 import { alertStateLabel } from '../../alerts/alertStateLabel'
-import { excerpt, formatPct, KIND_LABELS, LEVEL_BADGE_CLASS, LEVEL_LABELS, titleBesideEntity } from './timelineLabels'
+import { excerpt, formatPct, itemLogKind, itemTitleBesideEntity, KIND_LABELS, LEVEL_BADGE_CLASS, LEVEL_LABELS } from './timelineLabels'
 import { correlationHashForItem, metricIntervalText, metricsFocusForItem } from './timelineModel'
 import { scrollTimelineTarget } from './timelineScroll'
 import { rowClueLabel, type ClueLink } from './clueLinks'
@@ -151,7 +151,7 @@ function ItemRow({
           {isHighlighted ? <span className="timeline-row__kind timeline-row__highlight-mark">選択中</span> : null}
         </span>
         {item.entity_name ? <span className="timeline-row__entity">{item.entity_name}</span> : null}
-        <span className="timeline-row__title">{titleBesideEntity(item.title, item.entity_name)}</span>
+        <span className="timeline-row__title">{itemTitleBesideEntity(item)}</span>
         {item.kind === 'metric' ? (
           <>
             <IntervalText item={item} timeZone={timeZone} />
@@ -342,7 +342,7 @@ function ItemRow({
  * - イベント: イベント種別（見出しも同じ）
  * - アラート: 見出しは管理者の付けたルール名を含むので使わず、イベント種別か指標のキー。無ければ省く
  * - メトリクス: 見出しは指標の名前（コードの定数）としきい値だけ
- * - ログ: 見出しは「ホスト名 ログの種類」なので、ログの種類だけを取り出す
+ * - ログ: 見出しは「ホストの表記 ログの種類」なので使わず、ログの種類だけを渡す
  */
 function explainTypeName(item: TimelineViewItem): string | null {
   const text = (value: unknown) => (typeof value === 'string' && value ? value : null)
@@ -353,10 +353,8 @@ function explainTypeName(item: TimelineViewItem): string | null {
       return text(item.ref.event_type) ?? text(item.ref.metric_key)
     case 'metric':
       return item.title
-    case 'log': {
-      const host = item.entity_name
-      return host && item.title.startsWith(`${host} `) ? item.title.slice(host.length + 1) || null : null
-    }
+    case 'log':
+      return itemLogKind(item)
     default:
       return null
   }

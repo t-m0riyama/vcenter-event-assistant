@@ -56,15 +56,57 @@ export function formatPct(value: number): string {
   return `${Number(value.toFixed(2))}%`
 }
 
-/**
- * タイトルが対象名で始まるか（ログの行は「ホスト名 ログの種類」）。始まるときは、対象名と並べて出すと
- * ホスト名が重なる。
- */
+/** タイトルが対象名で始まるか。始まるときは、対象名と並べて出すと名前が重なる。 */
 export function titleStartsWithEntity(title: string, entityName: string | null | undefined): boolean {
   return Boolean(entityName) && title.startsWith(entityName!) && title.length > entityName!.length
 }
 
-/** 対象名と並べて出すときのタイトル。対象名で始まるなら、その部分（と区切りの空白）を除く。 */
-export function titleBesideEntity(title: string, entityName: string | null | undefined): string {
-  return titleStartsWithEntity(title, entityName) ? title.slice(entityName!.length).trim() || title : title
+/** 行の対象名・題・ログの項目を読むのに要る部分。 */
+export type LabeledItem = {
+  kind?: TimelineSource
+  title: string
+  entity_name?: string | null
+  ref?: { log_host?: string | null; log_kind?: string | null }
+}
+
+/**
+ * ログの行に入っている、集めたホストの表記とログの種類（Issue #569）。対象名は表記と違うことがあるので、
+ * 対象名や題から推測しない。項目の無い保存済みの結果では null（対象名が表記、題が「表記 種類」の形）。
+ */
+function logSource({ kind, ref }: LabeledItem): { host: string; logKind: string } | null {
+  if (kind !== 'log' || ref?.log_host == null || ref.log_kind == null) return null
+  return { host: ref.log_host, logKind: ref.log_kind }
+}
+
+/** ログの行の、集めたホストの表記。ログでない行は null。 */
+export function itemLogHost(item: LabeledItem): string | null {
+  if (item.kind !== 'log') return null
+  return logSource(item)?.host ?? item.entity_name ?? null
+}
+
+/** ログの行の、ログの種類。ログでない行と、読み取れない行は null。 */
+export function itemLogKind(item: LabeledItem): string | null {
+  if (item.kind !== 'log') return null
+  const source = logSource(item)
+  if (source) return source.logKind || null
+  const host = item.entity_name
+  return host && item.title.startsWith(`${host} `) ? item.title.slice(host.length + 1) || null : null
+}
+
+/** 題に対象名が入っていて、並べて出すと重なるか。ログの行は、前方一致ではなくホストの表記と比べる。 */
+export function itemTitleIncludesEntity(item: LabeledItem): boolean {
+  const source = logSource(item)
+  return source ? Boolean(item.entity_name) && item.entity_name === source.host : titleStartsWithEntity(item.title, item.entity_name)
+}
+
+/**
+ * 対象名と並べて出すときの題。題に入っている対象名は除く。
+ * ログの行で対象名とホストの表記が違えば、どちらの名前も分かるように「種類（表記）」にする。
+ */
+export function itemTitleBesideEntity(item: LabeledItem): string {
+  const { title, entity_name: name } = item
+  if (!name) return title
+  const source = logSource(item)
+  if (source) return name === source.host ? source.logKind.trim() || title : `${source.logKind}（${source.host}）`
+  return titleStartsWithEntity(title, name) ? title.slice(name.length).trim() || title : title
 }

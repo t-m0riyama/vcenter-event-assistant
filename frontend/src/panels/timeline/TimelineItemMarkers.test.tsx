@@ -44,6 +44,17 @@ const declarations = (selector: string) => css.split(`\n${selector} {`)[1]?.spli
 describe('TimelineItemMarkers', () => {
   afterEach(() => vi.unstubAllGlobals())
 
+  it.each([
+    ['対象名と表記が同じ', '10.0.0.5', { log_host: '10.0.0.5', log_kind: 'vmkernel' }, '10.0.0.5 vmkernel'],
+    ['項目の無い保存済みの結果', '10.0.0.5', {}, '10.0.0.5 vmkernel'],
+    ['対象名と表記が違う', 'esx01', { log_host: '10.0.0.5', log_kind: 'vmkernel' }, 'esx01 vmkernel（10.0.0.5）'],
+  ])('ログの行の説明に、対象名と表記を重ねずに出す: %s（Issue #569）', (_, name, ref, text) => {
+    const log: TimelineViewItem = { ...older, id: 'log:1', kind: 'log', title: '10.0.0.5 vmkernel', entity_name: name, ref }
+    const { container } = render(<TimelineItemMarkers {...props} items={[log]} sortedItems={[log]} />)
+    fireEvent.mouseEnter(screen.getByRole('button', { name: /^ログ 1 件/ }))
+    expect(tooltip(container)!.querySelector('.timeline-item-markers__item')?.textContent).toBe(text)
+  })
+
   it('時間帯の中央に印を置き、複数のときだけ件数を添え、説明に表示タイムゾーンと切り詰めた終端を使う', () => {
     const { container } = render(<TimelineItemMarkers {...props} />)
     const single = screen.getByRole('button', { name: /^イベント 1 件（エラー）/ })
