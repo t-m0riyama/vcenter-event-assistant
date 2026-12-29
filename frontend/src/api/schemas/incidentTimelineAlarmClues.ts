@@ -4,6 +4,7 @@ import { isoOffsetDateTimeSchema } from './base'
 import {
   timelineConfigChangeSchema,
   timelineNewEventTypeSchema,
+  timelineLogScopeSchema,
   timelineOmittedSourceSchema,
   timelineViewItemSchema,
   type IncidentTimelineViewRequest,
@@ -26,6 +27,7 @@ export const incidentTimelineAlarmCluesSchema = z.object({
   config_change_counts: z.record(z.string(), z.number().int().nonnegative()).default({}),
   config_changes_truncated: z.boolean().default(false),
   omitted_sources: z.array(timelineOmittedSourceSchema).default([]),
+  log_scope: timelineLogScopeSchema.nullish(),
   // 配下の対象（Issue #573 の PR E）。クラスタ・データセンターのアラームだけ
   member_scope: z.enum(['cluster', 'datacenter']).nullable().default(null),
   member_entity_types: z.enum(['hosts', 'hosts_and_vms']).nullable().default(null),

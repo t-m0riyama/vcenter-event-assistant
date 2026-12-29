@@ -34,6 +34,8 @@ export const timelineItemRefSchema = z.object({
   // ログの行だけに入る、集めたホストの表記とログの種類（Issue #569）。保存済みの古い結果には無い
   log_host: z.string().nullable().optional(),
   log_kind: z.string().nullable().optional(),
+  /** ホストの対応はあるが、確かめ直すまで使わない表記のログ。名前が同じでも、moid のある対象の行とみなさない */
+  log_link_unused: z.boolean().nullable().optional(),
   // 以下はメトリクスの超過区間の行だけに入る構造化した値（古いサーバには無いので任意）
   threshold_pct: z.number().nullable().optional(),
   peak_value: z.number().nullable().optional(),
@@ -317,6 +319,9 @@ export const timelineOmittedSourceSchema = z.object({
 })
 export type TimelineOmittedSource = z.infer<typeof timelineOmittedSourceSchema>
 
+/** ログをどう絞ったか（Issue #569）。ログを読み込んでいない結果は null、この項目より前に保存した結果には無い。 */
+export const timelineLogScopeSchema = z.enum(['all', 'linked', 'name', 'none'])
+
 export const incidentTimelineViewResponseSchema = z.object({
   from_utc: z.string(),
   to_utc: z.string(),
@@ -331,6 +336,7 @@ export const incidentTimelineViewResponseSchema = z.object({
   config_change_items_truncated: z.boolean().default(false),
   highlights: timelineHighlightsSchema,
   omitted_sources: z.array(timelineOmittedSourceSchema).default([]),
+  log_scope: timelineLogScopeSchema.nullish(),
   /**
    * サーバーが保存と出力のときだけ入れる 3 つと、大きさの上限で外した節（Issue #578 の PR G1）。
    * `/view` の応答と集めていない結果には欄が無い。`omitted_sections` は空なら 3 つとも入れた結果。
