@@ -167,21 +167,34 @@ def _properties(schema: Mapping) -> Iterator[tuple[str, Mapping]]:
         yield from ((name, child) for name, child in properties.items() if isinstance(child, Mapping))
 
 
-def _source_items(value: object, schema: object) -> Iterator[tuple[Mapping, Mapping]]:
-    """書式で SSH の接続先と宣言された項目を、値と書式の組で返す。値は検証の前のことがある。"""
-    if not isinstance(schema, Mapping):
+def _marks_source(schema: Mapping) -> bool:
+    # 値は項目の名前。外部のプラグインの書式は検査の前のことがあるので、文字列でなければ宣言とみなさない。
+    field = schema.get("x-vea-ssh-connection")
+    return bool(field and isinstance(field, str))
+
+
+def _declares_sources(schema: object) -> bool:
+    return isinstance(schema, Mapping) and (
+        _marks_source(schema) or _declares_sources(schema.get("items"))
+        or any(_declares_sources(child) for _, child in _properties(schema))
+    )
+
+
+def _source_items(value: object, schema: object) -> Iterator[tuple[Mapping, Mapping] | None]:
+    """書式で SSH の接続先と宣言された項目を、値と書式の組で返す。値は検証の前のことがあり、形が違えば None を返す。"""
+    if value is None or not isinstance(schema, Mapping) or not _declares_sources(schema):
         return
-    if isinstance(value, Mapping):
-        # 値は項目の名前。外部のプラグインの書式は検査の前のことがあるので、文字列でなければ宣言とみなさない。
-        field = schema.get("x-vea-ssh-connection")
-        if field and isinstance(field, str):
+    children = [(name, child) for name, child in _properties(schema) if _declares_sources(child)]
+    if isinstance(value, Mapping) and (children or _marks_source(schema)):
+        if _marks_source(schema):
             yield value, schema
-        for name, child in _properties(schema):
-            if name in value:
-                yield from _source_items(value[name], child)
-    elif isinstance(value, list):
+        for name, child in children:
+            yield from _source_items(value.get(name), child)
+    elif isinstance(value, list) and _declares_sources(schema.get("items")):
         for item in value:
-            yield from _source_items(item, schema.get("items"))
+            yield from _source_items(item, schema["items"])
+    else:
+        yield None
 
 
 def _uuid(value: object) -> UUID | None:
@@ -191,19 +204,26 @@ def _uuid(value: object) -> UUID | None:
         return None
 
 
-def _configured_items() -> Iterator[tuple[Mapping, Mapping]]:
-    # 過去のログが残っているので、無効にした収集の設定も数える。
-    for registration in get_collector_registry().registrations.values():
-        if registration.plugin is not None and registration.config is not None:
-            yield from _source_items(registration.config.values, registration.plugin.manifest.configuration_schema)
+async def configured_log_sources(
+    session: AsyncSession, registry: CollectorRegistry,
+) -> tuple[list[LogSource], set[str]]:
+    """適用済みの設定の接続先と、読めずに捨てた接続先のある収集の ID。
 
-
-async def configured_log_sources(session: AsyncSession) -> list[LogSource]:
-    """適用済みの設定の接続先。登録した SSH の接続先と、TOML に直に書いた接続先の両方を読む。
-
-    無効・失敗の設定は検証されていないことがある。値が壊れていて集められない接続先は、無いものとして扱う。
+    登録した SSH の接続先と、TOML に直に書いた接続先の両方を読む。無効・失敗の設定は検証されていないことがある。
+    ``registry`` は呼び出し元が 1 度だけ取って渡す。DB を待つ間に再読み込みされても、2 つの世代を混ぜないため。
     """
-    items = [(value, schema, value.get(schema["x-vea-ssh-connection"])) for value, schema in _configured_items()]
+    items = []
+    dropped: set[str] = set()
+    # 過去のログが残っているので、無効にした収集の設定も数える。
+    for plugin_id, registration in registry.registrations.items():
+        if registration.plugin is None or registration.config is None:
+            continue
+        for item in _source_items(registration.config.values, registration.plugin.manifest.configuration_schema):
+            if item is None:
+                dropped.add(plugin_id)
+            else:
+                value, schema = item
+                items.append((plugin_id, value, schema, value.get(schema["x-vea-ssh-connection"])))
     identifiers = {identifier for *_, reference in items if reference and (identifier := _uuid(reference))}
     rows = await session.execute(
         select(SSHConnection.id, SSHConnection.host, SSHConnection.port).where(
@@ -213,66 +233,80 @@ async def configured_log_sources(session: AsyncSession) -> list[LogSource]:
     connections = {identifier: (host, port) for identifier, host, port in rows}
 
     sources = []
-    for value, schema, reference in items:
-        field = next((name for name, child in _properties(schema) if child.get("x-vea-widget") == "vcenter"), None)
-        raw_vcenter = value.get(field) if field else None
-        vcenter_id = _uuid(raw_vcenter) if raw_vcenter else None
-        if raw_vcenter and vcenter_id is None:
-            continue
+    for plugin_id, value, schema, reference in items:
         # 登録した接続先があれば、収集と同じく、設定に直に書いたホストより優先する（``materialize_ssh``）。
         if reference:
             address = connections.get(_uuid(reference))
         else:
             address = (value.get("host"), value.get("port", _DEFAULT_SSH_PORT))
-        if address is None or not address[0]:
-            continue
-        try:
-            port = int(address[1])
-        except (TypeError, ValueError, OverflowError):
-            continue
-        product = value.get("product")
-        chosen = next((value.get(name) for name, child in _properties(schema) if child.get("x-vea-widget") == "esxi-host"), None)
-        sources.append(LogSource(
-            vcenter_id, str(address[0]), port, str(product) if product else None,
-            chosen if chosen and isinstance(chosen, str) else None,
-        ))
-    return sources
+        source = _log_source(value, schema, address)
+        if source is None:
+            dropped.add(plugin_id)
+        else:
+            sources.append(source)
+    return sources, dropped
 
 
-def _declares_sources(schema: object) -> bool:
-    if not isinstance(schema, Mapping):
-        return False
-    field = schema.get("x-vea-ssh-connection")
-    return (
-        bool(field and isinstance(field, str)) or _declares_sources(schema.get("items"))
-        or any(_declares_sources(child) for _, child in _properties(schema))
+def _log_source(value: Mapping, schema: Mapping, address: tuple | None) -> LogSource | None:
+    """値が壊れていて集められない接続先は None。"""
+    raw_vcenter = _widget_value(value, schema, "vcenter")
+    vcenter_id = _uuid(raw_vcenter) if raw_vcenter else None
+    if raw_vcenter and vcenter_id is None or address is None or not address[0]:
+        return None
+    try:
+        port = int(address[1])
+    except (TypeError, ValueError, OverflowError):
+        return None
+    product = value.get("product")
+    chosen = _widget_value(value, schema, "esxi-host")
+    return LogSource(
+        vcenter_id, str(address[0]), port, str(product) if product else None,
+        chosen if chosen and isinstance(chosen, str) else None,
     )
 
 
-async def _unreadable_collectors(session: AsyncSession, registry: CollectorRegistry) -> list[str]:
+def _widget_value(value: Mapping, schema: Mapping, widget: str) -> object:
+    return next((value.get(name) for name, child in _properties(schema) if child.get("x-vea-widget") == widget), None)
+
+
+def _looks_like_source(value: object, connections: Collection[UUID]) -> bool:
+    """書式の分からない設定の値に、ログ用の SSH の接続先の ID か、``host`` を持つオブジェクトがあるか。"""
+    if isinstance(value, Mapping):
+        return bool(value.get("host")) or any(_looks_like_source(child, connections) for child in value.values())
+    if isinstance(value, list):
+        return any(_looks_like_source(child, connections) for child in value)
+    return isinstance(value, str) and _uuid(value) in connections
+
+
+async def _unreadable_collectors(session: AsyncSession, registry: CollectorRegistry) -> set[str]:
     """接続先があるかもしれないのに、適用済みの設定を読めない収集。"""
     unreadable = {
         plugin_id for plugin_id, registration in registry.registrations.items()
         # プラグインが無い行には、設定のファイルの読み込みと、プラグインの検出の失敗も含む。
-        if registration.plugin is None
-        or registration.config is None and _declares_sources(registration.plugin.manifest.configuration_schema)
+        if registration.plugin is None and not registration.config_absent
+        or registration.plugin is not None and registration.config is None
+        and _declares_sources(registration.plugin.manifest.configuration_schema)
     }
-    # 画面で保存した設定は、プラグインが無くなると ``registrations`` に現れない。
-    saved = await load_collector_db_overrides(session)
-    unreadable |= {
-        plugin_id for plugin_id, values in saved.items()
-        if "config_values" in values and plugin_id not in registry.registrations
+    # 画面で保存した設定は、プラグインを消しても残り、消す手段が無い。関係の無い設定まで数えると、元に戻せなくなる。
+    left = {
+        plugin_id: values["config_values"] for plugin_id, values in (await load_collector_db_overrides(session)).items()
+        if values.get("config_values") and ((found := registry.get(plugin_id)) is None or found.plugin is None)
     }
-    return sorted(unreadable)
+    if left:
+        connections = set(await session.scalars(select(SSHConnection.id).where(SSHConnection.purpose == "logs")))
+        unreadable |= {plugin_id for plugin_id, values in left.items() if _looks_like_source(values, connections)}
+    return unreadable
 
 
 def notation_problem(vcenter_host: str, key: str, sources: Sequence[LogSource]) -> NotationProblem | None:
     """その表記のログが、1 台の ESXi のものだと言えない理由。``sources`` は、その vCenter・その表記の接続先。"""
+    from_vcenter = [source.product == "vcenter" for source in sources]
+    # ESXi の接続先が混ざらなければ、ポートが違っても vCenter のログである。
+    if host_key(vcenter_host) == key or from_vcenter and all(from_vcenter):
+        return "vcenter_log"
     if len({source.port for source in sources}) > 1:
         return "ambiguous"
-    if host_key(vcenter_host) == key or any(source.product == "vcenter" for source in sources):
-        return "vcenter_log"
-    return None
+    return "vcenter_log" if any(from_vcenter) else None
 
 
 def link_status(
@@ -294,8 +328,9 @@ async def _check_notation(session: AsyncSession, vcenter_id: UUID, key: str) -> 
     vcenter_host = await session.scalar(select(VCenter.host).where(VCenter.id == vcenter_id))
     if vcenter_host is None:
         raise _vcenter_not_found()
+    configured, _ = await configured_log_sources(session, get_collector_registry())
     sources = [
-        source for source in await configured_log_sources(session)
+        source for source in configured
         if source.vcenter_id in (None, vcenter_id) and host_key(source.host) == key
     ]
     problem = notation_problem(vcenter_host, key, sources)
@@ -415,9 +450,12 @@ async def list_log_hosts(session: AsyncSession) -> LogHostList:
         registry = get_collector_registry()
     except RuntimeError:
         registry = None
-    unreadable = await _unreadable_collectors(session, registry) if registry else []
+    sources: list[LogSource] = []
+    unreadable: set[str] = set()
+    if registry is not None:
+        sources, dropped = await configured_log_sources(session, registry)
+        unreadable = dropped | await _unreadable_collectors(session, registry)
     settings_readable = registry is not None and not unreadable
-    sources = await configured_log_sources(session) if registry else []
 
     # 確定のとき（``find_host``）と同じく、moid と ``instance_uuid`` を 1 つの文で読む。
     rows = await session.execute(
@@ -462,7 +500,7 @@ async def list_log_hosts(session: AsyncSession) -> LogHostList:
             settings_readable=settings_readable,
         )
     return LogHostList(
-        settings_readable, unreadable, sorted(vcenters.values(), key=lambda item: (item.vcenter_name, item.vcenter_id)),
+        settings_readable, sorted(unreadable), sorted(vcenters.values(), key=lambda item: (item.vcenter_name, item.vcenter_id)),
     )
 
 
@@ -478,10 +516,8 @@ def _fill_hosts(
         sources = configured.get(key, [])
         link = links.get(key)
         problem = notation_problem(vcenter_host, key, sources)
-        # vCenter のログの表記は出さない。ポート違いの重なりは、ESXi の接続先が混ざるときだけ出す。
-        # 付けた後で vCenter のログになった対応は、消せるように出す。
-        only_vcenter = host_key(vcenter_host) == key or bool(sources) and all(s.product == "vcenter" for s in sources)
-        if link is None and (problem == "vcenter_log" or only_vcenter):
+        # vCenter のログの表記は出さない。付けた後で vCenter のログになった対応は、消せるように出す。
+        if link is None and problem == "vcenter_log":
             continue
         vcenter.hosts_total += 1
         if link is None and not sources:
@@ -491,8 +527,8 @@ def _fill_hosts(
         status = link and link_status(
             link, problem, instance_uuid=instance_uuid, host_moids=moids, settings_readable=settings_readable,
         )
-        # 直す対応、対応の無い表記、使える対応の順。
-        rank = 1 if status is None else 2 if status in ("ok", "unverified") else 0
+        # 直す行（対応の無い重なりを含む）、対応の無い表記、使える対応の順。
+        rank = 0 if problem else 1 if status is None else 2 if status in ("ok", "unverified") else 0
         ranked.append((rank, LogHost(
             host=link.host if link else min((source.host for source in sources), default=logged.get(key, key)),
             link=link,

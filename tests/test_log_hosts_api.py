@@ -26,9 +26,11 @@ from vcenter_event_assistant.db.models import (
 )
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.plugins.config import CollectorConfig
+from vcenter_event_assistant.plugins import registry as registry_module
 from vcenter_event_assistant.plugins.registry import (
     CollectorRegistration,
     CollectorRegistry,
+    build_collector_registry,
     set_collector_registry,
 )
 from vcenter_event_assistant.services import log_host_links
@@ -642,14 +644,197 @@ async def test_put_does_not_skip_the_check_without_a_registry(client):
     assert await stored_links() == []
 
 
-async def test_saved_settings_of_a_plugin_that_is_gone_are_unreadable(client):
-    """画面で保存した設定は、プラグインが無くなるとプラグインの一覧に現れない。接続先を持たない失敗は数えない。"""
+async def test_failure_of_a_plugin_without_sources_is_not_counted(client):
+    """書式に接続先の宣言が無い（か、宣言が項目の名前ではない）プラグインの失敗は数えない。ID は名前の順に返す。"""
+    registrations = {
+        name: registration_without_config(SimpleNamespace(manifest=SimpleNamespace(id=name, configuration_schema=schema)))
+        for name, schema in {
+            "no-source": {"properties": {"a": {}}}, "bad-marker": {"x-vea-ssh-connection": ["ssh"]},
+            "z-source": {"x-vea-ssh-connection": "ssh"}, "a-source": {"items": {"x-vea-ssh-connection": "ssh"}},
+        }.items()
+    }
+    set_collector_registry(CollectorRegistry(registrations))
+    assert (await listing(client))["unreadable_collectors"] == ["a-source", "z-source"]
+
+
+async def save_setting(plugin_id: str, **values: object) -> None:
     async with session_scope() as session:
-        session.add(CollectorPluginSetting(plugin_id="gone", config_values={"sources": []}))
-        session.add(CollectorPluginSetting(plugin_id="only-interval", interval_seconds=60))
-    no_source = SimpleNamespace(manifest=SimpleNamespace(id="no-source", configuration_schema={"properties": {"a": {}}}))
-    set_collector_registry(CollectorRegistry({"no-source": registration_without_config(no_source)}))
-    assert (await listing(client))["unreadable_collectors"] == ["gone"]
+        session.add(CollectorPluginSetting(plugin_id=plugin_id, **values))
+
+
+@pytest.mark.parametrize("listed_in_toml", [False, True], ids=["only-saved", "also-in-toml"])
+@pytest.mark.parametrize(("purpose", "values", "readable"), [
+    (None, {"threshold": 5, "sources": [], "host": ""}, True),
+    ("diagnostics", {"targets": [{"ssh": "connection"}]}, True),
+    ("logs", {"targets": [{"ssh": "connection"}]}, False),
+    (None, {"sources": [{"host": "192.0.2.11"}]}, False),
+], ids=["unrelated", "diagnostic-connection", "log-connection", "written-host"])
+async def test_saved_settings_of_a_removed_plugin(client, purpose, values, readable, listed_in_toml):
+    """画面で保存した設定は、プラグインを消しても残る。接続先らしい値があるときだけ、読めない設定と数える。"""
+    vcenter_id = await add_vcenter()
+    await put_link(client, vcenter_id)
+    if purpose:
+        values = {"targets": [{"ssh": await add_connection("192.0.2.12", 22, purpose=purpose)}]}
+    await save_setting("gone", config_values=values)
+    await save_setting("only-interval", interval_seconds=60)
+    set_collector_registry(CollectorRegistry(
+        {"gone": replace(MISSING_PLUGIN, plugin_id="gone", config_absent=True)} if listed_in_toml else {},
+    ))
+    body = await listing(client)
+    assert (body["settings_readable"], body["unreadable_collectors"]) == (readable, [] if readable else ["gone"])
+    assert body["vcenters"][0]["hosts"][0]["link_status"] == ("ok" if readable else "unverified")
+
+
+async def test_saved_settings_of_an_installed_plugin_are_readable(client):
+    vcenter_id = await add_vcenter()
+    source = {"id": "a", "vcenter_id": vcenter_id, "product": "esxi", "host": "192.0.2.11"}
+    use_sources(source, missing=False)
+    await put_link(client, vcenter_id)
+    await save_setting(RemoteLogCollector().manifest.id, config_values={"sources": [source]})
+    assert (await listing(client))["settings_readable"] is True
+    assert (await listed_hosts(client, vcenter_id))["192.0.2.11"]["link_status"] == "ok"
+
+
+@pytest.mark.parametrize(("table", "unreadable"), [
+    ("enabled = false", []), ("interval_seconds = 60\nconfig = {}", []), ("config = {threshold = 5}", ["gone"]),
+], ids=["only-disabled", "empty-config", "config"])
+async def test_toml_of_a_plugin_that_is_not_installed(client, tmp_path, monkeypatch, table, unreadable):
+    monkeypatch.setattr(registry_module, "_discover_external_collectors", lambda settings: ([], {}, None))
+    path = tmp_path / "collectors.toml"
+    path.write_text(f"[collectors.gone]\n{table}\n")
+    set_collector_registry(build_collector_registry(
+        get_settings().model_copy(update={"collector_config_file": str(path)}),
+    ))
+    assert (await listing(client))["unreadable_collectors"] == unreadable
+
+
+@pytest.mark.parametrize("values", [
+    {"sources": [{"vcenter_id": "not-a-uuid", "host": "192.0.2.12"}]},
+    {"sources": [{"host": "192.0.2.12", "port": "text"}]},
+    {"sources": [{"ssh_connection_id": str(uuid4())}]},
+    {"sources": "text"}, {"sources": {"0": {"host": "192.0.2.12"}}},
+    {"sources": ["text"]}, {"sources": [{}]},
+], ids=["bad-vcenter", "bad-port", "unknown-connection", "text-sources", "object-sources", "text-source", "no-host"])
+async def test_dropped_source_is_not_reported_as_ok(client, values):
+    """読めずに捨てた接続先が、ポート違いの重なりだったかもしれない。読めた接続先は、一覧に残す。"""
+    vcenter_id = await add_vcenter()
+    source = {"id": "a", "vcenter_id": vcenter_id, "product": "esxi", "host": "192.0.2.13"}
+    if isinstance(values["sources"], list):
+        values = {"sources": [source, *values["sources"]]}
+    use_config(values, status="disabled", missing=False)
+    await put_link(client, vcenter_id)
+    body = await listing(client)
+    assert (body["settings_readable"], body["unreadable_collectors"]) == (False, ["vea.remote.logs"])
+    rows = {row["host"]: row["link_status"] for row in body["vcenters"][0]["hosts"]}
+    assert rows == {"192.0.2.11": "unverified"} | ({"192.0.2.13": None} if isinstance(values["sources"], list) else {})
+
+
+@pytest.mark.parametrize("values", [{}, {"sources": None}, {"sources": []}, {"sources": [None]}],
+                         ids=["no-sources", "null", "empty", "null-source"])
+async def test_empty_settings_are_readable(client, values):
+    use_config(values, status="disabled", missing=False)
+    assert (await listing(client))["settings_readable"] is True
+
+
+@pytest.mark.parametrize("replaced", [None, CollectorRegistry({"gone": MISSING_PLUGIN})], ids=["cleared", "reloaded"])
+async def test_reload_during_the_listing_does_not_mix_generations(client, replaced):
+    """最初の DB の待ちの間にプラグインの一覧が差し替わっても、先頭で取った世代だけで答える。"""
+    vcenter_id = await add_vcenter()
+    source = {"id": "a", "vcenter_id": vcenter_id, "product": "esxi", "host": "192.0.2.11"}
+    use_sources(source, {**source, "port": 2222}, missing=False)
+    async with session_scope() as session:
+        execute = session.execute
+
+        async def reload_after(*args, **kwargs):
+            result = await execute(*args, **kwargs)
+            set_collector_registry(replaced)
+            return result
+
+        session.execute = reload_after
+        listed = await log_host_links.list_log_hosts(session)
+    assert (listed.settings_readable, listed.unreadable_collectors) == (True, [])
+    assert [(row.host, row.ambiguous) for row in listed.vcenters[0].hosts] == [("192.0.2.11", True)]
+
+
+@BOTH_DATABASES
+async def test_hosts_of_another_vcenter_are_not_mixed(incident_db, client):
+    first, second = await add_vcenter(), await add_vcenter("vc-2")
+    use_sources(*({"id": "a", "vcenter_id": item, "product": "esxi", "host": "esxi-1"} for item in (first, second)),
+                missing=False)
+    await put_link(client, first, host="linked")
+    async with session_scope() as session:
+        await session.execute(update(InventoryObject).where(InventoryObject.moid == "host-vc-2").values(moid="shared"))
+        await session.execute(update(LogHostLink).values(host_moid="shared"))
+    for vcenter_id, moid in ((first, "host-vc-1"), (second, "shared")):
+        rows = await listed_hosts(client, vcenter_id)
+        assert [item["host_moid"] for item in rows["esxi-1"]["candidates"]] == [moid]
+    # 別の vCenter に同じ moid があっても、見えていることにしない。
+    assert (await listed_hosts(client, first))["linked"]["link_status"] == "host_missing"
+    assert [sorted(host["host_moid"] for host in item["inventory_hosts"]) for item in (await listing(client))["vcenters"]] == [
+        ["host-other", "host-vc-1"], ["host-other", "shared"],
+    ]
+
+
+async def test_hosts_are_not_offered_before_the_first_sync(client):
+    """確定のとき（``find_host``）と同じ条件。選んでも 422 になるホストを出さない。"""
+    await add_vcenter()
+    async with session_scope() as session:
+        await session.execute(update(InventorySyncState).values(last_success_at=None))
+    [vcenter] = (await listing(client))["vcenters"]
+    assert (vcenter["inventory_synced"], vcenter["inventory_hosts"]) == (False, [])
+
+
+async def test_vcenter_log_on_the_same_port_and_registered_name_in_upper_case(client):
+    vcenter_id = await add_vcenter()
+    source = {"id": "a", "vcenter_id": vcenter_id, "product": "esxi"}
+    async with session_scope() as session:
+        await session.execute(update(VCenter).values(host="VC-1.EXAMPLE.NET"))
+    use_sources(
+        {**source, "host": "192.0.2.11"}, {**source, "host": "192.0.2.11", "product": "vcenter"},
+        {**source, "host": "vc-1.example.net"},
+    )
+    assert await listed_hosts(client, vcenter_id) == {}
+
+
+async def test_link_of_vcenter_sources_on_two_ports_is_a_vcenter_log(client):
+    """接続先がすべて vCenter なら、ポートが違っても直し方は「対応を消す」。ESXi の候補は出さない。"""
+    vcenter_id = await add_vcenter()
+    await put_link(client, vcenter_id)
+    source = {"id": "a", "vcenter_id": vcenter_id, "product": "vcenter", "host": "192.0.2.11",
+              "inventory_host": "esxi-1.example.net"}
+    use_sources(source, {**source, "port": 2222})
+    row = (await listed_hosts(client, vcenter_id))["192.0.2.11"]
+    assert (row["link_status"], row["ambiguous"], row["candidates"]) == ("vcenter_log", False, [])
+
+
+async def test_chosen_host_is_found_by_the_widget_not_by_the_name(client):
+    vcenter_id = await add_vcenter()
+    schema = {"x-vea-ssh-connection": "ssh", "properties": {
+        "inventory_host": {"type": "string"}, "esxi": {"type": "string", "x-vea-widget": "esxi-host"},
+    }}
+    values = {"host": "192.0.2.11", "inventory_host": "esxi-2.example.net", "esxi": "esxi-1.example.net"}
+    plugin = SimpleNamespace(manifest=SimpleNamespace(id="example", configuration_schema=schema))
+    set_collector_registry(CollectorRegistry({
+        "example": CollectorRegistration("example", plugin, "example", CollectorConfig(True, 60, values=values), "enabled"),
+    }))
+    row = (await listed_hosts(client, vcenter_id))["192.0.2.11"]
+    assert [item["host_moid"] for item in row["candidates"]] == ["host-vc-1"]
+
+
+async def test_rows_to_fix_come_first(client):
+    """対応の無い重なりも、直す行として上に出す。設定を読めないだけの対応は、使える対応と同じ位置。"""
+    vcenter_id = await add_vcenter()
+    source = {"id": "a", "vcenter_id": vcenter_id, "product": "esxi"}
+    for host in ("a-linked", "y-linked"):
+        await put_link(client, vcenter_id, host=host)
+    use_sources(
+        {**source, "host": "m-new"}, {**source, "host": "z-nat", "port": 1}, {**source, "host": "Z-NAT", "port": 2},
+        {**source, "host": "y-linked", "port": 1}, {**source, "host": "y-linked", "port": 2},
+    )
+    [vcenter] = (await listing(client))["vcenters"]
+    assert [(row["host"], row["link_status"]) for row in vcenter["hosts"]] == [
+        ("y-linked", "ambiguous"), ("Z-NAT", None), ("m-new", None), ("a-linked", "unverified"),
+    ]
 
 
 async def test_order_and_limit(client, monkeypatch):

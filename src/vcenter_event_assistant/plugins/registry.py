@@ -43,6 +43,8 @@ class CollectorRegistration:
     worker_service_failed: bool = False
     env_locked_fields: tuple[str, ...] = ()
     env_conflict: bool = False
+    # 入っていないプラグインの TOML の表に、``config`` が無い（読めない設定があるわけではない）。
+    config_absent: bool = False
 
 
 class CollectorRegistry:
@@ -367,6 +369,7 @@ def build_collector_registry(
             None,
             "failed",
             "configured plugin is not installed",
+            config_absent=not configured[plugin_id].get("config"),
         )
     return CollectorRegistry(registrations, generation=generation)
 

@@ -497,7 +497,7 @@
   - 応答: `settings_readable`（真偽）・`unreadable_collectors`（設定を読めない収集の ID）・`vcenters`。`vcenters` は登録したすべての vCenter を名前の順に並べ、`vcenter_id`・`vcenter_name`・`inventory_synced`・`inventory_hosts`（今見えている ESXi ホストの `host_moid`・`host_name`）・`hosts`・`hosts_total` を持つ。
   - `hosts` の 1 件: `host`・`link`（`PUT` の応答と同じ形。無ければ null）・`link_status`（`link` が無ければ null）・`ambiguous`（ポート違いの重なり。真なら対応を付けられない）・`candidates`（`host_moid`・`host_name`・`match`）。
   - 並べる表記は、適用済みの設定の接続先・`hourly_log_counts` のホスト・すでにある対応の、どれかにあるもの。`log_records` は読まない。大文字と小文字だけ違う表記は、`host_key`（Python の `lower()`）で 1 つにまとめる。SQL の `lower()` は、SQLite が ASCII しか小文字にしないので使わない。vCenter のログの表記は、対応があるときだけ出す。
-  - 並びは、直す対応（`ambiguous`・`vcenter_log`・`instance_changed`・`host_missing`）、対応の無い表記、使える対応の順で、その中は表記の順。過去のログ（`hourly_log_counts`）にだけある表記は、vCenter ごとに 500 件まで（`MAX_LOG_ONLY_HOSTS`）。省く前の数は `hosts_total`。設定の接続先と、対応のある表記は省かない。
+  - 並びは、直す行（`ambiguous`・`vcenter_log`・`instance_changed`・`host_missing` の対応と、対応の無い `ambiguous` の表記）、対応の無い表記、使える対応の順で、その中は表記の順。過去のログ（`hourly_log_counts`）にだけある表記は、vCenter ごとに 500 件まで（`MAX_LOG_ONLY_HOSTS`）。省く前の数は `hosts_total`。省いた表記を見る手段は無い。設定の接続先と、対応のある表記は省かない。設定の接続先の表記は検査しないで出すので、制御文字を含むか 512 文字を超える表記は、一覧に出ても `PUT` が 422 で拒む。
   - 候補は、次の段を順に見て、最初に当たった段のものをすべて返す。確定はしない。比べるときだけ、大文字と小文字・末尾のドット・IP の書き方をそろえる。
 
     | `match` | 条件 |
@@ -510,7 +510,7 @@
 
     | 状態 | 条件 |
     |---|---|
-    | `ambiguous` | 設定に、同じ vCenter・同じ表記で、ポートの違う接続先が 2 つ以上ある |
+    | `ambiguous` | 設定に、同じ vCenter・同じ表記で、ポートの違う接続先が 2 つ以上あり、ESXi の接続先が混ざる |
     | `vcenter_log` | 付けた後で、vCenter のログの表記になった（`log_host_is_vcenter` と同じ条件） |
     | `instance_changed` | 確定したときと今の vCenter の `instance_uuid` が、どちらもあって違う |
     | `host_missing` | moid が、その vCenter に今見えている `HostSystem` ではない |
@@ -531,15 +531,17 @@
   | 409 | `log_host_link_stale` | `revision` が古い |
   | 422 | `log_host_inventory_not_synced` | vCenter のインベントリが一度も同期していない |
   | 422 | `log_host_not_found` | moid が、その vCenter に今見えている `HostSystem` ではない |
-  | 422 | `log_host_ambiguous` | 適用済みの収集の設定に、同じ vCenter・同じ表記で、ポートの違う接続先が 2 つ以上ある |
-  | 422 | `log_host_is_vcenter` | vCenter のログの表記（登録のホストと同じか、`product` が `vcenter` の接続先） |
+  | 422 | `log_host_ambiguous` | 適用済みの収集の設定に、同じ vCenter・同じ表記で、ポートの違う接続先が 2 つ以上あり、ESXi の接続先が混ざる |
+  | 422 | `log_host_is_vcenter` | vCenter のログの表記（登録のホストと同じか、`product` が `vcenter` の接続先がある）。接続先がすべて `vcenter` なら、ポートが違ってもこちらを返す |
 
 - 適用済みの収集の設定は、メモリ上のプラグインの一覧と `ssh_connections` から読む（`configured_log_sources`）。無効にした収集の設定も数える。次の設定は読めない。その間は接続先が数えられず、ポート違いの重なり（`log_host_ambiguous`）と、`product` が `vcenter` の接続先を検出できない。
-  - 入っていないプラグイン（画面で保存した設定だけが残っているものを含む）と、検出に失敗したプラグイン
+  - 検出に失敗したプラグイン
+  - 入っていないプラグインの設定。TOML の表は、空でない `config` があるときだけ数える。画面で保存した設定は、値の中に接続先らしいもの（ログ用の `ssh_connections` の ID か、`host` を持つオブジェクト）があるときだけ数える
   - 読み込みに失敗した設定のファイル
   - 環境変数の名前が重なって起動しないプラグイン
   - 収集の間隔かタイムアウトの値に誤りがあるか、`config` が表でないプラグイン
-- 上の設定が 1 つでもある間と、プラグインの一覧がまだ無い間は、`GET` が `settings_readable` を偽にし、`ok` の代わりに `unverified` を返す（`configuration` は設定のファイル、`discovery` は検出の失敗を表す ID）。SSH の接続先を宣言していないプラグインの失敗は数えない。使わなくなったプラグインの設定を残していると、偽のままになる。`PUT` は、読めた設定だけで検査する。
+  - 値が壊れていて捨てた接続先: 形の違う `vcenter_id`、数でない `port`、見つからない（か、ログ用でない）`ssh_connection_id`、ホストの無い項目、配列でない `sources`、オブジェクトでない要素。同じ設定のほかの接続先は読む
+- 上の設定が 1 つでもある間と、プラグインの一覧がまだ無い間は、`GET` が `settings_readable` を偽にし、`ok` の代わりに `unverified` を返す（`configuration` は設定のファイル、`discovery` は検出の失敗を表す ID）。SSH の接続先を宣言していないプラグインの失敗は数えない。使わなくなったプラグインの接続先が残っていると、偽のままになる。TOML なら、そのプラグインの表を消して再読み込みする。画面で保存した設定は、消す API が無い。プラグインを入れ直すか、DB の `collector_plugin_settings` の行を消す。`PUT` は、読めない設定があっても、読めた分だけで検査する。
 - 変更は、確定してから監査ログに `log_host_link.created`・`log_host_link.updated`・`log_host_link.deleted` として残す。
 
 ## 3. 設定の要点（環境変数）
