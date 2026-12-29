@@ -317,6 +317,9 @@ export const timelineOmittedSourceSchema = z.object({
 })
 export type TimelineOmittedSource = z.infer<typeof timelineOmittedSourceSchema>
 
+/** ログをどう絞ったか（Issue #569）。ログを読み込んでいない結果は null、この項目より前に保存した結果には無い。 */
+export const timelineLogScopeSchema = z.enum(['all', 'linked', 'name', 'none'])
+
 export const incidentTimelineViewResponseSchema = z.object({
   from_utc: z.string(),
   to_utc: z.string(),
@@ -331,6 +334,7 @@ export const incidentTimelineViewResponseSchema = z.object({
   config_change_items_truncated: z.boolean().default(false),
   highlights: timelineHighlightsSchema,
   omitted_sources: z.array(timelineOmittedSourceSchema).default([]),
+  log_scope: timelineLogScopeSchema.nullish(),
   /**
    * サーバーが保存と出力のときだけ入れる 3 つと、大きさの上限で外した節（Issue #578 の PR G1）。
    * `/view` の応答と集めていない結果には欄が無い。`omitted_sections` は空なら 3 つとも入れた結果。

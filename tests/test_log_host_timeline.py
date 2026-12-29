@@ -156,7 +156,7 @@ async def test_moid_alone_finds_the_logs_collected_by_ip(incident_db, client):
 
 @BOTH_DATABASES
 @pytest.mark.parametrize("state, used", [
-    ("unlinked", True), ("ok", True), ("host_missing", True), ("unverified", True),
+    ("unlinked", True), ("unlinked_on_two_ports", True), ("ok", True), ("host_missing", True), ("unverified", True),
     ("other_moid", False), ("instance_changed", False), ("ambiguous", False), ("vcenter_log", False),
 ])
 async def test_which_links_are_used(incident_db, client, state, used):
@@ -170,7 +170,7 @@ async def test_which_links_are_used(incident_db, client, state, used):
     await link(vid, "192.0.2.12", "host-2")
     await link(other, IP)
     source = {"vcenter_id": str(vid), "host": NAME}
-    if state == "ambiguous":
+    if state in ("ambiguous", "unlinked_on_two_ports"):
         use_sources({**source, "port": 22}, {**source, "port": 2222})
     elif state == "vcenter_log":
         use_sources({**source, "product": "vcenter"})
@@ -182,7 +182,7 @@ async def test_which_links_are_used(incident_db, client, state, used):
                 select(InventoryObject).where(InventoryObject.vcenter_id == vid, InventoryObject.moid == "host-1")
             )).one()
             host.removed_at = NOW
-    if state != "unlinked":
+    if not state.startswith("unlinked"):
         await link(
             vid, NAME, "host-2" if state == "other_moid" else "host-1",
             instance="old" if state == "instance_changed" else "uuid-1",
@@ -192,8 +192,24 @@ async def test_which_links_are_used(incident_db, client, state, used):
     assert data["log_scope"] == "linked"
     # 絞らないときの行の形。使えない対応の行は、対応の無い行と同じにする。
     (row,) = [i for i in log_items(await view(client, vcenter_id=vid)) if i["ref"]["log_host"] == NAME.upper()]
-    moid = {"other_moid": "host-2", "unlinked": None}.get(state, "host-1" if used else None)
+    moid = {"other_moid": "host-2", "unlinked": None, "unlinked_on_two_ports": None}.get(state, "host-1" if used else None)
     assert (row["ref"]["entity_moid"], row["entity_type"]) == (moid, "HostSystem" if moid else "host")
+
+
+@BOTH_DATABASES
+async def test_same_notation_in_two_vcenters_is_not_mixed(incident_db, client):
+    """vCenter を選ばない表示でも、対応と接続先の重なりは、その vCenter のログにだけ効く。"""
+    first, second = await add_vcenter(), await add_vcenter("vc-2")
+    for vid, moid in ((first, "host-1"), (second, "host-2")):
+        await add_logs(vid, IP, NAME)
+        await link(vid, IP, moid)
+        await link(vid, NAME, moid)
+    use_sources(*({"vcenter_id": str(second), "host": NAME, "port": port} for port in (22, 2222)))
+    data = await view(client)
+    assert data["log_scope"] == "all"
+    assert {(i["vcenter_id"], i["ref"]["log_host"]): i["ref"]["entity_moid"] for i in log_items(data)} == {
+        (str(first), IP): "host-1", (str(first), NAME): "host-1", (str(second), IP): "host-2", (str(second), NAME): None,
+    }
 
 
 @BOTH_DATABASES
