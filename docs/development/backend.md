@@ -491,7 +491,31 @@
 
 ### 2.11 ログのホストの対応
 
-ログのホストの表記（`log_records.host`。SSH の接続先の FQDN・短い名前・IP）を、インベントリの ESXi ホストの moid に結ぶ（Issue #569）。正本は [計画書](../plans/2026-12-29-log-kinds-and-host-moid.md) の 2.3。どの API も admin だけが使え、プラグイン管理（`VEA_PLUGIN_MANAGEMENT_ENABLED`）が無効でも使える。実装は `services/log_host_links.py`、表は `log_host_links`（移行 `a569b1c2d3e4`）。**対応を読む側（一覧・タイムライン・平常比較）はまだ無い。**
+ログのホストの表記（`log_records.host`。SSH の接続先の FQDN・短い名前・IP）を、インベントリの ESXi ホストの moid に結ぶ（Issue #569）。正本は [計画書](../plans/2026-12-29-log-kinds-and-host-moid.md) の 2.3。どの API も admin だけが使え、プラグイン管理（`VEA_PLUGIN_MANAGEMENT_ENABLED`）が無効でも使える。実装は `services/log_host_links.py`、表は `log_host_links`（移行 `a569b1c2d3e4`）。**ログを絞る側（タイムライン・平常比較）は、まだ対応を読まない。**
+
+- `GET /api/log-hosts` は、ホストの表記の一覧に、今の対応・対応の状態・候補を付けて返す。
+  - 応答: `settings_readable`（真偽）・`unreadable_collectors`（設定を読めない収集の ID）・`vcenters`。`vcenters` は登録したすべての vCenter を名前の順に並べ、`vcenter_id`・`vcenter_name`・`inventory_synced`・`inventory_hosts`（今見えている ESXi ホストの `host_moid`・`host_name`）・`hosts`・`hosts_total` を持つ。
+  - `hosts` の 1 件: `host`・`link`（`PUT` の応答と同じ形。無ければ null）・`link_status`（`link` が無ければ null）・`ambiguous`（ポート違いの重なり。真なら対応を付けられない）・`candidates`（`host_moid`・`host_name`・`match`）。
+  - 並べる表記は、適用済みの設定の接続先・`hourly_log_counts` のホスト・すでにある対応の、どれかにあるもの。`log_records` は読まない。大文字と小文字だけ違う表記は、`host_key`（Python の `lower()`）で 1 つにまとめる。SQL の `lower()` は、SQLite が ASCII しか小文字にしないので使わない。vCenter のログの表記は、対応があるときだけ出す。
+  - 並びは、直す対応（`ambiguous`・`vcenter_log`・`instance_changed`・`host_missing`）、対応の無い表記、使える対応の順で、その中は表記の順。過去のログ（`hourly_log_counts`）にだけある表記は、vCenter ごとに 500 件まで（`MAX_LOG_ONLY_HOSTS`）。省く前の数は `hosts_total`。設定の接続先と、対応のある表記は省かない。
+  - 候補は、次の段を順に見て、最初に当たった段のものをすべて返す。確定はしない。比べるときだけ、大文字と小文字・末尾のドット・IP の書き方をそろえる。
+
+    | `match` | 条件 |
+    |---|---|
+    | `inventory_host` | 接続先の設定で選んだホスト（書式の `x-vea-widget: esxi-host` の項目）が、インベントリの名前と同じ |
+    | `name` | 表記がインベントリの名前と同じ |
+    | `short_name` | 片方が FQDN、もう片方が短い名前で、最初のラベルが同じ。利用者の確認が要る |
+
+  - `link_status` は、当たるもののうち表の上のものを返す。
+
+    | 状態 | 条件 |
+    |---|---|
+    | `ambiguous` | 設定に、同じ vCenter・同じ表記で、ポートの違う接続先が 2 つ以上ある |
+    | `vcenter_log` | 付けた後で、vCenter のログの表記になった（`log_host_is_vcenter` と同じ条件） |
+    | `instance_changed` | 確定したときと今の vCenter の `instance_uuid` が、どちらもあって違う |
+    | `host_missing` | moid が、その vCenter に今見えている `HostSystem` ではない |
+    | `unverified` | 上のどれにも当たらないが、`settings_readable` が偽 |
+    | `ok` | どれにも当たらない |
 
 - `PUT /api/log-hosts/links` は、本文 `{"vcenter_id", "host", "host_moid", "revision"}` を受ける（未知の項目は 422）。`revision` を省くと対応を作って 201、付けると付け替えて 200 を返す。応答は `id`・`vcenter_id`・`host`・`host_moid`・`host_name`（確定したときのインベントリの名前）・`revision`・作成と更新の人と時刻。
   - 対応は、vCenter と、小文字にした表記の組で 1 つ。大文字と小文字だけ違う表記は同じ対応で、末尾のドットや IP の書き方はそろえない。1 つの moid に、別の表記をいくつ結んでもよい。無効にした vCenter にも付けられる（過去のログが残っているため）。
@@ -511,9 +535,11 @@
   | 422 | `log_host_is_vcenter` | vCenter のログの表記（登録のホストと同じか、`product` が `vcenter` の接続先） |
 
 - 適用済みの収集の設定は、メモリ上のプラグインの一覧と `ssh_connections` から読む（`configured_log_sources`）。無効にした収集の設定も数える。次の設定は読めない。その間は接続先が数えられず、ポート違いの重なり（`log_host_ambiguous`）と、`product` が `vcenter` の接続先を検出できない。
-  - 入っていないプラグインと、検出に失敗したプラグイン
+  - 入っていないプラグイン（画面で保存した設定だけが残っているものを含む）と、検出に失敗したプラグイン
+  - 読み込みに失敗した設定のファイル
   - 環境変数の名前が重なって起動しないプラグイン
   - 収集の間隔かタイムアウトの値に誤りがあるか、`config` が表でないプラグイン
+- 上の設定が 1 つでもある間と、プラグインの一覧がまだ無い間は、`GET` が `settings_readable` を偽にし、`ok` の代わりに `unverified` を返す（`configuration` は設定のファイル、`discovery` は検出の失敗を表す ID）。SSH の接続先を宣言していないプラグインの失敗は数えない。使わなくなったプラグインの設定を残していると、偽のままになる。`PUT` は、読めた設定だけで検査する。
 - 変更は、確定してから監査ログに `log_host_link.created`・`log_host_link.updated`・`log_host_link.deleted` として残す。
 
 ## 3. 設定の要点（環境変数）

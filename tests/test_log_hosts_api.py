@@ -1,9 +1,10 @@
-"""ログのホストの表記と、インベントリのホストの moid の対応を、付ける・消す API（Issue #569 の PR B1a）。"""
+"""ログのホストの表記と、インベントリのホストの moid の対応を、付ける・消す・一覧にする API（Issue #569）。"""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -14,6 +15,8 @@ from sqlalchemy import delete, select, update
 from vcenter_event_assistant.db import session as db
 from vcenter_event_assistant.db.models import (
     Base,
+    CollectorPluginSetting,
+    HourlyLogCount,
     InventoryObject,
     InventorySyncState,
     LogHostLink,
@@ -32,13 +35,17 @@ from vcenter_event_assistant.services import log_host_links
 from vcenter_event_assistant.settings import get_settings
 from vea_remote_log_collector import RemoteLogCollector
 
+HOSTS = "/api/log-hosts"
 LINKS = "/api/log-hosts/links"
 BOTH_DATABASES = pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
 NOW = datetime(2026, 12, 29, tzinfo=timezone.utc)
 
 
-def use_config(values: object, *, status: str = "enabled") -> None:
-    """ログのプラグインの適用済みの設定を差し替える。"""
+MISSING_PLUGIN = CollectorRegistration("missing", None, "configuration", None, "failed", "not installed")
+
+
+def use_config(values: object, *, status: str = "enabled", missing: bool = True) -> None:
+    """ログのプラグインの適用済みの設定を差し替える。``missing`` は、入っていないプラグインの設定を混ぜるか。"""
     plugin = RemoteLogCollector()
     plugin_id = plugin.manifest.id
     set_collector_registry(CollectorRegistry({
@@ -46,12 +53,12 @@ def use_config(values: object, *, status: str = "enabled") -> None:
             plugin_id, plugin, "example", CollectorConfig(status == "enabled", 60, values=values), status,
         ),
         # 入っていないプラグインの設定は、プラグインも設定も持たない。
-        "missing": CollectorRegistration("missing", None, "configuration", None, "failed", "not installed"),
+        **({"missing": MISSING_PLUGIN} if missing else {}),
     }))
 
 
-def use_sources(*sources: dict[str, object], status: str = "enabled") -> None:
-    use_config({"sources": list(sources)}, status=status)
+def use_sources(*sources: dict[str, object], status: str = "enabled", missing: bool = True) -> None:
+    use_config({"sources": list(sources)}, status=status, missing=missing)
 
 
 @pytest.fixture(autouse=True)
@@ -112,8 +119,9 @@ def error_code(response) -> tuple[int, str | None]:
 
 
 @pytest.mark.parametrize("role", ["viewer", "operator"])
-async def test_only_admin_can_change_links(open_client, role):
+async def test_only_admin_can_use_links(open_client, role):
     async with open_client(role) as client:
+        assert (await client.get(HOSTS)).status_code == 403
         assert (await client.put(LINKS, json=link_body(str(uuid4())))).status_code == 403
         assert (await client.delete(f"{LINKS}/{uuid4()}", params={"revision": str(uuid4())})).status_code == 403
 
@@ -453,3 +461,215 @@ async def test_vcenter_deleted_before_the_insert_is_404(incident_db, client, mon
     monkeypatch.setattr(log_host_links, "find_host", found_then_deleted)
     assert error_code(await client.put(LINKS, json=link_body(vcenter_id))) == (404, "vcenter_not_found")
     assert await stored_links() == []
+
+
+async def add_log_counts(vcenter_id: str, *hosts: str) -> None:
+    async with session_scope() as session:
+        session.add_all(HourlyLogCount(
+            vcenter_id=UUID(vcenter_id), hour_start=NOW.replace(hour=hour), host=host,
+            log_count=1, warning_count=0, error_count=0,
+        ) for host in hosts for hour in (1, 2))
+
+
+async def listing(client) -> dict:
+    response = await client.get(HOSTS)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def listed_hosts(client, vcenter_id: str) -> dict[str, dict]:
+    [vcenter] = [item for item in (await listing(client))["vcenters"] if item["vcenter_id"] == vcenter_id]
+    return {row["host"]: row for row in vcenter["hosts"]}
+
+
+async def put_link(client, vcenter_id: str, **values: object) -> dict:
+    response = await client.put(LINKS, json=link_body(vcenter_id, **values))
+    assert response.is_success, response.text
+    return response.json()
+
+
+@BOTH_DATABASES
+async def test_list_joins_settings_logs_and_links(incident_db, client):
+    """集計が無くても設定の接続先が出る。どこにも残っていない対応も、消せるように出る。"""
+    first, second = await add_vcenter("vc-b"), await add_vcenter("vc-a", synced=False)
+    source = {"id": "a", "vcenter_id": first, "product": "esxi"}
+    use_sources(
+        {**source, "host": "192.0.2.11", "inventory_host": "ESXi-1.example.net"},
+        {**source, "ssh_connection_id": await add_connection("esxi-2", 22)},
+        {**source, "host": "192.0.2.99", "product": "vcenter"}, {**source, "host": "vc-b.example.net"},
+        {**source, "vcenter_id": str(uuid4()), "host": "unregistered"},
+        missing=False,
+    )
+    await add_log_counts(first, "past", "PAST", "ESXI-2", "VC-B.example.net")
+    await add_log_counts(second, "past")
+    link = await put_link(client, first, host="only-linked", host_moid="host-vc-b")
+
+    body = await listing(client)
+    assert (body["settings_readable"], body["unreadable_collectors"]) == (True, [])
+    assert [vcenter["vcenter_name"] for vcenter in body["vcenters"]] == ["vc-a", "vc-b"]
+    unsynced, synced = body["vcenters"]
+    assert (unsynced["inventory_synced"], unsynced["inventory_hosts"]) == (False, [])
+    assert [row["host"] for row in unsynced["hosts"]] == ["past"]
+    assert synced["inventory_synced"] is True
+    assert synced["inventory_hosts"] == [
+        {"host_moid": "host-vc-b", "host_name": "esxi-1.example.net"},
+        {"host_moid": "host-other", "host_name": "esxi-2.example.net"},
+    ]
+    assert synced["hosts_total"] == 4
+    assert synced["hosts"] == [
+        {"host": "192.0.2.11", "link": None, "link_status": None, "ambiguous": False, "candidates": [
+            {"host_moid": "host-vc-b", "host_name": "esxi-1.example.net", "match": "inventory_host"},
+        ]},
+        {"host": "esxi-2", "link": None, "link_status": None, "ambiguous": False, "candidates": [
+            {"host_moid": "host-other", "host_name": "esxi-2.example.net", "match": "short_name"},
+        ]},
+        {"host": "PAST", "link": None, "link_status": None, "ambiguous": False, "candidates": []},
+        {"host": "only-linked", "link": link, "link_status": "ok", "ambiguous": False, "candidates": []},
+    ]
+    # 候補があっても、確定はしない。
+    assert [row.host for row in await stored_links()] == ["only-linked"]
+
+
+@BOTH_DATABASES
+async def test_notations_are_folded_by_python_not_by_the_database(incident_db, client):
+    """SQLite の lower() は ASCII だけを小文字にする。どちらの DB でも、対応の host_key と同じ規則でまとめる。"""
+    use_config({}, missing=False)
+    vcenter_id = await add_vcenter()
+    await add_log_counts(vcenter_id, "ESXI-É", "esxi-é", "Esxi-É")
+    await put_link(client, vcenter_id, host="esxi-É")
+    rows = await listed_hosts(client, vcenter_id)
+    assert {host: row["link_status"] for host, row in rows.items()} == {"esxi-É": "ok"}
+
+
+async def test_source_without_a_vcenter_is_listed_for_every_vcenter(client):
+    vcenters = [await add_vcenter(), await add_vcenter("vc-2")]
+    use_sources({"id": "a", "product": "esxi", "host": "192.0.2.11"}, status="disabled")
+    for vcenter_id in vcenters:
+        assert list(await listed_hosts(client, vcenter_id)) == ["192.0.2.11"]
+
+
+@BOTH_DATABASES
+async def test_status_follows_the_inventory(incident_db, client):
+    use_config({}, missing=False)
+    vcenter_id = await add_vcenter()
+    link = await put_link(client, vcenter_id)
+
+    async def status() -> str:
+        return (await listed_hosts(client, vcenter_id))["192.0.2.11"]["link_status"]
+
+    async def change(statement) -> None:
+        async with session_scope() as session:
+            await session.execute(statement)
+
+    host = update(InventoryObject).where(InventoryObject.moid == "host-vc-1")
+    assert await status() == "ok"
+    await change(host.values(removed_at=NOW))
+    assert await status() == "host_missing"
+    await change(update(InventorySyncState).values(instance_uuid="uuid-2"))
+    assert await status() == "instance_changed"
+    await change(update(InventorySyncState).values(instance_uuid=""))
+    assert await status() == "host_missing"
+    # 同じ moid を確定し直すと、今の instance_uuid になって戻る。
+    await change(host.values(removed_at=None))
+    await change(update(InventorySyncState).values(instance_uuid="uuid-2"))
+    assert await status() == "instance_changed"
+    await put_link(client, vcenter_id, revision=link["revision"])
+    assert await status() == "ok"
+    await change(delete(InventoryObject).where(InventoryObject.moid == "host-vc-1"))
+    assert await status() == "host_missing"
+
+
+async def test_status_follows_the_settings(client):
+    """付けた後に設定が変わった対応は、使えない理由を返す。対応の無い vCenter のログの表記は出さない。"""
+    vcenter_id = await add_vcenter()
+    source = {"id": "a", "vcenter_id": vcenter_id, "product": "esxi", "host": "192.0.2.11"}
+    use_sources(source, missing=False)
+    link = await put_link(client, vcenter_id)
+
+    use_sources(source, {**source, "port": 2222}, missing=False)
+    row = (await listed_hosts(client, vcenter_id))["192.0.2.11"]
+    assert (row["link_status"], row["ambiguous"]) == ("ambiguous", True)
+
+    use_sources({**source, "product": "vcenter", "inventory_host": "esxi-1.example.net"}, missing=False)
+    row = (await listed_hosts(client, vcenter_id))["192.0.2.11"]
+    assert (row["link_status"], row["ambiguous"], row["candidates"]) == ("vcenter_log", False, [])
+
+    assert (await client.delete(f"{LINKS}/{link['id']}", params={"revision": link["revision"]})).status_code == 204
+    assert await listed_hosts(client, vcenter_id) == {}
+
+
+async def test_ambiguous_notation_without_a_link_shows_both_candidates(client):
+    vcenter_id = await add_vcenter()
+    source = {"id": "a", "vcenter_id": vcenter_id, "product": "esxi", "host": "nat"}
+    use_sources(
+        {**source, "port": 2201, "inventory_host": "esxi-1.example.net"},
+        {**source, "port": 2202, "inventory_host": "esxi-2.example.net"},
+    )
+    row = (await listed_hosts(client, vcenter_id))["nat"]
+    assert (row["link"], row["link_status"], row["ambiguous"]) == (None, None, True)
+    assert [item["host_moid"] for item in row["candidates"]] == ["host-vc-1", "host-other"]
+
+
+def registration_without_config(plugin) -> CollectorRegistration:
+    return CollectorRegistration(plugin.manifest.id, plugin, "example", None, "failed", "configuration error")
+
+
+@pytest.mark.parametrize(("broken", "unreadable"), [
+    (None, []),
+    (CollectorRegistry({"configuration": replace(MISSING_PLUGIN, plugin_id="configuration")}), ["configuration"]),
+    (CollectorRegistry({"vea.remote.logs": registration_without_config(RemoteLogCollector())}), ["vea.remote.logs"]),
+], ids=["not-initialized", "file-not-loaded", "values-not-parsed"])
+async def test_unreadable_settings_are_not_reported_as_ok(client, broken, unreadable):
+    vcenter_id = await add_vcenter()
+    await put_link(client, vcenter_id)
+    set_collector_registry(broken)
+    body = await listing(client)
+    assert (body["settings_readable"], body["unreadable_collectors"]) == (False, unreadable)
+    [row] = body["vcenters"][0]["hosts"]
+    assert row["link_status"] == "unverified"
+    # 設定によらず分かる状態は、そのまま返す。
+    async with session_scope() as session:
+        await session.execute(update(InventoryObject).values(removed_at=NOW))
+    assert (await listed_hosts(client, vcenter_id))["192.0.2.11"]["link_status"] == "host_missing"
+
+
+async def test_put_does_not_skip_the_check_without_a_registry(client):
+    """設定を読めないことを、ポート違いの重なりが無いことにしない。"""
+    vcenter_id = await add_vcenter()
+    set_collector_registry(None)
+    with pytest.raises(RuntimeError, match="not initialized"):
+        await client.put(LINKS, json=link_body(vcenter_id))
+    assert await stored_links() == []
+
+
+async def test_saved_settings_of_a_plugin_that_is_gone_are_unreadable(client):
+    """画面で保存した設定は、プラグインが無くなるとプラグインの一覧に現れない。接続先を持たない失敗は数えない。"""
+    async with session_scope() as session:
+        session.add(CollectorPluginSetting(plugin_id="gone", config_values={"sources": []}))
+        session.add(CollectorPluginSetting(plugin_id="only-interval", interval_seconds=60))
+    no_source = SimpleNamespace(manifest=SimpleNamespace(id="no-source", configuration_schema={"properties": {"a": {}}}))
+    set_collector_registry(CollectorRegistry({"no-source": registration_without_config(no_source)}))
+    assert (await listing(client))["unreadable_collectors"] == ["gone"]
+
+
+async def test_order_and_limit(client, monkeypatch):
+    """直す対応、対応の無い表記、使える対応の順。上限で省くのは、過去のログにだけある表記。"""
+    monkeypatch.setattr(log_host_links, "MAX_LOG_ONLY_HOSTS", 2)
+    vcenter_id = await add_vcenter()
+    source = {"id": "a", "vcenter_id": vcenter_id, "product": "esxi"}
+    use_sources({**source, "host": "z-configured"}, missing=False)
+    await add_log_counts(vcenter_id, "d", "c", "e", "a-ok")
+    await put_link(client, vcenter_id, host="a-ok")
+    await put_link(client, vcenter_id, host="z-missing", host_moid="host-other")
+    async with session_scope() as session:
+        await session.execute(update(InventoryObject).where(InventoryObject.moid == "host-other").values(removed_at=NOW))
+    [vcenter] = (await listing(client))["vcenters"]
+    assert [row["host"] for row in vcenter["hosts"]] == ["z-missing", "c", "d", "z-configured", "a-ok"]
+    assert vcenter["hosts_total"] == 6
+
+
+@pytest.mark.parametrize("name", [None, "", 1, ["esxi-1.example.net"]], ids=["null", "empty", "number", "list"])
+async def test_broken_inventory_host_is_ignored(client, name):
+    vcenter_id = await add_vcenter()
+    use_sources({"id": "a", "vcenter_id": vcenter_id, "product": "esxi", "host": "192.0.2.11", "inventory_host": name})
+    assert (await listed_hosts(client, vcenter_id))["192.0.2.11"]["candidates"] == []
