@@ -123,6 +123,15 @@ def test_postgres_steps_select_tests_only_by_the_postgres_keyword():
         assert "postgres" in terms and " and " not in expression.group(1), (step.name, expression.group(1))
 
 
+def test_parallel_postgres_steps_can_use_a_database_per_worker():
+    """作業プロセスごとに DB を分けるのは VEA_TEST_POSTGRES_URL だけなので、ほかの URL の手順は並列にしない。"""
+    steps = ci_postgres_local.postgres_steps(ci_postgres_local.load_workflow(), 55432)
+    parallel = [step for step in steps if " -n " in step.run]
+    assert parallel
+    for step in parallel:
+        assert "VEA_TEST_POSTGRES_URL" in step.env and "--dist loadfile" in step.run, step.name
+
+
 @pytest.mark.skipif(ci_postgres_local.fcntl is None, reason="flock の無い環境では排他を取らない")
 def test_standalone_run_stops_while_ci_local_holds_the_lock(monkeypatch, tmp_path, capsys):
     """単独で流しても、ci_local の実行中は同じコンテナとポートに触らずに止まる。"""

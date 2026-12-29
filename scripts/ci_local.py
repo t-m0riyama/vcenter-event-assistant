@@ -97,7 +97,7 @@ def workflow_steps(workflow: dict[str, Any], *, xdist: bool) -> list[Step]:
             ):
                 excluded = "配布用 wheel とスキャフォールドの検証"
             elif (pg_step := pg_runs.get((job, command))) is not None:
-                command = pg_step.run
+                command = pg_step.run if xdist else unshard(pg_step.run, xdist=False)
                 env.update(pg_step.env)
             elif job == "python-tests" and (
                 command == "uv run python -m pytest" or command.startswith("uv run python -m pytest ")

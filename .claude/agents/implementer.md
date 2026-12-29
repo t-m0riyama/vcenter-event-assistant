@@ -29,7 +29,7 @@ isolation: worktree
 共有の計算機で、ほかのプロジェクトと同時に動いている。使うのは自分で作ったものだけにする。
 
 - **ファイル**: 自分の作業ツリーと、scratchpad に作った自分のフォルダ（名前に乱数を入れる）の中だけに書く。ログと画面の写しはそのフォルダに置く。
-- **PostgreSQL**: 重ならない名前と空きポートで自分のコンテナを立て、テストは直列で流し、終わったら `docker rm -f -v <自分の名前>` で片付ける。`scripts/ci_postgres_local.py` と `scripts/ci_local.py` は共有のコンテナ `vea-pg-test` とポートを使うので、呼び出し元だけが流す。
+- **PostgreSQL**: 重ならない名前と空きポートで自分のコンテナを立て、終わったら `docker rm -f -v <自分の名前>` で片付ける。複数のファイルは `-n 4 --dist loadfile` で並列に流せる（作業プロセスごとに DB を分ける。`docs/development/development.md` の「PostgreSQL のテスト」）。同じコンテナに並列の実行を 2 つ同時に流さない。`tests/test_auth_postgres.py` は直列で流す。`scripts/ci_postgres_local.py` と `scripts/ci_local.py` は共有のコンテナ `vea-pg-test` とポートを使うので、呼び出し元だけが流す。
 - **プロセス・コンテナ・ポート**: 止めるのは自分が起動したものだけ（PID かコンテナの名前で指定する）。ポート 5173・8000 は別のプロジェクトが使っている。
 - **ネットワーク**: 通信は 127.0.0.1 の中だけ。依存は入っている版だけを使い、足りない道具があれば入れずに報告する。Webhook・Teams・Slack・SMTP の実際の宛先へは何も送らず、偽の受け側をテストの中に立てる。
 - **git**: 取り込みは `git merge origin/main`。脇に置くときは一時のコミット。未追跡の `package.json`・`pnpm-lock.yaml` はそのままにする。
