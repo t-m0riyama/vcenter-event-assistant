@@ -3447,6 +3447,46 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
   })
 
   it.each([
+    ['対象名あり', '&entity=esx01', {
+      overview: '対象名と同じ表記のログには、別のホストへの対応か、使えない状態の対応が付いているため、エラーログは集計していません。管理者がログのホストの対応を確かめ直してください。',
+      clues: 'ログは取得していません（対象名と同じ表記のログのホストの対応が、別のホストのものか、使えない状態のため）。',
+      status: 'ログはホストの対応を使えないため集計していません',
+      cluesEmpty: 'この条件で表示できる手掛かりはありません。調査条件で期間を見直してください。',
+    }],
+    ['対象名なし', '', {
+      overview: '対象名も、使えるログのホストの対応も無いため、エラーログは集計していません。ESXi ホストなら、調査条件で対象名を指定するか、管理者がログのホストの対応を付けてください。',
+      clues: 'ログは取得していません（対象名も、使えるログのホストの対応も無いため）。',
+      status: 'ログは対象名と使える対応が無く集計していません',
+      cluesEmpty: 'この条件で表示できる手掛かりはありません。調査条件で対象を見直してください。',
+    }],
+  ])('log_scope が none なら、0 件ではなく未集計とし、理由と直し方を書く（%s。Issue #569）', async (_label, entity, text) => {
+    window.history.replaceState(null, '', FIXED_IMPACT_HASH + entity)
+    setup()
+    renderTimeline()
+    await answer(0, emptyViewResponse({ log_scope: 'none', overview: [bucket('2026-03-22T00:00:00Z')] }))
+    const overview = within(screen.getByRole('region', { name: '件数の推移' }))
+    expect(overview.getByText(text.overview)).toBeVisible()
+    expect(overview.getByText('この条件で表示できる集計はありません。')).toBeVisible()
+    const items = within(screen.getByRole('region', { name: '出来事の一覧' }))
+    expect(items.getByText('ログは集計していません。この条件で一覧に表示できる出来事はありません。')).toBeVisible()
+    expect(itemFilterGroup()).toHaveAccessibleDescription('（ログは不明）')
+    const clues = within(screen.getByRole('region', { name: '自動で見つけた手掛かり' }))
+    expect(clues.getByText(text.clues)).toBeVisible()
+    expect(clues.getByText(text.cluesEmpty)).toBeVisible()
+    expect(screen.getByRole('status', { name: 'タイムラインの読み込み' })).toHaveTextContent(`（${text.status}）`)
+    expect(document.body).toHaveFocus()
+  })
+
+  it.each(['linked', 'name', 'all'])('log_scope が %s なら、行が無くても未集計と書かない（Issue #569）', async (log_scope) => {
+    window.history.replaceState(null, '', FIXED_IMPACT_HASH + '&entity=esx01')
+    setup()
+    renderTimeline()
+    await answer(0, emptyViewResponse({ log_scope }))
+    expect(screen.getByText('この期間に出来事はありません。')).toBeVisible()
+    expect(document.body).not.toHaveTextContent(/集計していません|取得していません/)
+  })
+
+  it.each([
     FIXED_IMPACT_HASH + '&entity=vm-a',
     FIXED_IMPACT_HASH.replace('&entity_moid=vm-10', ''),
     FIXED_IMPACT_HASH + '&sources=event',
@@ -7259,6 +7299,14 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(overview.getByText('対象名が無いため、エラーログは集計していません。')).toBeVisible()
       expect(itemFilterGroup()).toHaveAccessibleDescription('（アラート・メトリクス・ログは不明）')
       expect(overview.queryByRole('application', { name: '件数の推移グラフ' })).not.toBeInTheDocument()
+    })
+
+    it('対象名があっても log_scope が none の保存結果は、対応の理由で未集計と分かる（Issue #569）', async () => {
+      const request = { ...viewRequest, entity: 'esx01', entity_moid: 'host-10', sources: ['event', 'log'] }
+      await openSnapshot(listItem({ view_request: request }), detailOf({ view_request: request, result: emptyViewResponse({ log_scope: 'none' }) }))
+      await screen.findByRole('note', { name: '保存結果を表示中' })
+      expect(within(screen.getByRole('region', { name: '件数の推移' })).getByText(/^対象名と同じ表記のログには、.*エラーログは集計していません。/)).toBeVisible()
+      expect(itemFilterGroup()).toHaveAccessibleDescription('（アラート・メトリクス・ログは不明）')
     })
 
     it('起点のない保存結果でも、狭い画面では一覧を先に置き、再集計すると元の順番に戻す', async () => {

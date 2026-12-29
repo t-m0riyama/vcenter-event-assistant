@@ -169,6 +169,22 @@ describe('この出来事を説明させる（Issue #557）', () => {
     expect(handoff.draftWithoutEntity).not.toContain('10.0.0.5')
   })
 
+  it('使わない対応のあるログの行は、開いた詳細にだけ、ホストに数えないことを文字で書く（Issue #569）', () => {
+    const log = (unused: boolean | null): TimelineViewItem => ({
+      ...base, id: 'log:1', kind: 'log', title: 'esx01 vmkernel', entity_name: 'esx01', entity_type: 'host',
+      ref: { log_id: 1, log_host: 'esx01', log_kind: 'vmkernel', log_link_unused: unused },
+    })
+    const note = '使えない状態のため、このログを対象のホストに数えていません（管理者の確かめ直しが必要です）'
+    const closed = renderList([log(true)])
+    expect(screen.queryByText(note)).not.toBeInTheDocument()
+    closed.unmount()
+    const opened = renderList([log(true)], new Set(['log:1']))
+    expect(screen.getByText('ホストの対応').nextElementSibling).toHaveTextContent(note)
+    opened.unmount()
+    renderList([log(null)], new Set(['log:1']))
+    expect(screen.queryByText('ホストの対応')).not.toBeInTheDocument()
+  })
+
   describe('対象の名前を入れられないとき、下書きのどの欄にも名前が残らない', () => {
     const MARK = 'MARK-x9'
     // 行の種類ごとに、サーバーが見出し（title）・本文（detail）に名前を混ぜて作る行
