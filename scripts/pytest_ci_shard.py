@@ -11,7 +11,6 @@ from statistics import median
 import pytest
 
 PROFILE = Path(__file__).with_name("pytest_ci_shard_timings.json")
-SPECIAL_CASE_FILE = "tests/test_route_policy.py"
 SHARD = pytest.StashKey[tuple[int, int, dict[str, int]]]()
 
 
@@ -19,6 +18,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("ci shard")
     group.addoption(
         "--ci-shard", metavar="N/TOTAL", help="Run one deterministic CI test shard"
+    )
+    group.addoption(
+        "--ci-shard-timings",
+        type=Path,
+        default=PROFILE,
+        metavar="FILE",
+        help="Timing profile in milliseconds; files with per-case entries are split by case",
     )
     group.addoption(
         "--ci-write-timings",
@@ -32,11 +38,13 @@ def pytest_configure(config: pytest.Config) -> None:
     raw = config.getoption("--ci-shard")
     if raw is not None:
         shard, total = _parse_shard(raw)
-        config.stash[SHARD] = shard, total, _read_profile()
+        profile = _read_profile(config.getoption("--ci-shard-timings"))
+        config.stash[SHARD] = shard, total, profile
 
     output = config.getoption("--ci-write-timings")
     if output is not None and not hasattr(config, "workerinput"):
-        config.pluginmanager.register(_TimingRecorder(output))
+        profile = _read_profile(config.getoption("--ci-shard-timings"))
+        config.pluginmanager.register(_TimingRecorder(output, _case_files(profile)))
 
 
 def _parse_shard(value: str) -> tuple[int, int]:
@@ -73,18 +81,24 @@ def _read_profile(path: Path = PROFILE) -> dict[str, int]:
     return data
 
 
-def _group_key(nodeid: str) -> str:
+def _case_files(profile: dict[str, int]) -> frozenset[str]:
+    """Files too heavy for one shard: the profile lists their cases instead of the file."""
+    return frozenset(key.partition("::")[0] for key in profile if "::" in key)
+
+
+def _group_key(nodeid: str, case_files: frozenset[str]) -> str:
     path = nodeid.partition("::")[0]
-    return nodeid if path == SPECIAL_CASE_FILE else path
+    return nodeid if path in case_files else path
 
 
 class _TimingRecorder:
-    def __init__(self, output: Path) -> None:
+    def __init__(self, output: Path, case_files: frozenset[str]) -> None:
         self.output = output
+        self.case_files = case_files
         self.seconds: dict[str, float] = defaultdict(float)
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
-        self.seconds[_group_key(report.nodeid)] += report.duration
+        self.seconds[_group_key(report.nodeid, self.case_files)] += report.duration
 
     def pytest_sessionfinish(self, exitstatus: int) -> None:
         if exitstatus == pytest.ExitCode.OK:
@@ -126,7 +140,8 @@ def pytest_collection_modifyitems(
     if SHARD not in config.stash:
         return
     shard, total, profile = config.stash[SHARD]
-    keyed_items = [(_group_key(item.nodeid), item) for item in items]
+    case_files = _case_files(profile)
+    keyed_items = [(_group_key(item.nodeid, case_files), item) for item in items]
     assignment = _assign({key for key, _ in keyed_items}, profile, total)
     selected: list[pytest.Item] = []
     deselected: list[pytest.Item] = []

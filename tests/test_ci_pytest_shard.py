@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
-from scripts.pytest_ci_shard import _assign, _group_key, _parse_shard, _read_profile
+from scripts.pytest_ci_shard import _assign, _case_files, _group_key, _parse_shard, _read_profile
 
 
 def test_parse_shard_validates_bounds() -> None:
@@ -25,10 +28,12 @@ def test_assignment_is_deterministic_and_keeps_known_placement_when_unknowns_gro
 
 
 def test_only_route_policy_is_grouped_by_case() -> None:
+    case_files = _case_files(_read_profile())
+    assert case_files == {"tests/test_route_policy.py"}
     route = "tests/test_route_policy.py::test_route_enforces_role[example]"
-    assert _group_key(route) == route
+    assert _group_key(route, case_files) == route
     assert (
-        _group_key("packages/plugin-api/tests/test_api.py::f[example]")
+        _group_key("packages/plugin-api/tests/test_api.py::f[example]", case_files)
         == "packages/plugin-api/tests/test_api.py"
     )
 
@@ -53,3 +58,43 @@ def test_profile_rejects_invalid_data(tmp_path, payload) -> None:
 def test_profile_requires_timing_data_file(tmp_path) -> None:
     with pytest.raises(pytest.UsageError, match="cannot read CI shard timing profile"):
         _read_profile(tmp_path / "missing.json")
+
+
+def test_shards_with_a_keyword_run_every_matching_test_once(tmp_path) -> None:
+    """-k と合わせて分けても、抜けと重なりが無い。時間の表に無いファイルも、ケースごとに分けるファイルも。"""
+    source = """import pytest
+
+@pytest.mark.parametrize("db", ["sqlite", "postgres"])
+@pytest.mark.parametrize("n", range(3))
+def test_case(db, n):
+    pass
+"""
+    for name in ("test_known.py", "test_split.py", "test_new_a.py", "test_new_b.py"):
+        (tmp_path / name).write_text(source, encoding="utf-8")
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    profile = tmp_path / "profile.json"
+    split = {f"test_split.py::test_case[{n}-postgres]": 40 + n for n in range(2)}  # 1 件は表に無い
+    profile.write_text(json.dumps({"test_known.py": 100, **split}), encoding="utf-8")
+
+    def collect(*args: str) -> list[str]:
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", "-p", "scripts.pytest_ci_shard", "-p", "no:cacheprovider",
+             "--rootdir", str(tmp_path), "-c", str(tmp_path / "pytest.ini"), str(tmp_path),
+             "--ci-shard-timings", str(profile), "-k", "postgres", "--collect-only", "-q", *args],
+            cwd=Path(__file__).parent.parent, capture_output=True, text=True, timeout=60, check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        return [line for line in result.stdout.splitlines() if "::" in line]
+
+    whole = collect()
+    shards = [collect("--ci-shard", f"{shard}/3") for shard in (1, 2, 3)]
+    assert len(whole) == 12
+    assert sorted(sum(shards, [])) == sorted(whole)
+    assert all(shards)
+    # 表がケースごとの時間を持つファイルだけを分け、ほかのファイルは 1 つのジョブに置く。
+    homes = {
+        name: sum(any(line.startswith(name) for line in shard) for shard in shards)
+        for name in ("test_known.py", "test_split.py", "test_new_a.py", "test_new_b.py")
+    }
+    assert homes.pop("test_split.py") > 1
+    assert set(homes.values()) == {1}

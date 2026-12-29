@@ -38,6 +38,10 @@ CONTAINER = "vea-pg-test"
 DEFAULT_PORT = 55432
 _PORT_EXPRESSION = re.compile(r"\$\{\{\s*job\.services\.postgres\.ports\['5432'\]\s*\}\}")
 
+_SHARD_ARGUMENTS = re.compile(
+    r' -p scripts\.pytest_ci_shard\b| --ci-shard "\$\{PYTEST_SHARD\}/\d+"| --ci-shard-timings \S+'
+)
+
 
 @dataclass(frozen=True)
 class PostgresService:
@@ -61,6 +65,11 @@ def load_workflow(path: Path = WORKFLOW) -> dict[str, Any]:
     if not isinstance(workflow, dict):
         raise ValueError(f"{path} の形を読めません")
     return workflow
+
+
+def whole_run(command: str) -> str:
+    """matrix で分けた手順のコマンドから、分ける引数を外す（手元では 1 回で全部流す）。"""
+    return _SHARD_ARGUMENTS.sub("", command.strip())
 
 
 def _postgres_jobs(workflow: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
@@ -92,14 +101,14 @@ def postgres_steps(workflow: dict[str, Any], port: int) -> list[PostgresStep]:
     steps: list[PostgresStep] = []
     for job_name, job in _postgres_jobs(workflow):
         for index, step in enumerate(job.get("steps") or [], start=1):
-            env = {str(key): str(value) for key, value in (step.get("env") or {}).items()}
+            env = {str(key): str(value) for key, value in (step.get("env") or {}).items() if key != "PYTEST_SHARD"}
             if "run" not in step or not any(_PORT_EXPRESSION.search(value) for value in env.values()):
                 continue
             steps.append(
                 PostgresStep(
                     job=job_name,
                     name=str(step.get("name") or f"{job_name} の手順 {index}"),
-                    run=str(step["run"]).strip(),
+                    run=whole_run(str(step["run"])),
                     env={key: _PORT_EXPRESSION.sub(str(port), value) for key, value in env.items()},
                 )
             )
