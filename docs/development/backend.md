@@ -508,7 +508,10 @@
   | 422 | `log_host_ambiguous` | 適用済みの収集の設定に、同じ vCenter・同じ表記で、ポートの違う接続先が 2 つ以上ある |
   | 422 | `log_host_is_vcenter` | vCenter のログの表記（登録のホストと同じか、`product` が `vcenter` の接続先） |
 
-- 適用済みの収集の設定は、メモリ上のプラグインの一覧と `ssh_connections` から読む（`configured_log_sources`）。無効にした収集の設定も数える。入っていないプラグインと、環境変数の名前が重なって起動しないプラグインの設定は読めない。
+- 適用済みの収集の設定は、メモリ上のプラグインの一覧と `ssh_connections` から読む（`configured_log_sources`）。無効にした収集の設定も数える。次の設定は読めない。その間は接続先が数えられず、ポート違いの重なり（`log_host_ambiguous`）と、`product` が `vcenter` の接続先を検出できない。
+  - 入っていないプラグインと、検出に失敗したプラグイン
+  - 環境変数の名前が重なって起動しないプラグイン
+  - 収集の間隔かタイムアウトの値に誤りがあるか、`config` が表でないプラグイン
 - 変更は、確定してから監査ログに `log_host_link.created`・`log_host_link.updated`・`log_host_link.deleted` として残す。
 
 ## 3. 設定の要点（環境変数）

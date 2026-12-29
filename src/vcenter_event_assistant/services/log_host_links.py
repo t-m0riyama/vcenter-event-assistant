@@ -71,7 +71,9 @@ def _source_items(value: object, schema: object) -> Iterator[tuple[Mapping, Mapp
     if not isinstance(schema, Mapping):
         return
     if isinstance(value, Mapping):
-        if schema.get("x-vea-ssh-connection"):
+        # 値は項目の名前。外部のプラグインの書式は検査の前のことがあるので、文字列でなければ宣言とみなさない。
+        field = schema.get("x-vea-ssh-connection")
+        if field and isinstance(field, str):
             yield value, schema
         for name, child in _properties(schema):
             if name in value:

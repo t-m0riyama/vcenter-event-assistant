@@ -85,12 +85,14 @@ async def add_vcenter(name: str = "vc-1", *, instance_uuid: str | None = "uuid-1
         return str(vcenter.id)
 
 
-async def add_connection(host: str, port: int) -> str:
+async def add_connection(host: str, port: int, *, purpose: str = "logs") -> str:
     async with session_scope() as session:
-        credential = SSHCredential(name="鍵", private_key="private", public_key="public")
+        credential = SSHCredential(name="鍵", private_key="private", public_key="public", purpose=purpose)
         session.add(credential)
         await session.flush()
-        connection = SSHConnection(name=host, host=host, port=port, username="u", credential_id=credential.id)
+        connection = SSHConnection(
+            name=host, host=host, port=port, username="u", credential_id=credential.id, purpose=purpose,
+        )
         session.add(connection)
         await session.flush()
         return str(connection.id)
@@ -231,6 +233,18 @@ async def test_stale_revision_and_missing_link(incident_db, client):
     assert await stored_links() == []
 
 
+@BOTH_DATABASES
+async def test_revision_of_another_vcenter_does_not_relink(incident_db, client):
+    """同じ表記の対応が 2 つの vCenter にあるとき、片方の revision で、もう片方の要求がその行を書き換えない。"""
+    first, second = await add_vcenter(), await add_vcenter("vc-2")
+    link = (await client.put(LINKS, json=link_body(first))).json()
+    assert (await client.put(LINKS, json=link_body(second, host_moid="host-vc-2"))).status_code == 201
+    before = sorted((str(row.vcenter_id), row.host_moid, str(row.revision)) for row in await stored_links())
+    response = await client.put(LINKS, json=link_body(second, host_moid="host-other", revision=link["revision"]))
+    assert error_code(response) == (409, "log_host_link_stale")
+    assert sorted((str(row.vcenter_id), row.host_moid, str(row.revision)) for row in await stored_links()) == before
+
+
 async def test_confirming_the_same_moid_again_refreshes_the_name_and_instance(client):
     """vCenter の作り直しの後に同じ moid を確定し直すと、名前と instance_uuid が今の値になる。"""
     vcenter_id = await add_vcenter()
@@ -305,6 +319,54 @@ async def test_ports_are_compared_within_the_vcenter(client):
     use_sources(source, {**source, "port": 2222})
     response = await client.put(LINKS, json=link_body(first, revision=link.json()["revision"]))
     assert error_code(response) == (422, "log_host_ambiguous")
+
+
+async def test_registered_connection_wins_over_the_written_address(client):
+    """登録した接続先を選んだ項目では、直に書いたホストとポートを使わない（収集と同じ）。"""
+    vcenter_id = await add_vcenter()
+    source = {"id": "a", "vcenter_id": vcenter_id, "product": "esxi"}
+    managed = {
+        **source, "ssh_connection_id": await add_connection("192.0.2.11", 2201), "host": "192.0.2.12", "port": 22,
+    }
+    use_sources(managed, {**source, "host": "192.0.2.11", "port": 22}, {**source, "host": "192.0.2.12", "port": 2202})
+    registered = await client.put(LINKS, json=link_body(vcenter_id, host="192.0.2.11"))
+    assert error_code(registered) == (422, "log_host_ambiguous")
+    assert (await client.put(LINKS, json=link_body(vcenter_id, host="192.0.2.12"))).status_code == 201
+
+
+async def test_diagnostic_connection_is_not_a_log_source(client):
+    vcenter_id = await add_vcenter()
+    source = {"id": "a", "vcenter_id": vcenter_id, "product": "esxi"}
+    diagnostic = await add_connection("192.0.2.11", 2201, purpose="diagnostics")
+    use_sources({**source, "ssh_connection_id": diagnostic}, {**source, "host": "192.0.2.11"})
+    assert (await client.put(LINKS, json=link_body(vcenter_id))).status_code == 201
+
+
+async def test_source_without_a_vcenter_counts_for_every_vcenter(client):
+    first, second = await add_vcenter(), await add_vcenter("vc-2")
+    source = {"id": "a", "product": "esxi", "host": "192.0.2.11"}
+    use_sources({**source, "port": 2201}, *({**source, "vcenter_id": vcenter_id} for vcenter_id in (first, second)))
+    for vcenter_id, moid in ((first, "host-vc-1"), (second, "host-vc-2")):
+        response = await client.put(LINKS, json=link_body(vcenter_id, host_moid=moid))
+        assert error_code(response) == (422, "log_host_ambiguous")
+
+
+@pytest.mark.parametrize("field", [["ssh_connection_id"], {"name": "ssh_connection_id"}, True, 1],
+                         ids=["list", "object", "true", "number"])
+async def test_ssh_marker_that_is_not_a_field_name_is_ignored(client, field):
+    """外部のプラグインの書式の誤りで、ほかの接続先の対応まで付けられなくしない。"""
+    schema = {
+        "type": "object", "x-vea-ssh-connection": field,
+        "properties": {"vcenter_id": {"type": "string", "x-vea-widget": "vcenter"}},
+    }
+    vcenter_id = await add_vcenter()
+    # 項目とみなすと、vCenter のログの接続先に見えて 422 になる値。
+    values = {"vcenter_id": vcenter_id, "host": "192.0.2.11", "product": "vcenter"}
+    plugin = SimpleNamespace(manifest=SimpleNamespace(configuration_schema=schema))
+    set_collector_registry(CollectorRegistry({
+        "example": CollectorRegistration("example", plugin, "example", CollectorConfig(True, 60, values=values), "enabled"),
+    }))
+    assert (await client.put(LINKS, json=link_body(vcenter_id))).status_code == 201
 
 
 async def test_vcenter_log_host_cannot_be_linked(client):
