@@ -32,6 +32,16 @@ SETUP_RUNS = {
     "npx playwright install-deps chromium",
     "npx playwright install chromium",
 }
+# 全文で比べる。手順に検査が足されたとき、準備とみなして黙って省かないため。
+E2E_SETUP_RUNS = {
+    """version="$(node -p 'require("./package-lock.json").packages["node_modules/@playwright/test"].version')"
+echo "version=${version}" >> "$GITHUB_OUTPUT\"""",
+    """sudo tee /etc/apt/apt.conf.d/99-ci-acquire <<'EOF'
+Acquire::http::Timeout "20";
+Acquire::https::Timeout "20";
+Acquire::Retries "3";
+EOF""",
+}
 E2E_SHARDED_RUN = 'npm run e2e -- --shard="${E2E_SHARD}/${E2E_SHARD_TOTAL}"'
 
 
@@ -89,9 +99,7 @@ def workflow_steps(workflow: dict[str, Any], *, xdist: bool) -> list[Step]:
                     unknown = True
             elif command in SETUP_RUNS:
                 excluded = "依存関係と Playwright は手元で準備済みとする"
-            elif job == "e2e" and command.startswith(
-                ('version="$(node -p ', "sudo tee /etc/apt/apt.conf.d/99-ci-acquire ")
-            ):
+            elif job == "e2e" and command in E2E_SETUP_RUNS:
                 excluded = "CI のランナーでの、ブラウザのキャッシュと apt の準備"
             elif job == "e2e" and command == E2E_SHARDED_RUN:
                 command = "npm run e2e"  # 手元では分けずに 1 回で全部流す

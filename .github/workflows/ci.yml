@@ -417,6 +417,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
+    # ふだんは 10 分以内。どこかの手順が止まったときに、既定の 360 分まで待たない。
+    timeout-minutes: 30
     # 分ける数は matrix の並びだけで決まる（分母は strategy.job-total）。shard 以外の軸を足すと分母がずれる。
     strategy:
       fail-fast: false
@@ -462,21 +464,21 @@ jobs:
           echo "version=${version}" >> "$GITHUB_OUTPUT"
       # ブラウザは Playwright の版ごとに決まり、配布物は OS の版でも変わるので、キーに両方を入れる。
       - name: Cache Playwright Chromium
-        id: browser
         if: github.event_name == 'push' || steps.changes.outputs.e2e == 'true'
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-ubuntu-26.04-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
       # 応答の止まった配布元で待ち続けないようにする。apt は 1 回の試行で 2 度つなぐので、1 つの取得が無通信で
-      # 止まり続けたときの待ちは、配布元 1 つにつき 10 秒 × 2 × 4 回 + 再試行の間隔（1+2+4 秒）= 87 秒まで
+      # 止まり続けたときの待ちは、配布元 1 つにつき 20 秒 × 2 × 4 回 + 再試行の間隔（1+2+4 秒）= 167 秒まで
       # （apt 3.0.3 で、式を時間切れ 3 秒に当てた 31 秒と実測が一致）。配布元の候補が複数あれば、その分だけ延びうる。
+      # 10 秒にはしない。最初の応答に 15 秒かかる配布元から取れなくなる。
       - name: Limit apt waits
         if: github.event_name == 'push' || steps.changes.outputs.e2e == 'true'
         run: |
           sudo tee /etc/apt/apt.conf.d/99-ci-acquire <<'EOF'
-          Acquire::http::Timeout "10";
-          Acquire::https::Timeout "10";
+          Acquire::http::Timeout "20";
+          Acquire::https::Timeout "20";
           Acquire::Retries "3";
           EOF
       # フォントなどの OS の依存はキャッシュに入らないので、ブラウザのキャッシュが当たっても入れる。
@@ -487,8 +489,9 @@ jobs:
         timeout-minutes: 10
         working-directory: frontend
         run: npx playwright install-deps chromium
+      # キャッシュが当たっても流す。そろっていれば取得せずに終わり、足りないブラウザがあれば取り直す。
       - name: Download Playwright Chromium
-        if: (github.event_name == 'push' || steps.changes.outputs.e2e == 'true') && steps.browser.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' || steps.changes.outputs.e2e == 'true'
         working-directory: frontend
         run: npx playwright install chromium
       - name: E2E

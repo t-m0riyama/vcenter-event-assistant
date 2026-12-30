@@ -42,13 +42,17 @@ def test_every_shard_runs_and_the_count_comes_from_the_matrix():
     assert step["env"]["E2E_SHARD_TOTAL"] == "${{ strategy.job-total }}"
 
 
-def test_only_the_browser_download_depends_on_the_cache():
-    """OS の依存（フォントなど）はキャッシュに入らないので、当たったときも入れる。"""
-    cache_id = _step("actions/cache@")["id"]
-    download = _index("npx playwright install chromium")
-    for index, step in enumerate(_job()["steps"][2:], 2):
-        expected = f"({PATHS_GATE}) && steps.{cache_id}.outputs.cache-hit != 'true'" if index == download else PATHS_GATE
-        assert step["if"] == expected, step
+def test_preparation_does_not_depend_on_the_cache():
+    """当たっても OS の依存（フォントなど）を入れ、ブラウザの取得も流す（中身の足りないキャッシュから直るように）。"""
+    for step in _job()["steps"][2:]:
+        assert step["if"] == PATHS_GATE, step
+
+
+def test_a_stalled_or_failed_job_is_not_hidden():
+    job = _job()
+    assert job["timeout-minutes"] == 30
+    assert "continue-on-error" not in job
+    assert "continue-on-error" not in _step("npm run e2e")
 
 
 def test_browser_cache_key_names_the_runner_and_the_locked_version():
@@ -78,7 +82,7 @@ def test_version_step_writes_the_locked_playwright_version(tmp_path, monkeypatch
 def test_apt_limits_are_set_before_installing_os_dependencies():
     config = _step("/etc/apt/apt.conf.d/")["run"]
     values = dict(re.findall(r'^(Acquire::\S+) "(\d+)";$', config, re.MULTILINE))
-    assert set(values) == {"Acquire::http::Timeout", "Acquire::https::Timeout", "Acquire::Retries"}
+    assert values == {"Acquire::http::Timeout": "20", "Acquire::https::Timeout": "20", "Acquire::Retries": "3"}
     assert _index("/etc/apt/apt.conf.d/") < _index("npx playwright install-deps chromium")
     # 少しずつ届く遅い取得は apt の時間切れに掛からないので、手順の上限で止める。
     assert _step("npx playwright install-deps chromium")["timeout-minutes"] == 10

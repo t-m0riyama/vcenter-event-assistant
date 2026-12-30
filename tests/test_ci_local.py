@@ -109,6 +109,22 @@ def test_unknown_steps_fail_before_running_any_command(monkeypatch, capsys, step
     runner.assert_not_called()
 
 
+@pytest.mark.parametrize("name", [
+    "Read the locked Playwright version",
+    "Limit apt waits",
+    "Install OS dependencies for Chromium",
+    "Download Playwright Chromium",
+    "E2E",
+])
+def test_command_added_to_a_known_e2e_step_is_unclassified(name):
+    """知っている手順の末尾に足した検査を、準備や E2E の一部とみなして黙って省かない。"""
+    workflow = ci_postgres_local.load_workflow()
+    step = next(step for step in workflow["jobs"]["e2e"]["steps"] if step.get("name") == name)
+    step["run"] = step["run"].rstrip() + "\nnpm run new-check\n"
+    steps = ci_local.workflow_steps(workflow, xdist=True)
+    assert [step.name for step in steps if step.unclassified] == [name]
+
+
 @pytest.mark.parametrize("allow_skip", [True, False])
 def test_loopback_skip_requires_opt_in(monkeypatch, capsys, allow_skip):
     runner = Mock(return_value=CompletedProcess([], 0))
