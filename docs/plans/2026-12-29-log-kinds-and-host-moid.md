@@ -673,7 +673,7 @@
 
 ### 6.3 実装の PR で決めること
 
-- 画面の文言と、区画を置く位置（D）
+- 画面の文言と、区画を置く位置（D）: 決めた。「設定 → プラグイン」のいちばん下に置く。状態ごとの文は `frontend/src/panels/settings/logHostLinkText.ts` にある
 - 一覧に並べる順と、件数の上限（B1b）: 決めた。`docs/development/backend.md` の 2.11 に書いた
 - 移行の番号（B1a。着手のときの先頭から）
 - 調査資料の Markdown（`services/incident_timeline_export.py`）に、`log_scope` をどう出すか（C1b）: 決めた。`linked` のときだけ、条件の欄に「ログの絞り込み」の行を足す
