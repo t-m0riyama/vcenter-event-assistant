@@ -1,6 +1,7 @@
 import type { IncidentTimelineViewResponse } from '../../api/schemas'
 import type { TimelineSourceKind } from '../../routing/timelineHash'
 import { UNJUDGED_SUMMARY } from './baselineSummary'
+import { logScopeNote, type LogsNotCollectedReason } from './logScopeNotes'
 import { KIND_LABELS } from './timelineLabels'
 
 const ALL_SOURCES: readonly TimelineSourceKind[] = ['event', 'alert', 'metric', 'log']
@@ -31,7 +32,7 @@ export function emptyClueNotes({ data, settled, sources, logsNotCollected }: {
   data: IncidentTimelineViewResponse | null
   settled: boolean
   sources: readonly TimelineSourceKind[]
-  logsNotCollected: boolean
+  logsNotCollected: LogsNotCollectedReason | null
 }): { notes: string[] } | null {
   if (!settled || !data) return null
   if (data.truncated || data.omitted_sources.length > 0) return null
@@ -49,7 +50,7 @@ export function emptyClueNotes({ data, settled, sources, logsNotCollected }: {
   const notes: string[] = []
   const notLoaded = ALL_SOURCES.filter((source) => !sources.includes(source))
   if (notLoaded.length > 0) notes.push(`この条件では${notLoaded.map((source) => KIND_LABELS[source]).join('・')}を読み込んでいません`)
-  if (logsNotCollected) notes.push('ログは対象名が無いため集計していません')
+  if (logsNotCollected) notes.push(logScopeNote(logsNotCollected, 'symptom'))
   if (sources.includes('event') && h.config_changes == null) notes.push('構成変更は判定していません')
   if (h.baseline_status && h.baseline_status !== 'ok') notes.push(UNJUDGED_SUMMARY[h.baseline_status])
   if (sources.includes('log') && !logsNotCollected) {

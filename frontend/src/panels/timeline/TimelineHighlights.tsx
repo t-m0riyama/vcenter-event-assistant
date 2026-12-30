@@ -21,6 +21,7 @@ import { detectedPatternRows, patternGroupScopeLabel, summarizeDetectedPatterns 
 import { ClueRowActions } from './ClueRowActions'
 import { DETECTION_HISTORY_NOTE, detectionHistoryLine, memberHistoryFinder } from './detectionHistory'
 import { clueFocusProps, patternGroupScope, type ClueActions, type ClueTab } from './clueLinks'
+import { logScopeNote, type LogsNotCollectedReason } from './logScopeNotes'
 import { RelatedEntityMark } from './RelatedEntityMark'
 import { CONFIG_CHANGE_LABELS, itemTitleBesideEntity, itemTitleIncludesEntity, KIND_LABELS, LEVEL_BADGE_CLASS, LEVEL_LABELS } from './timelineLabels'
 
@@ -49,7 +50,7 @@ type Props = {
   onOpenTargetChanges?: () => void
   includesLogs: boolean
   includesMetrics: boolean
-  logsNotCollected: boolean
+  logsNotCollected: LogsNotCollectedReason | null
   hasCollectedSources: boolean
   showingSaved: boolean
   /** 読み込んだ条件が対象（entity）で絞られていたか。 */
@@ -744,7 +745,7 @@ export function TimelineHighlights({
   const tabButtons = useRef<(HTMLButtonElement | null)[]>([])
   // まとまりの「ホストごとの検知」の開閉。タブの切り替えで中身が外れても、更新で group_id が変わっても保つ。
   const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(() => new Set())
-  // 対象名がない取得では、ログ関連の集計に返った空配列を判定済みの 0 件として扱えない。
+  // ログを集計していない結果では、ログ関連の集計に返った空配列を判定済みの 0 件として扱えない。
   const highlights = logsNotCollected ? {
     ...resultHighlights,
     new_log_patterns: null,
@@ -863,7 +864,7 @@ export function TimelineHighlights({
       <ClueChronology
         source={highlights}
         timeZone={timeZone}
-        hasUnjudgedClues={!hasCollectedSources || highlights.first_signal === undefined || logsNotCollected
+        hasUnjudgedClues={!hasCollectedSources || highlights.first_signal === undefined || logsNotCollected !== null
           || omittedKinds.length > 0 || typeof patternCount !== 'number' || omitted.length > 0 || typeof changesCount !== 'number'}
       />
       {onOpenTargetChanges && (
@@ -1049,7 +1050,7 @@ export function TimelineHighlights({
         >
           {tab === id && (selectedAlarmClues ? selectedAlarmClues.content : (
             <section aria-label="期間全体の手掛かり">
-              {logsNotCollected && <p className="hint">ログは取得していません（対象名がないため）。</p>}
+              {logsNotCollected && <p className="hint">{logScopeNote(logsNotCollected, 'clues')}</p>}
               {showEmptyNotice && emptyNotice}
               {id === 'detection' ? detectionContent : comparisonContent}
             </section>

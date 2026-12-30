@@ -14,7 +14,8 @@ test('症状の案内から、見るところと手順を開き、0 件の案内
   await guide.getByRole('button', { name: /^見るところ/ }).click()
   await guide.getByRole('list', { name: '見るところ' }).getByRole('button', { name: /^自動で見つけた手掛かりの「検知と変更」/ }).click()
   await expect(page.getByRole('heading', { name: '自動で見つけた手掛かり' })).toBeFocused()
-  await expect(page.getByRole('tab', { name: /^検知と変更/ })).toHaveAttribute('aria-selected', 'true')
+  // タブは読み込みが済むと出る。混んでいるサーバーでは、画面の 5 秒後のやり直しと既定の 5 秒の待ちが競うので、上限を延ばす
+  await expect(page.getByRole('tab', { name: /^検知と変更/ })).toHaveAttribute('aria-selected', 'true', { timeout: 30_000 })
 
   // 対応手順は開いたときに取得し、表の順に並べる。実行はインシデントからと添える
   await guide.getByRole('button', { name: '対応手順（4 件）' }).click()

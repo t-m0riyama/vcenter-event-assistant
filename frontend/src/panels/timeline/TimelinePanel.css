@@ -2049,6 +2049,11 @@
   outline-offset: -2px;
 }
 
+/* アラームの手掛かりの見出しに入る、長い FQDN と IPv6 */
+.timeline-highlights__tabpanel > section > h4 {
+  overflow-wrap: anywhere;
+}
+
 .timeline-highlights__chronology {
   margin-bottom: var(--spacing-3);
 }

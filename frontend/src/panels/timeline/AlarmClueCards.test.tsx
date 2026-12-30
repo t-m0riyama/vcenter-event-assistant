@@ -146,13 +146,32 @@ describe('AlarmClueCards', () => {
     expect(screen.queryByRole('heading', { name: '初めて出たイベント種別' })).not.toBeInTheDocument()
   })
 
-  it('対象名が無くても、ホストの対応でログを絞れたときは未取得と書かない（Issue #569）', () => {
-    const note = 'ログは取得していません（対象名がないため）。'
+  const NO_NAME = 'ログは取得していません（対象名も、使えるログのホストの対応も無いため）。ESXi ホストのアラームなら、管理者がログのホストの対応を付けると取得します。'
+  const LINK_CHECK = 'ログは取得していません（対象名と同じ表記のログのホストの対応が、別のホストのものか、使えない状態のため）。管理者が対応を確かめ直してください。'
+  const OLD = 'ログは取得していません（対象名がないため）。'
+
+  it.each([
+    ['対象名なし・none', '', 'none', NO_NAME],
+    ['対象名あり・none', 'esx01', 'none', LINK_CHECK],
+    ['対象名なし・linked', '', 'linked', null],
+    ['対象名あり・linked', 'esx01', 'linked', null],
+    ['対象名あり・name', 'esx01', 'name', null],
+    ['対象名あり・all', 'esx01', 'all', null],
+    ['対象名なし・null', '', null, OLD],
+    ['対象名なし・項目なし', '', undefined, OLD],
+    ['対象名あり・null', 'esx01', null, null],
+    ['対象名あり・項目なし', 'esx01', undefined, null],
+  ] as const)('ログを取得していない理由を、log_scope と対象名で書き分ける（%s。Issue #569）', (_label, entity_name, log_scope, note) => {
     const conditions = { ...props.clueConditions, sources: ['event', 'log'] } as typeof props.clueConditions
-    const { rerender } = render(<AlarmClueCards {...props} clueConditions={conditions} clues={{ ...ALARM_CLUES, entity_name: '', log_scope: 'none' }} />)
-    expect(screen.getByText(note)).toBeVisible()
-    rerender(<AlarmClueCards {...props} clueConditions={conditions} clues={{ ...ALARM_CLUES, entity_name: '', log_scope: 'linked' }} />)
-    expect(screen.queryByText(note)).not.toBeInTheDocument()
+    render(<AlarmClueCards {...props} clueConditions={conditions} clues={{ ...ALARM_CLUES, entity_name, log_scope }} />)
+    const shown = screen.queryAllByText(/^ログは取得していません/).map((element) => element.textContent)
+    expect(shown).toEqual(note === null ? [] : [note])
+  })
+
+  it('ログを選んでいないアラームでは、none でもログの理由を書かない（Issue #569）', () => {
+    const conditions = { ...props.clueConditions, sources: ['event'] } as typeof props.clueConditions
+    render(<AlarmClueCards {...props} clueConditions={conditions} clues={{ ...ALARM_CLUES, log_scope: 'none' }} />)
+    expect(screen.queryByText(/ログは取得していません/)).not.toBeInTheDocument()
   })
 
   describe('配下の対象（Issue #573 の PR E）', () => {

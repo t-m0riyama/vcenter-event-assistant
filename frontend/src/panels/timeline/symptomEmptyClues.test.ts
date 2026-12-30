@@ -18,7 +18,7 @@ function view(highlights: Record<string, unknown> = {}, overrides: Record<string
   }))
 }
 
-const base = { settled: true, sources: ALL, logsNotCollected: false }
+const base = { settled: true, sources: ALL, logsNotCollected: null }
 
 describe('症状の案内の「手掛かりが 0 件」（Issue #554 の PR2）', () => {
   it('期間全体の手掛かりがどれも 0 件で、判定をすべて済ませていれば、注記なしの 0 件', () => {
@@ -64,8 +64,14 @@ describe('症状の案内の「手掛かりが 0 件」（Issue #554 の PR2）'
     expect(emptyClueNotes({ ...base, sources: ['event', 'alert'], data: view() })?.notes).toEqual([
       'この条件ではメトリクス・ログを読み込んでいません',
     ])
-    expect(emptyClueNotes({ ...base, logsNotCollected: true, data: view({ new_log_patterns: null }) })?.notes).toEqual([
+    expect(emptyClueNotes({ ...base, logsNotCollected: 'nameMissing', data: view({ new_log_patterns: null }) })?.notes).toEqual([
       'ログは対象名が無いため集計していません',
+    ])
+    expect(emptyClueNotes({ ...base, logsNotCollected: 'noName', data: view({ new_log_patterns: null }) })?.notes).toEqual([
+      'ログは対象名と使える対応が無く集計していません',
+    ])
+    expect(emptyClueNotes({ ...base, logsNotCollected: 'linkCheck', data: view({ new_log_patterns: null }) })?.notes).toEqual([
+      'ログはホストの対応を使えないため集計していません',
     ])
     expect(emptyClueNotes({
       ...base,
