@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 import scripts.ci_postgres_local as ci_postgres_local
+from scripts.pytest_ci_shard import _case_files, _read_profile
 
 
 def test_reads_postgres_steps_from_the_real_workflow():
@@ -19,7 +20,7 @@ def test_reads_postgres_steps_from_the_real_workflow():
     assert steps
     for step in steps:
         assert step.run.startswith("uv run")
-        assert "${{" not in step.run
+        assert "${{" not in step.run and "PYTEST_SHARD" not in step.run
         assert all("${{" not in value for value in step.env.values())
         assert any("127.0.0.1:55432" in value for value in step.env.values())
     # 認証の手順は別の環境変数で URL を受け取るので、それも取り出す。
@@ -87,6 +88,51 @@ def test_skips_steps_that_do_not_use_the_postgres_service():
             env={"URL": "postgresql://u:p@127.0.0.1:6000/d"},
         )
     ]
+
+
+def test_sharded_step_runs_whole_locally():
+    """CI で分けた手順も、手元では分けずに 1 回で全部流す。"""
+    step = {
+        "name": "Sharded",
+        "run": 'uv run python -m pytest -p scripts.pytest_ci_shard --ci-shard "${PYTEST_SHARD}/3" '
+        "--ci-shard-timings scripts/t.json -q -n 4 a.py -k postgres",
+        "env": {
+            "PYTEST_SHARD": "${{ matrix.shard }}",
+            "URL": "postgresql://u:p@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/d",
+        },
+    }
+    workflow = {"jobs": {"db": {"services": {"postgres": {}}, "steps": [step]}}}
+
+    assert ci_postgres_local.postgres_steps(workflow, 6000) == [
+        ci_postgres_local.PostgresStep(
+            job="db", name="Sharded", run="uv run python -m pytest -q -n 4 a.py -k postgres",
+            env={"URL": "postgresql://u:p@127.0.0.1:6000/d"},
+        )
+    ]
+
+
+def test_sharded_jobs_run_every_shard():
+    """matrix の番号と --ci-shard の分母がずれると、流れないテストが出る。"""
+    jobs = ci_postgres_local.load_workflow()["jobs"]
+    sharded = {}
+    for name, job in jobs.items():
+        for step in job["steps"]:
+            if total := re.search(r'--ci-shard "\$\{PYTEST_SHARD\}/(\d+)"', step.get("run", "")):
+                sharded[name] = int(total.group(1))
+                assert step["env"]["PYTEST_SHARD"] == "${{ matrix.shard }}", name
+                assert job["strategy"]["fail-fast"] is False, name
+                assert job["strategy"]["matrix"] == {"shard": list(range(1, int(total.group(1)) + 1))}, name
+    assert set(sharded) == {"python-tests", "data-postgres"}
+
+
+def test_data_postgres_splits_the_heaviest_file_by_case():
+    """この設定が外れても抜けは出ないが、重いファイルが 1 つのジョブに戻り、CI が黙って遅くなる。"""
+    steps = ci_postgres_local.load_workflow()["jobs"]["data-postgres"]["steps"]
+    run = next(step["run"] for step in steps if "PYTEST_SHARD" in step.get("env", {}))
+    timings = re.search(r"--ci-shard-timings (\S+)", run)
+    assert timings is not None
+    profile = _read_profile(ci_postgres_local.REPOSITORY_ROOT / timings.group(1))
+    assert _case_files(profile) == {"tests/services/alerting/test_baseline_unusual_alerts.py"}
 
 
 # PostgreSQL の URL を受け取るテストの目印。conftest.py の incident_db は URL を代わりに読む。

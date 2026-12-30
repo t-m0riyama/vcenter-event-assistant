@@ -303,6 +303,11 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
+    # 振り分けは時間の表（手元の実行からの推定）で決める。表に無いファイルも、どれか 1 つのジョブで必ず流れる。
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     services:
       postgres:
         image: postgres:16-alpine
@@ -326,7 +331,9 @@ jobs:
       - run: uv sync --locked --all-groups
       - name: Verify timeline filtering, patterns, config changes, inventory, incidents, alarms, and collector runs
         run: >-
-          uv run --no-sync pytest -q -n 4 --dist loadfile
+          uv run --no-sync python -m pytest -p scripts.pytest_ci_shard
+          --ci-shard "${PYTEST_SHARD}/3" --ci-shard-timings scripts/pytest_ci_shard_postgres_timings.json
+          -q -n 4 --dist loadfile --durations=30
           tests/test_postgres_worker_db.py
           tests/services/test_aggregation_dialects.py tests/services/test_inventory.py
           tests/services/test_event_pattern_group_relations.py
@@ -358,6 +365,7 @@ jobs:
           tests/test_vcenter_alarms.py tests/test_collector_runs.py
           -k postgres
         env:
+          PYTEST_SHARD: ${{ matrix.shard }}
           VEA_TEST_POSTGRES_URL: postgresql+asyncpg://vea_ci:vea_ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/vea_ci
 
   plugin-compose:
