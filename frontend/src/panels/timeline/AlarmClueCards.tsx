@@ -2,6 +2,7 @@ import type { AlarmClueConditions, IncidentTimelineAlarmClues } from '../../api/
 import { formatChartAxisTick, formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import { ClueChronology, ConfigChangesCard, FirstSignalCard, NewEventTypesCard } from './TimelineHighlights'
 import type { ClueActions, ClueTab } from './clueLinks'
+import { logScopeNote, logsNotCollectedReason } from './logScopeNotes'
 import { omittedKindLabels } from './timelineModel'
 import { alarmClueWindowEndsNow } from './useAlarmClues'
 
@@ -22,8 +23,9 @@ export function AlarmClueCards({ clues, tab, loadedPeriod, clueConditions, clueA
   const omitted = omittedKindLabels(clues.omitted_sources)
   const includesEvents = clueConditions.sources?.includes('event') !== false
   const eventsUnselected = !includesEvents && (tab === 'detection' || clues.new_event_types.length === 0)
-  const logsNotCollected = clueConditions.sources?.includes('log') !== false && !clues.entity_name.trim()
-    && clues.log_scope !== 'linked'
+  const logNote = clueConditions.sources?.includes('log') === false ? null : logScopeNote(logsNotCollectedReason({
+    scope: clues.log_scope, entity: clues.entity_name, guessed: !clues.entity_name.trim(),
+  }), 'alarmClues')
   const fromMs = parseApiUtcInstantMs(loadedPeriod.from)
   const toMs = parseApiUtcInstantMs(loadedPeriod.to)
   const canSetAnchor = (timestamp: string) => {
@@ -40,7 +42,7 @@ export function AlarmClueCards({ clues, tab, loadedPeriod, clueConditions, clueA
     <section aria-label="アラームの手掛かり">
       <h4>対象: {clues.alarm_name}（{entity}）の発生 {formatIsoInTimeZone(clues.anchor_utc, timeZone)} の 1 時間前〜{end}</h4>
       {omitted.length > 0 && <p className="hint" role="note">{omitted.join('・')}の手掛かりを省きました。件数の上限を超えたため取得していません。</p>}
-      {logsNotCollected && <p className="hint">ログは取得していません（対象名がないため）。</p>}
+      {logNote && <p className="hint">{logNote}</p>}
       {eventsUnselected && <p className="hint">イベントは取得していません（調査条件の種別で選んでいません）。</p>}
       {memberNote && <p className="hint">{memberNote}</p>}
       {includesEvents && clues.member_scope && clues.member_events_truncated && !clues.member_omitted_reason && (

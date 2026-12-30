@@ -56,6 +56,7 @@ import { ConfigChangesCard, TimelineHighlights } from './TimelineHighlights'
 import { findSymptom, symptomTargetKind } from './symptoms'
 import { TimelineSymptomGuide, type SymptomEmptyClues } from './TimelineSymptomGuide'
 import type { SymptomCheckPlace } from './symptoms'
+import { logScopeNote, logsNotCollectedReason } from './logScopeNotes'
 import { emptyClueNotes } from './symptomEmptyClues'
 import { SymptomStartButton } from '../../components/SymptomStart'
 import { buildClueLinks, findClueLink, type ClueActions, type ClueTab } from './clueLinks'
@@ -714,9 +715,11 @@ export function TimelinePanel({
   const includesEvents = resultSources.includes('event')
   const resultEntity = c.savedView ? c.conditions.entity : c.loadedRequest?.entity
   const resultEntityMoid = c.savedView ? entityMoid : c.loadedRequest?.entity_moid
-  // ホストの対応で絞れたとき（linked）は、対象名が無くてもログを集計している（Issue #569）
-  const logsNotCollected = resultSources.includes('log') && Boolean(resultEntityMoid) && !resultEntity?.trim()
-    && data?.log_scope !== 'linked'
+  // ログをどう絞ったかは応答の log_scope で決める。項目の無い古い結果では、moid だけの条件を未集計とみなす（Issue #569）
+  const logsNotCollectedWhy = resultSources.includes('log') ? logsNotCollectedReason({
+    scope: data?.log_scope, entity: resultEntity, guessed: Boolean(resultEntityMoid) && !resultEntity?.trim(),
+  }) : null
+  const logsNotCollected = logsNotCollectedWhy !== null
   const unknownItemSources = unknownTimelineItemSources(resultSources, data?.omitted_sources ?? [], logsNotCollected)
   const itemFilterNotes = [
     (data?.truncated || data?.config_change_items_truncated) && '（一部の行だけ）',
@@ -768,10 +771,12 @@ export function TimelinePanel({
     data,
     settled: !c.loading && c.error === null && resultMatchesConditions && c.savedView === null && !unresolvedEntity,
     sources: resultSources,
-    logsNotCollected,
+    logsNotCollected: logsNotCollectedWhy,
   }) : null
   // 一覧も空なら、一覧の「期間を広げる」（下の空の状態）があるので、案内にはボタンを重ねない
-  const listOffersWiden = data !== null && data.items.length === 0 && omittedMessages.length === 0 && !logsNotCollected
+  // 対象名と同じ表記の対応を使えないだけなら、期間を広げればほかの種別は見つかりうる（ログは増えない）
+  const widenFindsOthers = !logsNotCollected || (logsNotCollectedWhy === 'linkCheck' && resultSources.some((source) => source !== 'log'))
+  const listOffersWiden = data !== null && data.items.length === 0 && omittedMessages.length === 0 && widenFindsOthers
   const symptomEmptyClues: SymptomEmptyClues | null = symptomEmptyNotes && data ? {
     notes: symptomEmptyNotes.notes,
     widen: !c.canWidenBackward ? { kind: 'limit' } : listOffersWiden ? { kind: 'list' } : { kind: 'backward', onWiden: c.widenBackward },
@@ -1146,7 +1151,7 @@ export function TimelinePanel({
   // 種別を省いたときは、「N 件の出来事」が省いた種別を含まないことを添える（ライブ領域でも読み上げる）
   const omittedKinds = omittedKindLabels(data?.omitted_sources ?? [])
   const statusNotes = omittedKinds.length > 0 ? [`${omittedKinds.join('・')}は省いています`] : []
-  if (logsNotCollected) statusNotes.push('ログは対象名が無いため集計していません')
+  if (logsNotCollectedWhy) statusNotes.push(logScopeNote(logsNotCollectedWhy, 'status'))
   const addedConfigCount = data?.config_change_items_shown ?? 0
   if (addedConfigCount > 0) statusNotes.push(`ほかに構成変更 ${addedConfigCount} 行を一覧に足しています`)
   const statusNote = statusNotes.length > 0 ? `（${statusNotes.join('。')}）` : ''
@@ -1219,13 +1224,13 @@ export function TimelinePanel({
   const omittedResultsReason = '件数の上限を超えた種別があります。期間を短くするか、対象を絞ってください。'
   const logsNotCollectedPrefix = logsNotCollected ? 'ログは集計していません。' : ''
   const cluesEmptyReason = omittedMessages.length > 0 ? omittedResultsReason
-    : logsNotCollected ? 'この条件で表示できる手掛かりはありません。調査条件で対象を見直してください。'
+    : logsNotCollected ? `この条件で表示できる手掛かりはありません。調査条件で${logsNotCollectedWhy !== 'linkCheck' ? '対象' : widenFindsOthers ? '期間' : '種別'}を見直してください。`
       : data?.total_items === 0 ? 'この期間の出来事は 0 件です。調査条件で期間や対象を見直してください。'
         : 'この期間の出来事から表示できる手掛かりがありません。調査条件で期間や対象を見直してください。'
   // 期間を広げても取得できないときは、調査条件を見直せるようにする。
   const incompleteListReason = omittedMessages.length > 0
     ? 'この期間に、一覧へ表示できる出来事はありません。期間を短くするか、対象を絞ってください。'
-    : logsNotCollected ? 'この条件で一覧に表示できる出来事はありません。' : null
+    : widenFindsOthers ? null : 'この条件で一覧に表示できる出来事はありません。'
   const topEntity = data?.highlights.top_entities.find((entity) => entity.vcenter_id && entity.entity_moid)
   const topEntityVCenter = topEntity && (
     topEntity.vcenter_name || c.vcenters.find(({ id }) => id === topEntity.vcenter_id)?.name || topEntity.vcenter_id
@@ -1259,7 +1264,7 @@ export function TimelinePanel({
             出来事のマーカー
           </button>
         </>}
-        scopeNotice={logsNotCollected ? '対象名が無いため、エラーログは集計していません。' : undefined}
+        scopeNotice={logScopeNote(logsNotCollectedWhy, 'overview') ?? undefined}
         emptyNotice={!overviewHasCounts && resultExplanation(
           omittedMessages.length > 0 ? omittedResultsReason
             : logsNotCollected ? 'この条件で表示できる集計はありません。' : 'この期間に集計された出来事はありません。',
@@ -1421,7 +1426,9 @@ export function TimelinePanel({
             </>
           ) : (
             <>
-              <p className="table-empty">この期間に出来事はありません。</p>
+              <p className="table-empty">
+                {logsNotCollected ? `${logsNotCollectedPrefix}この期間に、読み込んだほかの種別の出来事はありません。` : 'この期間に出来事はありません。'}
+              </p>
               <button type="button" className="btn btn--gray" onClick={c.widen}>
                 期間を広げる
               </button>
@@ -1702,7 +1709,7 @@ export function TimelinePanel({
             onOpenTargetChanges={changesWithTarget ? () => goTo(targetSection.current) : undefined}
             includesLogs={resultSources.includes('log')}
             includesMetrics={resultSources.includes('metric')}
-            logsNotCollected={logsNotCollected}
+            logsNotCollected={logsNotCollectedWhy}
             hasCollectedSources={hasCollectedSources}
             showingSaved={c.savedView !== null}
             entityFiltered={c.savedView ? Boolean(c.conditions.entity.trim() || c.conditions.entityMoid) : Boolean(c.loadedRequest?.entity || c.loadedRequest?.entity_moid)}

@@ -231,6 +231,12 @@ function ItemRow({
                 <dd>関連する対象として含む（このイベントの主な対象ではありません）</dd>
               </>
             ) : null}
+            {item.ref.log_link_unused ? (
+              <>
+                <dt>ホストの対応</dt>
+                <dd>使えない状態のため、このログを対象のホストに数えていません（管理者の確かめ直しが必要です）</dd>
+              </>
+            ) : null}
             {item.kind === 'metric' || item.kind === 'log' ? null : (
               <>
                 <dt>スコア</dt>
