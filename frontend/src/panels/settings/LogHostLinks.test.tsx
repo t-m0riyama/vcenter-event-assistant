@@ -27,6 +27,8 @@ let list: LogHostList
 let requests: { method: string; url: string; body: unknown }[]
 /** 変更の要求への応答。既定は成功。 */
 let onChange: () => Promise<Response>
+/** 一覧の要求への応答。既定は `list`。 */
+let onRead: () => Promise<Response>
 
 const json = (data: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json', ...headers } })
@@ -38,19 +40,28 @@ beforeEach(() => {
   list = { settings_readable: true, unreadable_collectors: [], vcenters: [vcenter([row('192.0.2.1')])] }
   requests = []
   onChange = async () => new Response('{}', { status: 200 })
+  onRead = async () => json(list)
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
     const method = init.method ?? 'GET'
     requests.push({ method, url, body: init.body ? JSON.parse(String(init.body)) : undefined })
-    return method === 'GET' ? json(list) : onChange()
+    return method === 'GET' ? onRead() : onChange()
   }))
 })
 afterEach(() => vi.unstubAllGlobals())
 
-const tree = (generation = 1) => (
-  <TimeZoneProvider><LogHostLinks generation={generation} headingRef={{ current: null }} /></TimeZoneProvider>
+const tree = (generation = 1, active = true) => (
+  <TimeZoneProvider><LogHostLinks generation={generation} active={active} headingRef={{ current: null }} /></TimeZoneProvider>
 )
 const rowOf = async (host: string) => (await screen.findByText(host)).closest('li')!
 const hostSelect = () => screen.getByLabelText('結ぶ ESXi ホスト')
+const openEditor = async (host: string) =>
+  fireEvent.click(within(await rowOf(host)).getByRole('button', { name: /の対応を付け(る|替える)$/ }))
+async function reload() {
+  const before = gets()
+  fireEvent.click(screen.getByRole('button', { name: 'ログのホストの一覧を読み直す' }))
+  await waitFor(() => expect(gets()).toBe(before + 1))
+}
+const linked = (host: string, target = ESX1) => row(host, { link: link(host, target), link_status: 'ok' })
 async function choose(host: string, action: string, moid: string) {
   fireEvent.click(within(await rowOf(host)).getByRole('button', { name: `${host}（東京）の${action}` }))
   fireEvent.change(hostSelect(), { target: { value: moid } })
@@ -128,7 +139,7 @@ describe('ログのホストの対応', () => {
     ['unverified', '使用中（未確認あり）', '収集の設定を読めないため', true],
     ['host_missing', 'ホストが見つからない', '別のホストになったのなら付け替え', true],
     ['instance_changed', '確かめ直しが必要', '同じホストでも、付け直すと使えるようになります', true],
-    ['ambiguous', '接続先が重複', '収集の設定で、接続先の表記を分けるか、片方を外してください', false],
+    ['ambiguous', '接続先が重複', '外したほうの過去のログも、結んだホストのログとして扱います', false],
     ['vcenter_log', 'vCenter のログ', '対応を外してください', false],
   ] as const)('状態が %s の行に、起きていることとすることを出し、できる操作だけを出す', async (status, label, text, canLink) => {
     list.vcenters = [vcenter([row('log-1', {
@@ -256,9 +267,152 @@ describe('ログのホストの対応', () => {
   it('vCenter やホストの表記が無いときは、その旨を出す', async () => {
     list.vcenters = [vcenter([])]
     const { rerender } = render(tree(1))
-    expect(await screen.findByText(/この vCenter には、ログを集めているホストの表記がありません/)).toBeInTheDocument()
+    expect(await screen.findByText('対応を付けられる、ESXi のログのホストの表記がありません（vCenter のログには、対応を付けません）。')).toBeInTheDocument()
     list.vcenters = []
     rerender(tree(2))
     expect(await screen.findByText('vCenter が登録されていません。')).toBeInTheDocument()
+  })
+
+  it('ほかの行の対応を外しても、編集中の行と選択を残し、フォーカスは外した行へ戻す', async () => {
+    list.vcenters = [vcenter([row('a1'), linked('c1')])]
+    render(tree())
+    await openEditor('a1')
+    fireEvent.change(hostSelect(), { target: { value: 'host-2' } })
+    const remove = screen.getByRole('button', { name: 'c1（東京）の対応を外す' })
+    remove.focus()
+    fireEvent.click(remove)
+    list.vcenters = [vcenter([row('a1'), row('c1')])]
+    await answerConfirm('対応を外す')
+    await screen.findByText('対応を外しました。')
+    expect(hostSelect()).toHaveValue('host-2')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'c1（東京）の対応を付ける' })).toHaveFocus())
+  })
+
+  it.each([
+    ['成功の知らせは、読み直した一覧と食い違いうるので消す', async () => new Response(null, { status: 204 }), '対応を外しました。', 0],
+    ['失敗の知らせは残す', async () => { throw new TypeError('Failed to fetch') }, /操作が反映されたかはわかりません/, 1],
+  ] as const)('手で読み直すと、%s', async (_label, answer, text, left) => {
+    onChange = answer
+    list.vcenters = [vcenter([linked('b1')])]
+    render(tree())
+    fireEvent.click(await screen.findByRole('button', { name: 'b1（東京）の対応を外す' }))
+    await answerConfirm('対応を外す')
+    await screen.findByText(text)
+    list.vcenters = [vcenter([linked('b1', ESX2)])]
+    await reload()
+    await screen.findByText('結んだホスト: esx02.example.net（host-2）')
+    expect(screen.queryAllByText(text)).toHaveLength(left)
+  })
+
+  it.each([
+    ['一覧から消えた', []],
+    ['接続先が重なった', [row('a1', { ambiguous: true })]],
+    ['vCenter のログになった', [row('a1', { link: link('a1'), link_status: 'vcenter_log' })]],
+  ])('編集中の行が、読み直しで%sら編集欄を閉じ、元に戻っても勝手に開かない', async (_label, changed) => {
+    list.vcenters = [vcenter([row('a1'), row('z9')])]
+    render(tree())
+    await openEditor('a1')
+    list.vcenters = [vcenter([...changed, row('z9')])]
+    await reload()
+    await waitFor(() => expect(screen.queryByLabelText('結ぶ ESXi ホスト')).toBeNull())
+    list.vcenters = [vcenter([row('a1'), row('z9')])]
+    await reload()
+    expect(await screen.findByRole('button', { name: 'a1（東京）の対応を付ける' })).toBeInTheDocument()
+    expect(screen.queryByLabelText('結ぶ ESXi ホスト')).toBeNull()
+  })
+
+  it('一覧を出せなくなったら編集欄を閉じ、再試行で戻っても勝手に開かない', async () => {
+    const { rerender } = render(tree(1))
+    await openEditor('192.0.2.1')
+    onRead = async () => json({}, 503)
+    rerender(tree(2))
+    const retry = await screen.findByRole('button', { name: 'ログのホストの一覧を再試行' })
+    onRead = async () => json(list)
+    fireEvent.click(retry)
+    await rowOf('192.0.2.1')
+    expect(screen.queryByLabelText('結ぶ ESXi ホスト')).toBeNull()
+  })
+
+  it('選んだホストがインベントリから消えたら、選んでいないことにする', async () => {
+    render(tree())
+    await openEditor('192.0.2.1')
+    fireEvent.change(hostSelect(), { target: { value: 'host-2' } })
+    expect(screen.getByRole('button', { name: '内容を確かめる' })).toBeEnabled()
+    list.vcenters = [vcenter([row('192.0.2.1')], { inventory_hosts: [ESX1] })]
+    await reload()
+    await waitFor(() => expect(screen.getByRole('button', { name: '内容を確かめる' })).toBeDisabled())
+    expect(hostSelect()).toHaveValue('')
+  })
+
+  it('変更の前に始まった取得には合流せず、変更の後の一覧を出す', async () => {
+    list.vcenters = [vcenter([linked('b1')])]
+    const { rerender } = render(tree(1, true))
+    const remove = await screen.findByRole('button', { name: 'b1（東京）の対応を外す' })
+    const old = json(list)
+    let answerOld!: () => void
+    onRead = () => new Promise((resolve) => { answerOld = () => resolve(old) })
+    rerender(tree(1, false))
+    rerender(tree(1, true))
+    await waitFor(() => expect(gets()).toBe(2))
+    onRead = async () => json({ ...list, vcenters: [vcenter([row('b1')])] })
+    fireEvent.click(remove)
+    await answerConfirm('対応を外す')
+    // 変更の前の応答は、後から届いても使わない。
+    await waitFor(() => expect(changes()).toHaveLength(1))
+    answerOld()
+    await screen.findByText('対応を外しました。')
+    expect(await rowOf('b1')).toHaveTextContent('対応なし')
+    expect(gets()).toBe(3)
+  })
+
+  it('画面が隠れたら確認を取りやめ、表示に戻ったら一覧を取り直す', async () => {
+    list.vcenters = [vcenter([linked('b1')])]
+    const { rerender } = render(tree(1, true))
+    fireEvent.click(await screen.findByRole('button', { name: 'b1（東京）の対応を外す' }))
+    await screen.findByRole('alertdialog')
+    rerender(tree(1, false))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(changes()).toEqual([])
+    list.vcenters = [vcenter([linked('b1', ESX2)])]
+    rerender(tree(1, true))
+    expect(await screen.findByText('結んだホスト: esx02.example.net（host-2）')).toBeInTheDocument()
+  })
+
+  it('「やめる」で閉じると、開いたボタンへフォーカスを戻す', async () => {
+    render(tree())
+    await openEditor('192.0.2.1')
+    fireEvent.click(screen.getByRole('button', { name: 'やめる' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '192.0.2.1（東京）の対応を付ける' })).toHaveFocus())
+  })
+
+  it('応答を待つ間に利用者が別の場所へ移っていたら、フォーカスを奪わない', async () => {
+    let answer!: (response: Response) => void
+    onChange = () => new Promise((resolve) => { answer = resolve })
+    render(<>{tree()}<input aria-label="別の欄" /></>)
+    await choose('192.0.2.1', '対応を付ける', 'host-1')
+    await answerConfirm('対応を付ける')
+    await waitFor(() => expect(changes()).toHaveLength(1))
+    screen.getByLabelText('別の欄').focus()
+    answer(json({}))
+    await screen.findByText('対応を付けました。')
+    await waitFor(() => expect(screen.getByRole('button', { name: '192.0.2.1（東京）の対応を付ける' })).toBeEnabled())
+    expect(screen.getByLabelText('別の欄')).toHaveFocus()
+  })
+
+  it('表記のほかの項目が断られたときは、表記のせいにしない', async () => {
+    onChange = async () => json({ detail: [{ type: 'value_error', loc: ['body', 'host_moid'], msg: 'Value error, 制御文字は使えません' }] }, 422)
+    render(tree())
+    await choose('192.0.2.1', '対応を付ける', 'host-1')
+    await answerConfirm('対応を付ける')
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('制御文字は使えません')
+    expect(alert).not.toHaveTextContent('この表記には対応を付けられません')
+  })
+
+  it('同期済みでも ESXi ホストが無い vCenter では、その理由を出す', async () => {
+    list.vcenters = [vcenter([row('192.0.2.1')], { inventory_hosts: [] })]
+    render(tree())
+    expect(await screen.findByText('インベントリに ESXi ホストが無いため、対応を付けられません。')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /の対応を付ける$/ })).toBeNull()
   })
 })

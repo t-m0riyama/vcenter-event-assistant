@@ -84,14 +84,24 @@ export function LogHostLinks({ generation, active = true, headingRef }: {
 
   const list = useListLoad(
     { key: `generation:${generation}`, fetch: fetchLogHosts },
-    { onData: setData, onClear: () => setData(null) },
+    {
+      onData: (fresh) => {
+        setData(fresh)
+        // 編集できなくなった行の欄は閉じる。残すと、次の読み直しで行が戻ったときに勝手に開き、フォーカスも移る。
+        setEditing((key) => fresh.vcenters.some((vcenter) =>
+          vcenter.hosts.some((row) => rowKey(vcenter, row) === key && canLink(vcenter, row))) ? key : null)
+        // 成功の知らせは、読み直した一覧と食い違いうる。反映されたか分からない失敗の知らせは、確かめ終わるまで残す。
+        setFeedback((current) => current?.failed ? current : null)
+      },
+      onClear: () => { setData(null); setEditing(null) },
+    },
   )
   const { load } = list
   // 隠れている間に、インベントリの同期や収集の設定が進んでいることがある。
   useEffect(() => { if (active) void load({ background: true }) }, [active, load])
 
   useEffect(() => {
-    if (busy || editing !== null || returnTo.current === null) return
+    if (busy || returnTo.current === null || editing === returnTo.current) return
     const key = returnTo.current
     returnTo.current = null
     // 利用者が別の場所へ移っていたら、奪わない。
@@ -118,7 +128,8 @@ export function LogHostLinks({ generation, active = true, headingRef }: {
     }
     // 失敗しても読み直す。ほかの操作で変わっていたり、応答が届かなくても反映されていたりするため。
     await load({ background: true, force: true })
-    setEditing(null)
+    // ほかの行で選んでいる途中のホストは残す。
+    setEditing((current) => current === key ? null : current)
     setFeedback({ key, name: rowName(vcenter, row), ...result })
     pending.current = false
     setBusy(false)
@@ -193,7 +204,7 @@ export function LogHostLinks({ generation, active = true, headingRef }: {
           <p>候補: {row.candidates.map(candidateText).join(' ／ ')}</p>
         )}
         {feedback?.key === key && <p role={feedback.failed ? 'alert' : 'status'} className={feedback.failed ? 'error-banner' : undefined}>{feedback.text}</p>}
-        {editing === key && linkable ? (
+        {editing === key ? (
           <LinkEditor
             vcenter={vcenter} row={row} disabled={disabled}
             onSubmit={(moid) => void save(vcenter, row, moid)}
@@ -252,7 +263,7 @@ export function LogHostLinks({ generation, active = true, headingRef }: {
             )}
             {vcenter.hosts.length > 0
               ? <ul className="settings-list">{vcenter.hosts.map((row) => renderRow(vcenter, row))}</ul>
-              : <p className="hint">この vCenter には、ログを集めているホストの表記がありません。</p>}
+              : <p className="hint">対応を付けられる、ESXi のログのホストの表記がありません（vCenter のログには、対応を付けません）。</p>}
             {vcenter.hosts_total > vcenter.hosts.length && (
               <p className="hint">
                 全 {vcenter.hosts_total} 件のうち {vcenter.hosts.length} 件を表示しています。過去のログにだけある表記のうち、

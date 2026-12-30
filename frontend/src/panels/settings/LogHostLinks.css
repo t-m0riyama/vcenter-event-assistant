@@ -1,5 +1,7 @@
+/* 表記・ホスト名・vCenter 名は長いことがある。行の外の知らせと確認のダイアログ（この中に描く）でも折り返す。 */
 .log-host-links {
   margin-top: var(--spacing-6);
+  overflow-wrap: anywhere;
 }
 
 /* 固定の上のタブの裏に、移った先の見出しが隠れないようにする。 */
@@ -10,7 +12,6 @@
 .log-host-links__row {
   padding: var(--spacing-3);
   background: var(--color-background-elevated);
-  overflow-wrap: anywhere;
 }
 
 .log-host-links__row p {
@@ -27,7 +28,6 @@
   border-radius: var(--radius-control);
   background: var(--color-warning-surface);
   color: var(--color-warning-text);
-  overflow-wrap: anywhere;
 }
 
 .log-host-links__editor {
@@ -53,7 +53,6 @@
 
 .log-host-links__summary {
   margin: 0 0 var(--spacing-3);
-  overflow-wrap: anywhere;
 }
 
 .log-host-links__summary dt {

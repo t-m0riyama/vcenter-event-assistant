@@ -18,12 +18,15 @@ const collector = {
 }
 const heading = () => screen.findByRole('heading', { name: 'ログのホストの対応' })
 
+let vcenters: unknown[] = []
+
 function renderPanel({ management = false, admin = true, collectorsStatus = 200 } = {}) {
   let generation = 0
+  const onError = vi.fn()
   const urls: string[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     urls.push(url)
-    if (url === '/api/log-hosts') return Response.json({ settings_readable: true, unreadable_collectors: [], vcenters: [] })
+    if (url === '/api/log-hosts') return Response.json({ settings_readable: true, unreadable_collectors: [], vcenters })
     if (url === '/api/plugins/installed') {
       return Response.json({ management_enabled: true, index_install_enabled: false, plugins: [] })
     }
@@ -33,16 +36,36 @@ function renderPanel({ management = false, admin = true, collectorsStatus = 200 
       { status: collectorsStatus },
     )
   }))
-  render(
+  const tree = (active: boolean) => (
     <AuthContext.Provider value={{ me: AUTH_DISABLED_ME, hasRole: () => admin, logout: async () => {}, refresh: async () => {} }}>
-      <TimeZoneProvider><PluginsPanel onError={vi.fn()} /></TimeZoneProvider>
-    </AuthContext.Provider>,
+      <TimeZoneProvider><PluginsPanel onError={onError} active={active} /></TimeZoneProvider>
+    </AuthContext.Provider>
   )
-  return () => urls.filter((url) => url === '/api/log-hosts').length
+  const { rerender } = render(tree(true))
+  return Object.assign(() => urls.filter((url) => url === '/api/log-hosts').length, { hide: () => rerender(tree(false)) })
 }
 
 describe('プラグインの設定の、ログのホストの対応の区画', () => {
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => {
+    vcenters = []
+    vi.unstubAllGlobals()
+  })
+
+  it('画面が隠れたら、区画の確認も取りやめる', async () => {
+    const host = { host_moid: 'host-1', host_name: 'esx01' }
+    vcenters = [{
+      vcenter_id: 'vc', vcenter_name: '東京', inventory_synced: true, inventory_hosts: [host], hosts_total: 1,
+      hosts: [{
+        host: 'b1', link: { id: 'l', revision: 'r', vcenter_id: 'vc', host: 'b1', ...host }, link_status: 'ok',
+        ambiguous: false, candidates: [],
+      }],
+    }]
+    const panel = renderPanel()
+    fireEvent.click(await screen.findByRole('button', { name: 'b1（東京）の対応を外す' }))
+    await screen.findByRole('alertdialog')
+    panel.hide()
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+  })
 
   it('プラグイン管理が無効でも、admin には出す', async () => {
     const reads = renderPanel()

@@ -41,7 +41,8 @@ const STATUS_TEXT: Record<LogHostLinkStatus, StatusText> = {
   },
   ambiguous: {
     label: '接続先が重複', tone: 'danger',
-    text: `${AMBIGUOUS_TEXT}対応を使っていません。${HIDDEN_NOTE}${AMBIGUOUS_FIX}`,
+    text: `${AMBIGUOUS_TEXT}対応を使っていません。${HIDDEN_NOTE}${AMBIGUOUS_FIX}`
+      + '片方を外すと対応をまた使い、外したほうの過去のログも、結んだホストのログとして扱います。',
   },
   vcenter_log: {
     label: 'vCenter のログ', tone: 'danger',
@@ -52,7 +53,8 @@ const STATUS_TEXT: Record<LogHostLinkStatus, StatusText> = {
 export function statusText(row: LogHost, inventorySynced: boolean): StatusText {
   if (row.link_status === null) {
     return row.ambiguous
-      ? { label: '接続先が重複', tone: 'danger', text: `${AMBIGUOUS_TEXT}対応を付けられません。${AMBIGUOUS_FIX}` }
+      ? { label: '接続先が重複', tone: 'danger', text: `${AMBIGUOUS_TEXT}対応を付けられません。${AMBIGUOUS_FIX}`
+        + '片方を外してから対応を付けると、外したほうの過去のログも、結んだホストのログとして扱います。' }
       : { label: '対応なし', text: '' }
   }
   if (row.link_status === 'host_missing' && !inventorySynced) {
