@@ -7,9 +7,10 @@ from .severity import MARKED_KINDS, marked_kind_severity, read_mark
 
 STAMP = re.compile(rb"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)?")
 LEVEL = re.compile(r"\b(panic|critical|error|warning|warn|info|debug|verbose)\b", re.I)
-# Joining marked continuations must not build a record larger than a stream's share of the
-# read and response budgets, or collection would fail on it forever. Keep this a constant:
-# the split point must not depend on how many streams are configured.
+# For vobd and fdm, joining lines must not build a record larger than a stream's share of
+# the read and response budgets (JSON may take 6 bytes for each undecodable byte), or
+# collection would fail on it forever. Keep this a constant: the split point must not
+# depend on how many streams are configured.
 MAX_JOINED_BYTES = 16 * 1024
 
 
@@ -31,7 +32,8 @@ def records(data: bytes, start: int, *, eof: bool, kind: str | None = None):
     A timestamp-looking line starts a record even when its timestamp is invalid.
     Unterminated lines remain unread; immutable rotated files may finish at EOF.
     For vobd and fdm, a line marked with "+" joins the record before it although it has
-    its own timestamp. Without a record before it, it starts one like any other line.
+    its own timestamp, if that record starts with the same mark. Otherwise it may belong
+    to another program, so it starts a record and keeps its own severity.
     """
     lines = data.splitlines(keepends=True)
     if lines and not lines[-1].endswith(b"\n") and not eof:
@@ -40,13 +42,13 @@ def records(data: bytes, start: int, *, eof: bool, kind: str | None = None):
     position = start
     begin = start
     for line in lines:
-        starts_record = bool(STAMP.match(line)) and not (
-            pending
-            and kind in MARKED_KINDS
-            and _mark(line)[1]
-            and position + len(line) - begin <= MAX_JOINED_BYTES
-        )
-        if pending and starts_record:
+        stamped = bool(STAMP.match(line))
+        joins = not stamped
+        if pending and kind in MARKED_KINDS:
+            mark, continued = _mark(line)
+            joins = joins or (continued and mark == _mark(pending[0])[0])
+            joins = joins and position + len(line) - begin <= MAX_JOINED_BYTES
+        if pending and not joins:
             yield _record(begin, position, b"".join(pending), kind)
             pending = []
         if not pending:
@@ -54,7 +56,7 @@ def records(data: bytes, start: int, *, eof: bool, kind: str | None = None):
         pending.append(line)
         position += len(line)
         # Unknown standalone lines can be saved immediately.
-        if len(pending) == 1 and not starts_record:
+        if len(pending) == 1 and not stamped:
             yield _record(begin, position, b"".join(pending), kind)
             pending = []
     if pending and eof:

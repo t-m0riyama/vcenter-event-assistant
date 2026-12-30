@@ -1,14 +1,17 @@
 """vobd と fdm の重大度と 1 件の区切り。行の見本は fixtures/esxi_log_lines.json だけに書く。"""
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+import vea_remote_log_collector as module
 from vea_remote_log_collector import RemoteLogCollector
-from vea_remote_log_collector import parser
+from vea_remote_log_collector import parser, severity
 from vea_remote_log_collector.config import PRESETS
 from vea_remote_log_collector.parser import records
 from vea_remote_log_collector.transport import RemoteFile
@@ -24,7 +27,11 @@ A = b"2026-12-01T01:00:00Z Er(163) a\n"
 A2 = b"2026-12-01T01:00:01Z Er(163)+ a2\n"
 A3 = b"2026-12-01T01:00:02Z Er(163)+ a3\n"
 B = b"2026-12-01T01:01:00Z In(166) b\n"
+B2 = b"2026-12-01T01:01:01Z In(166)+ b2\n"
 C = b"2026-12-01T01:02:00Z In(166) c\n"
+C2 = b"2026-12-01T01:02:01Z In(166)+ c2\n"
+# 接続先 11 台で 5 種を集めるときの、1 種あたりの読み取りと送信の枠。
+STREAMS = 11 * 5
 
 
 def by_id(sample):
@@ -98,6 +105,19 @@ def test_mark_is_read_only_after_a_timestamp():
     assert parse(b" Er(163) x\n", "vobd")[0][3:] == (None, "info")
 
 
+def test_vob_id_search_is_linear_in_the_line_length():
+    """閉じ括弧の無い ID が繰り返す行で、試す範囲の合計が行の長さを超えない。"""
+    body, closed, _ = severity._VOB_ID.pattern.rpartition(r")\]")
+    assert closed
+    attempt = re.compile(body + ")")
+    for unit in ("[esx.a", "[vob.a", "["):
+        for count in (100, 1000):
+            line = unit * count
+            assert severity._VOB_ID.search(line) is None
+            tried = sum(len(m[0]) for i in range(len(line)) if (m := attempt.match(line, i)))
+            assert tried <= len(line)
+
+
 # --- 続きの行の印（+） ----------------------------------------------------------------------------
 
 
@@ -121,6 +141,18 @@ def test_unknown_mark_does_not_continue_a_record():
     assert texts(parse(A + other, "fdm")) == [text(A), text(other)]
 
 
+def test_continuation_of_another_submission_stays_apart():
+    first = sample_raw("fdm-mark-in") + b"\n"
+    other = sample_raw("fdm-continuation-alone") + b"\n"
+    rows = parse(first + other + A3, "fdm")
+    assert [(row[2], row[4]) for row in rows] == [(text(first), "info"), (text(other, A3), "error")]
+
+
+def test_marks_of_the_same_severity_do_not_join_each_other():
+    lines = A.replace(b"Er", b"Em"), A2.replace(b"Er", b"Al")
+    assert texts(parse(b"".join(lines), "fdm")) == [text(line) for line in lines]
+
+
 def test_joined_record_is_split_at_the_size_limit_without_loss(monkeypatch):
     monkeypatch.setattr(parser, "MAX_JOINED_BYTES", len(A + A2))
     rows = parse(A + A2 + A3 + A2 + A3 + B, "fdm")
@@ -142,13 +174,13 @@ class Reader:
         self.content = {}
         self.write(self.active, "inode-1", data)
 
-    def write(self, path, identity, data):
-        self.clock += 1
+    def write(self, path, identity, data, *, tick=1):
+        self.clock += tick
         self.content[path] = (identity, data, self.clock)
 
-    def append(self, data):
+    def append(self, data, *, tick=1):
         identity, old, _ = self.content[self.active]
-        self.write(self.active, identity, old + data)
+        self.write(self.active, identity, old + data, tick=tick)
 
     def rotate(self, data):
         self.content[self.archive] = self.content.pop(self.active)
@@ -174,10 +206,10 @@ class Collection:
         self.reader = Reader(kind, data)
         self.state = None
 
-    async def collect(self, allowance=1024 * 1024):
+    async def collect(self, allowance=1024 * 1024, wire=None):
         state = json.loads(json.dumps(self.state))
         rows, self.state = await RemoteLogCollector()._stream(
-            self.reader, SOURCE, self.kind, state, allowance, NOW, None
+            self.reader, SOURCE, self.kind, state, allowance, NOW, wire
         )
         return [row.message for row in rows]
 
@@ -211,22 +243,31 @@ async def test_vobd_last_record_waits_while_the_file_changes():
     assert await log.collect() == [text(A, A2)]
 
 
+async def test_vobd_last_record_waits_when_only_the_size_changes():
+    """更新の時刻は秒の単位なので、同じ秒の追記では大きさだけが変わる。"""
+    log = Collection("vobd", A)
+    assert await log.collect() == []
+    log.reader.append(A2, tick=0)
+    assert await log.collect() == []
+    assert await log.collect() == [text(A, A2)]
+
+
 async def test_vobd_unterminated_last_line_is_not_saved():
-    log = Collection("vobd", A + B + A2.rstrip(b"\n"))
+    log = Collection("vobd", A + B + B2.rstrip(b"\n"))
     assert await log.collect() == [text(A)]
     # 書きかけの行の前にある B も、終わりが分からないので保留する。
     assert await log.collect() == []
     log.reader.append(b"\n")
     assert await log.collect() == []
-    assert await log.collect() == [text(B, A2)]
+    assert await log.collect() == [text(B, B2)]
 
 
 async def test_vobd_record_at_a_budget_cut_is_not_finalized():
-    log = Collection("vobd", A + B + C + A2)
+    log = Collection("vobd", A + B + C + C2)
     assert await log.collect(len(A + B)) == [text(A)]
-    # ファイルは変わっていないが、C の直後で割り当てを使い切る。続きの A2 をまだ見ていない。
+    # ファイルは変わっていないが、C の直後で割り当てを使い切る。続きの C2 をまだ見ていない。
     assert await log.collect(len(B + C)) == [text(B)]
-    assert await log.collect() == [text(C, A2)]
+    assert await log.collect() == [text(C, C2)]
     assert await log.collect() == []
 
 
@@ -253,19 +294,32 @@ async def test_long_marked_submission_does_not_exceed_the_read_budget():
     assert all(len(message) <= parser.MAX_JOINED_BYTES for message in messages)
 
 
-async def test_bootstrap_inside_a_marked_submission_keeps_its_tail(monkeypatch):
-    import vea_remote_log_collector as module
+@pytest.mark.parametrize("kind", NEW_KINDS)
+@pytest.mark.parametrize(
+    "tail",
+    [
+        (b"2026-12-01T01:00:01Z Er(163)+ " + b"\xff" * 990 + b"\n") * 200,
+        (b"2026-12-01T01:00:01Z Er(163)+ " + b"x" * 970 + b"\n") * 15 + (b" " + b"y" * 1000 + b"\n") * 63,
+        (b" " + b"y" * 1000 + b"\n") * 100,
+    ],
+    ids=["undecodable-continuations", "untimed-lines-after-continuations", "untimed-lines"],
+)
+async def test_long_submission_passes_the_real_budgets_without_loss(kind, tail):
+    allowance = module.MAX_READ_BYTES // STREAMS
+    wire = (module.MAX_BATCH_BYTES - 1024 * 1024) // STREAMS
+    log = Collection(kind, A + tail + B)
+    messages = [message for _ in range(20) for message in await log.collect(allowance, wire)]
+    expected = A + tail + (B if kind == "vobd" else b"")
+    assert "\n".join(messages) == expected.decode(errors="replace").rstrip("\n")
 
+
+async def test_bootstrap_inside_a_marked_submission_keeps_its_tail(monkeypatch):
     monkeypatch.setattr(module, "BOOTSTRAP_BYTES", len(A2 + A3 + B) + 5)
     log = Collection("fdm", A + A2 + A2 + A3 + B)
     assert await log.collect() == [text(A2, A3)]
 
 
 async def test_preview_uses_the_kind(monkeypatch):
-    from contextlib import asynccontextmanager
-
-    import vea_remote_log_collector as module
-
     data = A + A2 + B
 
     class PreviewReader:

@@ -23,21 +23,24 @@ _ORDER = ("debug", "info", "warning", "error", "critical")
 # Follows the timestamp: "Er(163)", "Db(5)", "Wa()" or "Er", then "+" on each later
 # line of a multi-line submission.
 _MARK = re.compile(rb"[ \t]+([A-Z][a-z])(?:\(\d*\))?(\+?)(?=\s|$)")
-_VOB_ID = re.compile(r"\[((?:esx|vob)\.[^\]\s]+)\]")
+# Excluding "[" keeps the search linear: an attempt never runs past the next possible start.
+_VOB_ID = re.compile(r"\[((?:esx|vob)\.[^\[\]\s]+)\]")
 
 
 def read_mark(after_timestamp: bytes) -> tuple[str | None, bool]:
-    """Return (severity, is_continuation). An unknown mark counts as no mark."""
+    """Return (a key of MARKS, is_continuation). An unknown mark counts as no mark."""
     match = _MARK.match(after_timestamp)
-    severity = MARKS.get(match[1].decode()) if match else None
-    return severity, bool(match and severity and match[2])
+    if not match or match[1].decode() not in MARKS:
+        return None, False
+    return match[1].decode(), bool(match[2])
 
 
 def marked_kind_severity(kind: str, line: str, mark: str | None, word: str | None) -> str | None:
     """Decide from the first line, its mark, and the severity word used as fdm's fallback."""
+    marked = MARKS[mark] if mark else None
     if kind == "fdm":
-        return mark or word
-    severity = mark or "info"
+        return marked or word
+    severity = marked or "info"
     vob_id = _VOB_ID.search(line)
     if vob_id and vob_id[1].startswith("esx.problem."):
         # The mark of a problem line may be as low as "In".
