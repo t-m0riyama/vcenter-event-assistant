@@ -106,8 +106,9 @@ preview with the real lines.
 - First enable reads the last 1 MiB of each **current** file, dropping a partial
   initial record and its continuation lines. Historical rotations are skipped. Following runs read differences.
 - At most 4 MiB of log data per vCenter per run, shared fairly across the selected
-  streams (a run that leaves data unread sets `truncated` in the run history), with at most two concurrent SSH connections. Metadata and consistency probes
-  add small transfers. At most 64 files per stream are inspected.
+  streams, with at most two concurrent SSH connections. A run that leaves data unread
+  sets `truncated` in the run history. Metadata and consistency probes add small
+  transfers. At most 64 files per stream are inspected.
 - Each SSH command allows up to 16 KiB of stderr. Stdout is limited to the
   requested byte count for range reads and 16 KiB for other commands, including
   shell probes. The SSH receive window is 64 KiB. The 8-second command deadline
