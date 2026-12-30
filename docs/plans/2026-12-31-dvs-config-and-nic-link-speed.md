@@ -176,7 +176,7 @@ vCenter が 1,000 行より小さく区切ることがあるかは**未確認**�
 - 時間の上限は、0.1T（既定 30 秒）と、0.95T までの残りを残りの読み取りの数で割った時間の、短い方。段 2 が 0.8T を使い切った回は、残りが 5 つなら 0.03T（9 秒）になる。ページの間で打ち切る。
 - 送らない環境では、読み取りの数に ① を数えない。センサーなどの取り分は今と同じである。
 - 打ち切った回は、① の全体を「読めなかった」とする。途中までの観測を使うと、見えなかった DVPG の行を消してしまうためである。
-- 大きさの見当: 項目を埋めた `defaultPortConfig` を直列化すると 2.7 KB だった（手で作った値で、実機の値ではない）。DVPG 1 つを 3 KB と**仮定**すると、1,000 で 3 MB、5,000 で 15 MB。実機の段 2 は約 265 KB を 0.06〜0.08 秒で読んだ（`docs/plans/2026-11-26-config-snapshots.md:92`）。同じ速さなら 5,000 で 3〜5 秒になる。**どれも実機で測った値ではない。** B で測り、上限に収まらなければ、D1b の前に読み方を決め直す。
+- 大きさの見当: 項目を埋めた `defaultPortConfig` を直列化すると 2.7 KB だった（手で作った値で、実機の値ではない）。DVPG 1 つを 3 KB と**仮定**すると、1,000 で 3 MB、5,000 で 15 MB。実機の段 2 は約 265 KB を 0.06〜0.08 秒で読んだ（`docs/plans/2026-11-26-config-snapshots.md:92`）。同じ速さなら 5,000 で 3〜5 秒になる。**DVPG の大きさと時間は、実機で測った値ではない。** B で測り、上限に収まらなければ、D1b の前に読み方を決め直す。
 
 `configVersion` を先に読み、変わった DVPG だけを読む方法は採らない。往復が増え、`configVersion` が必ず変わるかも未確認のためである。
 
@@ -189,7 +189,7 @@ vCenter が 1,000 行より小さく区切ることがあるかは**未確認**�
 | パスの拒否、権限の不足など、vCenter が返した失敗 | `vmodl.query.InvalidProperty`、そのほかの `vmodl.MethodFault` | 失敗 | 無い |
 | 時間の上限での打ち切り | `DvsReadTimeout`（新設） | 失敗 | 無い |
 | 値の形が想定と違う | `TypeError`・`ValueError`・`AttributeError` | 失敗 | 無い |
-| 接続が切れた、応答が途中で壊れた、セッションが無効 | `OSError`（`TimeoutError`・`ssl.SSLError` を含む）、`http.client.HTTPException`、`vim.fault.NotAuthenticated` | 失敗 | 後ろの時刻の読み取りも、自分の接続の失敗として記録する見込み |
+| 接続が切れた、応答が途中で壊れた、セッションが無効 | `OSError`（`TimeoutError`・`ssl.SSLError` を含む）、`http.client.HTTPException`、`xml.parsers.expat.ExpatError`、`vim.fault.NotAuthenticated` | 失敗 | 後ろの時刻の読み取りも、自分の接続の失敗として記録する見込み |
 | **1 ページの応答が返らない** | 待つ側の期限が先に来て `DvsReadTimeout` | 失敗 | **時刻の読み取りが時間を失い、前回の値のまま警告が残る。** 状態の保存は期限（T）まで待つ。構成・センサー・証明書の値は保存される |
 | 関係の読み取りが失敗した | 関係の失敗と同じ | 記録が 1 度でもあれば失敗、無ければ何も書かない | 今と同じ |
 
@@ -200,7 +200,7 @@ vCenter が 1,000 行より小さく区切ることがあるかは**未確認**�
 
 **行を消す規則**
 
-- 保存済みの行がある種類（DVS か DVPG）が、読めた回に 1 つも返らなければ、**1 回目は行を残して失敗とし**、「前回あった分散スイッチが 1 つも返りませんでした」と残す。2 回続いたら消す。マウントの記録の `mount_empty_held` と同じ考え方である（`services/storage_mounts.py:187-191`）。
+- 保存済みの行がある種類（DVS か DVPG）が、読めた回に 1 つも返らなければ、**1 回目は行を残して失敗とし**、「前回あった分散スイッチが 1 つも返りませんでした」と残す。2 回続いたら消し、消した件数を `config_dvs_last_warning` に残す。マウントの記録の `mount_empty_held` と同じ考え方である（`services/storage_mounts.py:187-191`）。
 - 一部だけが無いときは、関係の観測にも ① にも無い DVPG と、① に無い DVS の行を消す（ほかの対象と同じ）。差分は作らない。
 - 最後の DVS が消えた環境では、行が消えた次の回から要求を送らなくなる。
 
@@ -286,23 +286,25 @@ vCenter が 1,000 行より小さく区切ることがあるかは**未確認**�
 
 **差分の API（`GET /api/inventory/config-diffs`）**
 
+対象の種類と名前は、関係の記録、`inventory_config_states`、最新の差分の順に引く。今は関係の記録と最新の差分しか見ない（`services/inventory_config_diffs.py:230-245`）ので、DVS は、記録中でも差分が 0 件なら種類が分からない。
+
 | 対象の種類 | `status`・`first_success_at`・`recorded_since`・`last_success_at` の元 |
 |---|---|
-| DVS・DVPG | ① の列。`INVENTORY_CONFIG_ENABLED` か `INVENTORY_CONFIG_DVS_ENABLED` が無効なら `disabled` |
+| DVS・DVPG | ① の列。今の 3 つの設定（`SCHEDULER_ENABLED`・`INVENTORY_SYNC_ENABLED`・`INVENTORY_CONFIG_ENABLED`）と `INVENTORY_CONFIG_DVS_ENABLED` のどれかが無効か、vCenter の接続が無効なら `disabled` |
 | ホスト・VM・クラスタ | 今と同じ。D2 で、ホストにだけ `dvs_uplinks`（状態・始まり・最後の成功・最後の失敗）を添える |
 | 分からない（`entity_type` が null） | 今と同じ |
 
-`status` の 3 つの値は変えず、項目を 3 つ足す: `source`（`config` か `dvs`）、`disabled_by`（無効にしている設定）、`last_failure_at`。最後の失敗が最後の成功より新しければ「前回の値のまま」である。
+`status` の 3 つの値は変えず、項目を 3 つ足す: `source`（`config` か `dvs`）、`disabled_by`（無効にしている設定の名前。接続なら `vcenter`）、`last_failure_at`。最後の失敗が最後の成功より新しければ「前回の値のまま」である。接続を無効にした vCenter を `disabled` にするのは、状態の記録と同じ（`services/entity_state_views.py` の `_recording`）。ホスト・VM・クラスタの判定は変えない。
 
 | DVPG・DVS の状態 | 画面の文（0 件でも、件数があっても出す） |
 |---|---|
-| ① が無効 | 分散スイッチの記録は無効です（`INVENTORY_CONFIG_DVS_ENABLED`） |
+| ① が無効 | 分散スイッチの記録は無効です（〔`disabled_by` の設定名〕）。接続が無効なら「vCenter の接続が無効のため、記録していません」 |
 | 一度も読めていない | まだ分散スイッチの構成を読み取っていません（失敗が続いているときも同じ）。設定の vCenter 一覧への案内を添える（今の作り） |
 | 失敗中（前回の値のまま） | 分散スイッチの構成を読めていません。最後に読めたのは〔時刻〕です |
 | 記録中で、0 件 | この期間に観測した構成の差分はありません。期間が記録の始まりより前にかかれば「記録は〔時刻〕から」（今の作り） |
 
 - **失敗中は、0 件でも「差分はありません」と出さない。** 最後に読めた時刻より後のことは分からないためである。
-- **種類が分からない対象で 0 件のときも、「差分はありません」と出さない。** 「この対象の種類が分からないため、記録しているかを言えません」とする。DVS は関係の記録に無いので、① を 1 度も読めていないと種類が分からない（1.3）。
+- **種類が分からない対象で 0 件のときも、「差分はありません」と出さない。** 「この対象の種類が分からないため、記録しているかを言えません」とする。DVS は関係の記録に無いので、① を 1 度も読めていないと種類が分からない（1.3）。無効・未記録の文が DVS に出るのは、種類が分かるとき（保存済みの行か差分があるとき）だけである。
 - 標準のネットワークやデータストアで絞ったタイムラインにも、今は「差分はありません」と出る（前からの問題）。対象の詳細の判定（2.5）と同じ関数を使って、D1c で一緒に直す。
 
 **`GET /api/inventory/status`** には `dvs_enabled`（先例は `paths_enabled`）と、vCenter ごとの `config_dvs_*` を足す。**設定 → vCenter** に「分散スイッチの読み取り」の行を足し、無効なら設定名を出す。DVPG が見えず記録も無い vCenter では「分散ポートグループが見えないため、読み取っていません」とする。
@@ -504,29 +506,31 @@ DVS は、ホストを 1 台もつながなくても作れる見込みである�
 ### D1b. ① 同期への組み込み、保存、記録の状態
 
 - **範囲:** 2.1（D2 を除く）と、2.3 の保存・列・API・カードの記録の始まり。
-- **触るファイル:** `db/models.py` と移行 1 本、`settings.py`、`.env.example`、`collectors/config_values.py`（種類の版）、`collectors/dvs_config.py`、`services/inventory.py`、`services/inventory_config.py`、`services/inventory_config_diffs.py`、`services/incident_timeline_view.py`、`api/schemas/inventory.py`、`api/routes/inventory.py`、`mocks/mock_inventory.py`、`frontend/src/utils/collectionErrorMessage.ts`・`collectionErrorRecords.json`（新しい例外の型）、`docs/development/backend.md`、`docs/operations/backend-operations.md`、`CHANGELOG.md`
+- **触るファイル:** `db/models.py` と移行 1 本、`settings.py`、`.env.example`、`collectors/config_values.py`（種類の版）、`collectors/dvs_config.py`、`services/inventory.py`、`services/inventory_config.py`、`services/inventory_config_diffs.py`、`services/incident_timeline_view.py`、`api/schemas/inventory.py`、`api/routes/inventory.py`、`mocks/mock_inventory.py`、`frontend/src/utils/collectionErrorMessage.ts`・`collectionErrorRecords.json`（新しい例外の型。`tests/test_collection_error_records.py` の一覧も直す）、`docs/development/backend.md`、`docs/operations/backend-operations.md`、`CHANGELOG.md`
 - **設定:** `INVENTORY_CONFIG_DVS_ENABLED`。この PR では既定 `false`。
 - **テスト**（`tests/services/test_inventory_config.py`、`tests/test_incident_timeline_config_changes.py`、差分の API、移行）:
   - VLAN とチーミングの変更が、API とカードに前後の値とともに出る（受け入れ条件 1）
   - 2.6 の 4 つ（受け入れ条件 3）
   - **DVPG の差分の API が、① の無効・一度も読めていない・失敗中・記録中を、別の応答にする。構成の記録が `ok` のときも、① の状態を返す**
+  - **記録中で差分が 0 件の DVS が、種類と名前を持ち、`source=dvs`・`ok` を返す**
+  - 4 つの設定と vCenter の接続のどれを無効にしても `disabled` になり、`disabled_by` が合う
   - 後から ① を有効にすると、`recorded_since` が ① を最初に読めた時刻になる
   - ① の失敗（2.1 の表の型ごと）で、DVS と DVPG の行が残り、ホスト・クラスタ・VM の構成とその成否が変わらない。次に読めた回の差分の幅が、失敗の前の時刻から始まる
   - **① の応答が返らないまま期限が来ても、先に渡した構成が保存される**（偽の読み取りを `Event` で止め、時計を差し替える）
   - 構成の失敗の回にも ① を保存できる。構成の保存が、① の行を消さない
   - 設定で ① を止めると、DVPG があっても要求を送らず、行は残る
-  - DVPG が見えない回に、保存済みの行があれば要求を送る。0 件の 1 回目は行が残って失敗になり、2 回目で消える
+  - DVPG が見えない回に、保存済みの行があれば要求を送る。0 件の 1 回目は行が残って失敗になり、2 回目で消えて、件数が警告に残る
   - 一部だけ消えた DVPG の行だけが消える。関係に見えて ① に無い DVPG は残る
   - vCenter の作り直し（`instance_uuid` の変化）で、① の行と始まりだけがやり直しになる
   - LLM の材料に差分が入らない
-- **確かめる方法:** SQLite と PostgreSQL（移行を含む。既存のファイルは CI のジョブにある）、vcsim（手元）。実機は 3.3。
+- **確かめる方法:** SQLite と PostgreSQL（移行を含む。既存のファイルは CI のジョブにある）、vcsim（手元）、vitest（収集の失敗の案内）。実機は 3.3。
 
 ### D1c. ① 画面と報告書の文、既定の切り替え
 
 - **範囲:** 2.3 の画面の文、2.5 の ① の分。
 - **触るファイル:** `frontend/src/api/schemas/inventory.ts`、`frontend/src/panels/timeline/TimelineConfigDiffSection.tsx`（`statusMessage`）・`TimelineConfigDiffList.tsx`（`valueText`）、`frontend/src/panels/entity/EntityEventSection.tsx`（`NO_CONFIG_DIFFS_NOTE`・`recordsDiffs`）・`entitySections.tsx`・`EntityDetailPanel.tsx`（種類の名前を渡す）、`frontend/src/panels/settings/VCentersPanel.tsx`、`frontend/src/help/tabHelpContent.ts:76`（「構成の差分（ホスト・VM・クラスタだけ）」）、`services/incident_timeline_export.py`、`settings.py` と `.env.example`（既定）、`docs/userguide/entity-detail.md:56`（「記録しているのはホスト・VM・クラスタだけ」）・`timeline.md`、`CHANGELOG.md`
 - **テスト:**
-  - **DVPG と DVS で、2.3 の表の 4 つの文が出る。無効・一度も読めていない・失敗中では、0 件でも「差分はありません」と出ない**
+  - **2.3 の表の 4 つの文が、DVPG と、種類の分かる DVS に出る。無効・一度も読めていない・失敗中では、0 件でも「差分はありません」と出ない**
   - 種類が分からない対象、標準のネットワーク、NSX のネットワーク、データストアで「差分はありません」と出ない
   - 対象の詳細で、DVPG に差分が出る
   - 継承が「DVS の既定に従う」と出る（画面と報告書）。片方の値が切り詰められた行でも同じ。ほかの種類の `inherited` という文字列は変えない
@@ -646,6 +650,7 @@ DVS は、ホストを 1 台もつながなくても作れる見込みである�
 - **大きな環境で打ち切りが続くと、① は 1 度も記録されない。** DVPG の「構成の差分」の欄と設定の画面で分かる（2.3）。間引いて読む作りは、量を測ってから決める。
 - **応答の 1 ページを待つ間は止められない。** ① の応答が返らないと、後ろの時刻の読み取りがその回は時間を失う。構成・センサー・証明書は失わない（2.1）。設定で ① を止められる。
 - **DVS のある環境では、センサー・証明書・時刻の時間の取り分が減る。** 0.95T までの残りを等分する数が 1 つ（D2 で 2 つ）増えるためである。
+- **1 つの DVPG だけを読めない回が続いても、その DVPG には「差分はありません」と出る。** 知らない VLAN の型や `missingSet` で持ち越した場合である。① の全体は成功なので、設定の画面の警告に数だけが出る。
 - **DVPG が一部だけ見えなくなると、その行は知らせずに消える。** 権限の変更と、本当の削除を見分けられない。1 つも返らない回だけを守る。
 - **② は、DVS の無い環境でも応答を大きくする**（2.4）。
 
