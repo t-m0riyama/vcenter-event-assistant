@@ -96,9 +96,10 @@ def workflow_steps(workflow: dict[str, Any], *, xdist: bool) -> list[Step]:
                 "set -euo pipefail\nrm -rf dist/plugin-api-ci\nuv build --package vcenter-event-assistant-plugin-api "
             ):
                 excluded = "配布用 wheel とスキャフォールドの検証"
-            elif (pg_step := pg_runs.get((job, command))) is not None:
-                command = pg_step.run
+            elif (pg_step := pg_runs.get((job, postgres.whole_run(command)))) is not None:
+                command = pg_step.run if xdist else unshard(pg_step.run, xdist=False)
                 env.update(pg_step.env)
+                env.pop("PYTEST_SHARD", None)
             elif job == "python-tests" and (
                 command == "uv run python -m pytest" or command.startswith("uv run python -m pytest ")
             ):

@@ -35,6 +35,7 @@ os.environ.setdefault(
     str(Path(__file__).resolve().parent / "fixtures" / "tiktoken_cache"),
 )
 
+from tests.postgres_worker_db import use_worker_database
 from vcenter_event_assistant.api.auth_deps import session_cookie_name
 from vcenter_event_assistant.auth.service import session_policy
 from vcenter_event_assistant.auth.sessions import create_session
@@ -132,6 +133,11 @@ def _reset_discoveries_aborted() -> Iterator[None]:
     reset_discoveries_aborted()
     yield
     reset_discoveries_aborted()
+
+
+def pytest_configure() -> None:
+    """並列の作業プロセスでは、テストのモジュールを読む前に、PostgreSQL の接続先を専用の DB に替える。"""
+    use_worker_database(os.environ)
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
