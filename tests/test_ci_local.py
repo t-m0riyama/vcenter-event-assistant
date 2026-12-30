@@ -58,7 +58,12 @@ def test_workflow_commands_and_exclusions(xdist):
         ("python-checks", "Sync Python dependencies"),
         ("python-checks", "Build and verify the plugin API package"),
         ("frontend-unit", "Install frontend dependencies"),
-        ("e2e", "Install frontend deps and Playwright Chromium"),
+        ("e2e", "Install frontend dependencies"),
+        ("e2e", "Read the locked Playwright version"),
+        ("e2e", "Cache Playwright Chromium"),
+        ("e2e", "Limit apt waits"),
+        ("e2e", "Install OS dependencies for Chromium"),
+        ("e2e", "Download Playwright Chromium"),
         ("plugin-compose", "Verify plugin service isolation"),
     } <= excluded
 

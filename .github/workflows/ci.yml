@@ -417,6 +417,11 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
+    # 分ける数は matrix の並びだけで決まる（分母は strategy.job-total）。shard 以外の軸を足すと分母がずれる。
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -444,15 +449,53 @@ jobs:
       - name: Sync Python deps
         if: github.event_name == 'push' || steps.changes.outputs.e2e == 'true'
         run: uv sync --all-groups
-      - name: Install frontend deps and Playwright Chromium
+      - name: Install frontend dependencies
+        if: github.event_name == 'push' || steps.changes.outputs.e2e == 'true'
+        working-directory: frontend
+        run: npm ci
+      - name: Read the locked Playwright version
+        id: playwright
         if: github.event_name == 'push' || steps.changes.outputs.e2e == 'true'
         working-directory: frontend
         run: |
-          npm ci
-          npx playwright install --with-deps chromium
+          version="$(node -p 'require("./package-lock.json").packages["node_modules/@playwright/test"].version')"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      # ブラウザは Playwright の版ごとに決まり、配布物は OS の版でも変わるので、キーに両方を入れる。
+      - name: Cache Playwright Chromium
+        id: browser
+        if: github.event_name == 'push' || steps.changes.outputs.e2e == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-ubuntu-26.04-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+      # 応答の止まった配布元で待ち続けないようにする。apt は 1 回の試行で 2 度つなぐので、1 つの取得が無通信で
+      # 止まり続けたときの待ちは、配布元 1 つにつき 10 秒 × 2 × 4 回 + 再試行の間隔（1+2+4 秒）= 87 秒まで
+      # （apt 3.0.3 で、式を時間切れ 3 秒に当てた 31 秒と実測が一致）。配布元の候補が複数あれば、その分だけ延びうる。
+      - name: Limit apt waits
+        if: github.event_name == 'push' || steps.changes.outputs.e2e == 'true'
+        run: |
+          sudo tee /etc/apt/apt.conf.d/99-ci-acquire <<'EOF'
+          Acquire::http::Timeout "10";
+          Acquire::https::Timeout "10";
+          Acquire::Retries "3";
+          EOF
+      # フォントなどの OS の依存はキャッシュに入らないので、ブラウザのキャッシュが当たっても入れる。
+      # 上の時間切れは無通信のときだけ働き、少しずつ届く遅い取得や、多くのパッケージが順に止まる場合は抑えられない。
+      # ふだんの約 1 分（npm ci とブラウザの取得を含む）に対して 10 分で打ち切り、このジョブだけを流し直せるようにする。
+      - name: Install OS dependencies for Chromium
+        if: github.event_name == 'push' || steps.changes.outputs.e2e == 'true'
+        timeout-minutes: 10
+        working-directory: frontend
+        run: npx playwright install-deps chromium
+      - name: Download Playwright Chromium
+        if: (github.event_name == 'push' || steps.changes.outputs.e2e == 'true') && steps.browser.outputs.cache-hit != 'true'
+        working-directory: frontend
+        run: npx playwright install chromium
       - name: E2E
         if: github.event_name == 'push' || steps.changes.outputs.e2e == 'true'
         working-directory: frontend
         env:
           CI: "true"
-        run: npm run e2e
+          E2E_SHARD: ${{ matrix.shard }}
+          E2E_SHARD_TOTAL: ${{ strategy.job-total }}
+        run: npm run e2e -- --shard="${E2E_SHARD}/${E2E_SHARD_TOTAL}"
