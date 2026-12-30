@@ -44,6 +44,19 @@ describe('共通のプラグイン導入画面', () => {
     expect(post).toHaveBeenCalledWith(`${base}/draft/apply`, { revision: 2 })
   })
 
+  it.each([[['log'], 1], [['metric'], 0]])('収集を始めた後、集めるデータが %j なら、ログのホストの対応への案内を %i 件出す', async (dataKinds, count) => {
+    put.mockResolvedValue({ config_values: { sensor: 'board' }, revision: 2, tests: { test: { ok: true } } })
+    const show = vi.fn()
+    render(<PluginSetupPanel pluginId="example.setup" onApplied={vi.fn().mockResolvedValue(undefined)} dataKinds={dataKinds} onShowLogHosts={show} />)
+    fireEvent.click(await screen.findByRole('button', { name: '次へ' }))
+    fireEvent.click(await screen.findByRole('button', { name: '収集を開始' }))
+    await screen.findByRole('heading', { name: '収集を開始しました' })
+    const buttons = screen.queryAllByRole('button', { name: 'ログのホストの対応を見る' })
+    expect(buttons).toHaveLength(count)
+    buttons.forEach((button) => fireEvent.click(button))
+    expect(show).toHaveBeenCalledTimes(count)
+  })
+
   it('未対応の定義は理由を表示し、導入操作を提供しない', async () => {
     get.mockResolvedValue({ ...definition, unavailable_reason: '未対応の設定定義です。' })
     render(<PluginSetupPanel pluginId="example.setup" onApplied={vi.fn()} />)

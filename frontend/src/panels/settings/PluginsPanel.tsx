@@ -18,6 +18,7 @@ import { getCollectionFailureState } from '../../utils/collectionFailureState'
 import { toErrorMessage } from '../../utils/errors'
 import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import './PluginsPanel.css'
+import { LogHostLinks } from './LogHostLinks'
 import PluginSetupPanel from './PluginSetupPanel'
 
 const COLLECTOR_STATUS_LABELS: Record<string, string> = {
@@ -396,6 +397,7 @@ export function PluginsPanel({
   const serverManagementEnabled = data?.management_enabled ?? false
   const managementEnabled = isAdmin && serverManagementEnabled
   const [setupId, setSetupId] = useState<string | null>(null)
+  const logHostsHeading = useRef<HTMLHeadingElement>(null)
 
   const load = useCallback(async () => {
     onError(null)
@@ -655,7 +657,7 @@ export function PluginsPanel({
                           ) : null}
                           {managementEnabled && collector.configuration_available ? <>
                             <button type="button" className="btn btn--gray" onClick={() => setSetupId(setupId === collector.id ? null : collector.id)}>{setupId === collector.id ? '導入設定を閉じる' : '設定を始める'}</button>
-                            {setupId === collector.id && <PluginSetupPanel pluginId={collector.id} onApplied={load} onClose={() => setSetupId(null)} dataKinds={collector.data_kinds} />}
+                            {setupId === collector.id && <PluginSetupPanel pluginId={collector.id} onApplied={load} onClose={() => setSetupId(null)} dataKinds={collector.data_kinds} onShowLogHosts={() => logHostsHeading.current?.focus()} />}
                           </> : null}
                           {managementEnabled && collector.status !== 'failed' && setupId !== collector.id ? (
                             <CollectorSettingsForm
@@ -687,6 +689,10 @@ export function PluginsPanel({
           onUninstall={uninstall}
           timeZone={timeZone}
         />
+      ) : null}
+      {/* 対応の API は、プラグイン管理が無効でも admin なら使える。 */}
+      {isAdmin ? (
+        <LogHostLinks generation={data?.generation ?? null} active={active} headingRef={logHostsHeading} />
       ) : null}
       {confirmDialog}
     </div>
