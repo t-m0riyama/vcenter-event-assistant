@@ -1,4 +1,5 @@
 {
+  "note": "パッケージの版 0.3.0（24182f77。manifest の版は 0.2.0）のコードが作った位置と、続けて集めたときの行と位置",
   "cursor": {"version": 1, "streams": {
     "esxi-1:vmkernel": {"files": [
       {"generation": "generation-2", "identity": "vmkernel.1", "offset": 0, "prefix_length": 0, "prefix_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "done": true, "disk_size": 35, "modified": 1796000001, "metadata_only": true},

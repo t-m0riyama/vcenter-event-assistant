@@ -660,6 +660,62 @@ async def test_optional_log_kinds_pass_draft_test_preview_and_apply(client, setu
     assert get_collector_registry().get("example.setup").config.values["sources"] == [source]
 
 
+async def test_tests_of_another_plugin_version_are_not_returned(client, setup_enabled, monkeypatch):
+    """プラグインの版が上がったら、値を変えていない下書きでも、テストからやり直せる（Issue #569）。"""
+    vc, _, c = await prepare(client, monkeypatch)
+    await approve(client, c)
+    d = await draft(client, vc, c)
+    base = "/api/plugins/collectors/example.setup"
+    run = {"revision": d["revision"]}
+    assert (await client.post(base + "/draft/actions/test", json=run)).json()["draft"]["tests"]["test"]["ok"]
+    assert (await client.post(base + "/draft/apply", json=run)).status_code == 200
+
+    setup_enabled.manifest = replace(setup_enabled.manifest, version="1.1")
+    assert (await client.get(base + "/configuration")).json()["draft"]["tests"] == {}
+    assert (await draft(client, vc, c)) == {**d, "tests": {}}
+    # 無効にした収集を有効へ戻すときは、やり直す場所を文で案内する。
+    refused = await client.patch(base, json={"enabled": True})
+    assert refused.status_code == 422
+    assert "「設定を始める」" in refused.json()["detail"]
+    tested = (await client.post(base + "/draft/actions/test", json=run)).json()
+    assert tested["draft"]["tests"]["test"]["ok"]
+    assert (await client.post(base + "/draft/apply", json=run)).status_code == 200
+    assert (await client.patch(base, json={"enabled": True})).status_code == 200
+
+
+@pytest.mark.parametrize(("hosts", "omitted"), [(1, 0), (5, 10)], ids=["all-shown", "over-the-limit"])
+async def test_preview_is_shared_between_vcenters(client, setup_enabled, monkeypatch, hosts, omitted):
+    """vCenter ごとの見本を合わせて 20 件に切るときも、接続先と種類ごとに配る（Issue #569）。"""
+    vc, _, c = await prepare(client, monkeypatch)
+    await approve(client, c)
+    second = await client.post(
+        "/api/vcenters", json={"name": "vc-b", "host": "vc-b.example.net", "username": "u", "password": "p"},
+    )
+
+    async def preview(context, action):
+        kinds = [(f"{context.target.name}-{n}", kind) for n in range(hosts) for kind in ("vmkernel", "vobd", "fdm")]
+        rows = [{"host": h, "log_kind": k, "n": n} for h, k in kinds for n in range(18 if k == "vmkernel" else 1)]
+        # プラグインは、自分の分を 20 件に収めて、どの種類も出す。
+        rows = [row for row in rows if hosts == 1 or row["n"] == 0]
+        return SetupResult((SetupCheck("a", "a", True),), samples=tuple(rows))
+
+    monkeypatch.setattr(setup_enabled, "setup", preview)
+    targets = [{"vcenter_id": i, "ssh_connection_id": c["id"]} for i in (vc, second.json()["id"])]
+    base = "/api/plugins/collectors/example.setup/draft"
+    d = (await client.put(base, json={"config_values": {"targets": targets}})).json()
+    result = (await client.post(base + "/actions/test", json={"revision": d["revision"]})).json()
+    shown = [(row["host"], row["log_kind"]) for row in result["samples"]]
+    assert len(shown) == 20
+    assert len(set(shown)) == hosts * 6 - omitted
+    if omitted:
+        [warning] = result["warnings"]
+        assert warning.count(" / vc") == omitted
+    else:
+        assert not result["warnings"]
+        assert shown.count(("vc-0", "vmkernel")) == shown.count(("vc-b-0", "vmkernel")) == 8
+        assert shown == sorted(shown, key=shown.index)
+
+
 async def test_legacy_external_ssh_files_do_not_require_managed_reference():
     from vcenter_event_assistant.services.plugin_configuration import validate_values
     from vea_remote_log_collector import RemoteLogCollector

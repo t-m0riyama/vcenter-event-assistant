@@ -9,6 +9,8 @@
 
 JSON Schemaの対応範囲は、object、array、string、number、integer、boolean、enum、required、
 additionalProperties（真偽値）、default、title、description、数値上下限、文字列長、配列長です。
+`required` に無く `default` も無い真偽値の項目は、選んでいなければ画面が設定に書きません。無いときを偽として扱ってください。
+試し読みの見本（`samples`）は合計20件までです。`host` と `log_kind` があれば、その組ごとに配って20件に収めます。
 外部の `$ref` や任意HTMLは使用できません。未対応の定義は導入画面に理由を表示し、収集自体は停止しません。
 JSONとしてエンコードできる辞書を使用し、秘密情報をdefault値や説明文へ含めないでください。
 

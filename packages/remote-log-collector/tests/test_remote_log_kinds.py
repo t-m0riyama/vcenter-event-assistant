@@ -177,6 +177,12 @@ def test_option_must_be_a_boolean(collection, name, value):
         sources_from_config(collection.config)
 
 
+def test_option_is_checked_even_where_it_is_ignored(collection):
+    collection.add(product="vcenter", collect_vobd="false")
+    with pytest.raises(ValueError, match="collect_vobd"):
+        sources_from_config(collection.config)
+
+
 async def test_only_selected_kinds_are_read_and_share_the_budgets(collection, monkeypatch):
     collection.add("esxi-1", kinds=(*BASE_KINDS, "vobd", "fdm"), **BOTH)
     collection.add("esxi-2", kinds=(*BASE_KINDS, "vobd", "fdm"))
@@ -311,6 +317,27 @@ async def test_rotated_files_alone_are_treated_as_a_switch_in_progress(collectio
     host.append("fdm.log", line("c", 2), line("d", 3))
     assert await collection.collect() == [("fdm", "b"), ("fdm", "c")]
     assert not caplog.records
+
+
+async def test_rotated_files_do_not_reset_the_report_of_a_missing_file(collection, caplog):
+    host = collection.add(collect_fdm=True)
+    await collection.run()
+    host.append("fdm.0", line("archived"))
+    await collection.run()
+    assert collection.cursor["absent"] == ["esxi-1:fdm"]
+    host.remove("fdm.0")
+    await collection.run()
+    assert caplog.text.count(MISSING) == 1
+
+
+@pytest.mark.parametrize("cursor", [
+    None, "not json", "[]", '{"version": 2, "streams": {}, "absent": ["a:fdm"]}', '{"version": 1, "streams": {}}',
+], ids=["none", "broken", "not-an-object", "other-version", "nothing-reported"])
+async def test_cursor_is_returned_as_it_is_without_sources(collection, cursor):
+    context = collection.context
+    context.previous_cursor = cursor
+    batch = await RemoteLogCollector().collect(context)
+    assert (batch.logs, batch.next_cursor) == ((), cursor)
 
 
 async def test_missing_existing_kind_still_fails(collection):

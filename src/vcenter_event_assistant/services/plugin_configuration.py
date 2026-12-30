@@ -19,6 +19,7 @@ from vcenter_event_assistant.plugins.runtime import _connection_params, _open_co
 from vcenter_event_assistant.services.ssh_management import materialize_ssh, ssh_objects
 
 _TYPES = {"object", "array", "string", "number", "integer", "boolean"}
+MAX_SAMPLES = 20
 _WIDGETS = {"vcenter", "esxi-host", "ssh-connection"}
 _KEYWORDS = {
     "$schema",
@@ -108,6 +109,24 @@ async def validate_targets(session, config, schema):
             raise ValueError("有効なvCenterを選択してください。")
 
 
+def _share_samples(samples):
+    """vCenter ごとの見本を合わせて上限に収める。接続先とログの種類ごとに 1 件ずつ順に配り、並びは保つ。
+
+    1 件も出せなかったものの名前も返す。ホストと種類の無い見本は、vCenter ごとに配る。
+    """
+    counts, ranked = {}, []
+    for position, (vcenter, sample) in enumerate(samples):
+        fields = sample if isinstance(sample, dict) else {}
+        names = [str(fields[key]) for key in ("host", "log_kind") if fields.get(key)]
+        label = " / ".join([vcenter, *names])
+        ranked.append((counts.get(label, 0), position, label, sample))
+        counts[label] = counts.get(label, 0) + 1
+    ranked.sort(key=lambda row: row[:2])
+    shown = sorted(ranked[:MAX_SAMPLES], key=lambda row: row[1])
+    labels = {label for _, _, label, _ in shown}
+    return [sample for *_, sample in shown], [label for label in counts if label not in labels]
+
+
 async def run_setup(settings, registration, config, action):
     schema = registration.plugin.manifest.configuration_schema
     validate_values(config, schema)
@@ -165,7 +184,7 @@ async def run_setup(settings, registration, config, action):
                     async with asyncio.timeout(timeout):
                         result = asdict(await plugin.setup(context, action))
                 checks.extend(result.get("checks", []))
-                samples.extend(result.get("samples", [])[:20])
+                samples.extend((target.name, sample) for sample in result.get("samples", [])[:MAX_SAMPLES])
                 warnings.extend(result.get("warnings", []))
             except Exception as exc:
                 checks.append(
@@ -180,7 +199,10 @@ async def run_setup(settings, registration, config, action):
                         ),
                     }
                 )
-    result = {"checks": checks, "samples": samples[:20], "warnings": warnings}
+    shown, omitted = _share_samples(samples)
+    if omitted:
+        warnings.append(f"試し読みの表示は合計{MAX_SAMPLES}件までのため、次は表示していません: " + "、".join(omitted))
+    result = {"checks": checks, "samples": shown, "warnings": warnings}
     if len(json.dumps(result).encode()) > 256 * 1024:
         result["samples"] = []
         result["warnings"].append("表示上限を超えたためサンプルは省略しました。")

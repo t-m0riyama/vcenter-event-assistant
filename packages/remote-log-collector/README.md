@@ -89,6 +89,8 @@ preview with the real lines.
 
 - Lines marked with `+` join the record before them if the marks match, up to 16 KiB per
   record. An interleaved line of another program with the same mark is joined too.
+- vCenter may report the same `esx.problem.*` as an event, so the timeline can show both
+  the event and the log line.
 - A mark without parentheses is accepted, so prose starting with `In ` or `No ` right
   after the timestamp is read as a mark.
 

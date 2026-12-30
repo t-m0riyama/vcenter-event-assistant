@@ -97,8 +97,8 @@ describe('共通のプラグイン導入画面', () => {
     // 項目は、同梱のログのプラグインの書式（vea_remote_log_collector の manifest）と同じ形。
     const schema = { type: 'object', properties: { sources: { type: 'array', title: '収集対象', items: { type: 'object', properties: {
       id: { type: 'string', 'x-vea-generated-id': true },
-      collect_vobd: { type: 'boolean', title: 'vobd.log を集める（ESXi のみ）', default: false },
-      collect_fdm: { type: 'boolean', title: 'fdm.log を集める（ESXi のみ、HA の記録）', default: false },
+      collect_vobd: { type: 'boolean', title: 'vobd.log を集める（ESXi のみ）' },
+      collect_fdm: { type: 'boolean', title: 'fdm.log を集める（ESXi のみ、HA の記録）' },
     } } } } }
     const actions = [...definition.actions, { id: 'preview', title: '試し読み', required_for_enable: false }]
     // 前の版で保存した接続先には、2 つの項目が無い。
@@ -124,6 +124,46 @@ describe('共通のプラグイン導入画面', () => {
     fireEvent.click(screen.getByText('試し読み・追加の確認（任意）'))
     fireEvent.click(screen.getByRole('button', { name: '試し読み' }))
     expect(await screen.findByText(/log_kind: vobd/)).toBeInTheDocument()
+  })
+
+  it('既定値の無い任意のチェックは、選んでいなければ値に書かない', async () => {
+    // 項目を知らない前の版は、false でも設定の全体を誤りにする（Issue #569）。
+    const item = (required: string[]) => ({ type: 'object', required, properties: {
+      name: { type: 'string', title: '名前' },
+      optional: { type: 'boolean', title: '任意' },
+      declared: { type: 'boolean', title: '既定あり', default: false },
+      needed: { type: 'boolean', title: '必須' },
+    } })
+    const schema = { type: 'object', properties: { targets: { type: 'array', title: '対象', items: item(['needed']) } } }
+    get.mockImplementation(async path => path.endsWith('/configuration') ? { ...definition, schema } : vcs)
+    put.mockResolvedValue({ config_values: {}, revision: 2, tests: {} })
+    render(<PluginSetupPanel pluginId="example.setup" onApplied={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: '対象を追加' }))
+    const written = async () => {
+      fireEvent.click(screen.getByText('その他の操作'))
+      fireEvent.click(screen.getByRole('button', { name: '下書きを保存して中断' }))
+      await screen.findByText('下書きを保存しました。')
+      return (put.mock.lastCall![1] as { config_values: { targets: unknown[] } }).config_values.targets[0]
+    }
+    const unchecked = { name: '', declared: false, needed: false }
+    expect(await written()).toStrictEqual(unchecked)
+    for (const name of ['任意', '既定あり', '必須']) fireEvent.click(screen.getByRole('checkbox', { name }))
+    expect(await written()).toStrictEqual({ name: '', optional: true, declared: true, needed: true })
+    for (const name of ['任意', '既定あり', '必須']) fireEvent.click(screen.getByRole('checkbox', { name }))
+    expect(await written()).toStrictEqual(unchecked)
+  })
+
+  it('版が上がってテストの結果が無くなった下書きは、接続テストからやり直せる', async () => {
+    const saved = { config_values: { sensor: 'board' }, revision: 5, tests: {} }
+    get.mockImplementation(async path => path.endsWith('/configuration') ? { ...definition, draft: saved } : vcs)
+    put.mockResolvedValue(saved)
+    post.mockResolvedValue({ ok: true, checks: [], samples: [], warnings: [], elapsed_seconds: 1, draft: { ...saved, tests: { test: { ok: true } } } })
+    render(<PluginSetupPanel pluginId="example.setup" onApplied={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: '次へ' }))
+    const retry = await screen.findByRole('button', { name: '接続テスト' })
+    expect(screen.queryByRole('button', { name: '収集を開始' })).not.toBeInTheDocument()
+    fireEvent.click(retry)
+    expect(await screen.findByRole('button', { name: '収集を開始' })).toBeEnabled()
   })
 
   it('初期画面では現在の入力と次へだけを示し、保存・取り込みを折りたたむ', async () => {

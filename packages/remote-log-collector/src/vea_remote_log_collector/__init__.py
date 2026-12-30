@@ -70,6 +70,18 @@ def _matches(state, file):
     )
 
 
+def _without_absent(cursor):
+    """Forget the reported missing files; return a cursor this version cannot read as it is."""
+    try:
+        value = json.loads(cursor or "null")
+    except ValueError:
+        return cursor
+    if not isinstance(value, dict) or value.get("version") != 1 or "absent" not in value:
+        return cursor
+    del value["absent"]
+    return json.dumps(value)
+
+
 def _share_samples(streams):
     """Give each stream one sample in turn up to the limit; name the streams left without any."""
     counts = [0] * len(streams)
@@ -143,15 +155,15 @@ class RemoteLogCollector:
                                 "x-vea-widget": "ssh-connection",
                                 "x-vea-host-field": "inventory_host",
                             },
+                            # No declared default: the form then leaves an unchecked option
+                            # out, and version 0.3 rejects a value it does not know.
                             "collect_vobd": {
                                 "type": "boolean",
                                 "title": "vobd.log を集める（ESXi のみ）",
-                                "default": False,
                             },
                             "collect_fdm": {
                                 "type": "boolean",
                                 "title": "fdm.log を集める（ESXi のみ、HA の記録）",
-                                "default": False,
                             },
                         },
                     },
@@ -196,6 +208,8 @@ class RemoteLogCollector:
             if s.get("vcenter_id") == str(context.target.id)
         ]
         sources = sources_from_config({"sources": selected}) if selected else []
+        if not sources:
+            return CollectionBatch(next_cursor=_without_absent(context.previous_cursor))
         cursor = (
             json.loads(context.previous_cursor)
             if context.previous_cursor
@@ -206,10 +220,6 @@ class RemoteLogCollector:
         # Keys of the optional files which were already reported as missing. Only the
         # streams selected now are kept, so deselecting a kind or a source forgets it.
         reported = set(cursor.pop("absent", ()))
-        if not sources:
-            return CollectionBatch(
-                next_cursor=json.dumps(cursor) if reported else context.previous_cursor
-            )
         # Each stream owns a disjoint share, so slow hosts cannot exhaust the budget.
         stream_count = sum(len(s.kinds) for s in sources)
         wire_allowance = (MAX_BATCH_BYTES - 1024 * 1024) // stream_count
