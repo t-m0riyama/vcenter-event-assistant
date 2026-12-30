@@ -12,7 +12,6 @@ import pytest
 import vea_remote_log_collector as module
 from vea_remote_log_collector import RemoteLogCollector
 from vea_remote_log_collector import parser, severity
-from vea_remote_log_collector.config import PRESETS
 from vea_remote_log_collector.parser import records
 from vea_remote_log_collector.transport import RemoteFile
 
@@ -20,7 +19,7 @@ SAMPLES = json.loads((Path(__file__).parent / "fixtures" / "esxi_log_lines.json"
 OLD_KINDS = ("vmkernel", "hostd", "vpxa", "vpxd")
 NEW_KINDS = ("vobd", "fdm")
 NOW = datetime(2026, 12, 1, 2, tzinfo=timezone.utc)
-SOURCE = SimpleNamespace(id="esxi-1", host="esxi.local", product="esxi")
+SOURCE = SimpleNamespace(id="esxi-1", host="esxi.local", product="esxi", kinds=("fdm",))
 
 # 区切りと位置のテストに使う、中身に依らない短い行。
 A = b"2026-12-01T01:00:00Z Er(163) a\n"
@@ -208,7 +207,7 @@ class Collection:
 
     async def collect(self, allowance=1024 * 1024, wire=None):
         state = json.loads(json.dumps(self.state))
-        rows, self.state = await RemoteLogCollector()._stream(
+        rows, self.state, _ = await RemoteLogCollector()._stream(
             self.reader, SOURCE, self.kind, state, allowance, NOW, wire
         )
         return [row.message for row in rows]
@@ -335,7 +334,6 @@ async def test_preview_uses_the_kind(monkeypatch):
 
     monkeypatch.setattr(module, "open_reader", open_fake)
     monkeypatch.setattr(module, "sources_from_config", lambda _: [SOURCE])
-    monkeypatch.setitem(PRESETS, "esxi", {"fdm": "/var/run/log/fdm.log"})
     result = await RemoteLogCollector().setup(
         SimpleNamespace(config={"sources": []}, target=SimpleNamespace(id="vc")), "preview"
     )

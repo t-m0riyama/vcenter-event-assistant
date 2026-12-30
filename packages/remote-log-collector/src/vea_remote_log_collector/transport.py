@@ -9,7 +9,7 @@ import shlex
 from vcenter_event_assistant_plugin_api.logs import get_plugin_logger
 from vcenter_event_assistant_plugin_api.network import resolve_ssh_address
 
-from .config import PRESETS
+from .config import OPTIONAL_KINDS, PRESETS
 
 logger = get_plugin_logger("vea.remote.logs")
 
@@ -36,6 +36,14 @@ class LogFileChanged(ValueError):
     def __init__(self, message, *, bytes_read=0):
         super().__init__(message)
         self.bytes_read = bytes_read
+
+
+class OptionalLogMissing(FileNotFoundError):
+    """An optional kind has no active file; rotated files alone suggest a switch in progress."""
+
+    def __init__(self, message, *, rotated):
+        super().__init__(message)
+        self.rotated = rotated
 
 
 @dataclass(frozen=True)
@@ -218,6 +226,8 @@ class SSHReader:
         if len(metadata) > 64:
             raise ValueError("too many rotated files for one log stream")
         if not any(f.active for f in metadata):
+            if kind in OPTIONAL_KINDS:
+                raise OptionalLogMissing("optional active log file is missing", rotated=bool(metadata))
             raise FileNotFoundError("required active log file is missing")
         files = []
         for file in metadata:

@@ -6,11 +6,15 @@ import re
 from uuid import UUID
 
 PRESETS = {
+    # The vobd and fdm paths follow the other kinds; they are not confirmed on real hosts.
     "esxi": {
-        kind: f"/var/run/log/{kind}.log" for kind in ("vmkernel", "hostd", "vpxa")
+        kind: f"/var/run/log/{kind}.log"
+        for kind in ("vmkernel", "hostd", "vpxa", "vobd", "fdm")
     },
     "vcenter": {"vpxd": "/var/log/vmware/vpxd/vpxd.log"},
 }
+# Collected only when the source option "collect_<kind>" is true. The file may be absent.
+OPTIONAL_KINDS = frozenset({"vobd", "fdm"})
 
 
 @dataclass(frozen=True)
@@ -23,6 +27,24 @@ class Source:
     username: str
     private_key_file: str
     known_hosts_file: str
+    collect_vobd: bool = False
+    collect_fdm: bool = False
+
+    @property
+    def kinds(self) -> tuple[str, ...]:
+        return tuple(
+            kind
+            for kind in PRESETS[self.product]
+            if kind not in OPTIONAL_KINDS or getattr(self, f"collect_{kind}")
+        )
+
+
+def _flag(item, name):
+    value = item.get(name, False)
+    # TOML bypasses the schema; bool("false") would silently enable the option.
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be a boolean")
+    return value
 
 
 def sources_from_config(config):
@@ -38,6 +60,8 @@ def sources_from_config(config):
             username=str(item["username"]),
             private_key_file=str(item["private_key_file"]),
             known_hosts_file=str(item["known_hosts_file"]),
+            collect_vobd=_flag(item, "collect_vobd"),
+            collect_fdm=_flag(item, "collect_fdm"),
         )
         if not re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", source.id) or source.id in seen:
             raise ValueError("source IDs must be unique stable identifiers")
