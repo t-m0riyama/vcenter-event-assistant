@@ -1,6 +1,9 @@
 """計画書の例と、伏せ方・重大度の境界を検証する。"""
 
+import json
+import re
 from hashlib import sha256
+from pathlib import Path
 
 import pytest
 
@@ -124,3 +127,19 @@ def test_log_pattern_normalization_matches_sql():
     assert severity_rank(" WARn\t ") == 1
     assert severity_rank(" WARn\u00a0 ") == 1
     assert severity_rank(" WARn ") == 2
+
+
+def test_new_esxi_log_samples_leave_no_address_device_or_secret() -> None:
+    """vobd と fdm の行の見本で、可変の値と秘密の値が型に残らない（見本の置き場所は計画書の 3.3）。"""
+    path = Path(__file__).parents[1] / "packages/remote-log-collector/tests/fixtures/esxi_log_lines.json"
+    samples = json.loads(path.read_text(encoding="utf-8"))
+    for pattern in (r"\b(?:\d{1,3}\.){3}\d{1,3}\b", r"\bnaa\.\w+", r"(?<=password=)\S+"):
+        found = [(s["id"], s["raw"], value) for s in samples for value in re.findall(pattern, s["raw"])]
+        assert found, pattern
+        for sample_id, raw, value in found:
+            assert value not in masking.mask_message(raw), sample_id
+    for sample in samples:
+        template = masking.mask_message(sample["raw"])
+        assert template != masking.UNPARSED, sample["id"]
+        # 時刻と PID が型に残ると、同じ内容の行が別の型になる。
+        assert not re.search(r"\d{4}", template), sample["id"]
