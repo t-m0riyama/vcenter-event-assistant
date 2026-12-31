@@ -86,7 +86,7 @@ from vcenter_event_assistant.services.entity_state_judgement import parse_time a
 from vcenter_event_assistant.services.entity_state_judgement import text_field as _text
 # InvalidCursor は api/routes/inventory.py が捕まえるので、ここからも同じクラスを出す。
 from vcenter_event_assistant.services.page_cursor import InvalidCursor, decode_cursor, encode_cursor
-from vcenter_event_assistant.services.pnic_state import HOST_PNIC_RULES
+from vcenter_event_assistant.services.pnic_state import HOST_PNIC_RULES, host_pnic_column
 from vcenter_event_assistant.services.state_recording import (
     host_pnic_enabled,
     inventory_state_enabled,
@@ -215,7 +215,7 @@ async def _recording(
         pnic = key in HOST_PNIC_RULES
         table = InventorySyncState
         columns = tuple(
-            getattr(table, f"{'state_pnic' if pnic else 'state'}_{name}") for name in _RECORDING_COLUMNS
+            host_pnic_column(name) if pnic else getattr(table, f"state_{name}") for name in _RECORDING_COLUMNS
         )
         job_enabled = host_pnic_enabled(settings) if pnic else inventory_state_enabled(settings)
     row = (
@@ -310,6 +310,9 @@ async def get_entity_states(
             )
         )
     ).all()
+    if key in HOST_PNIC_RULES and recording.first_success_at is None:
+        # 前の vCenter の行（host_pnic_column）。次に読めた回に消える。
+        rows = []
     # 規則の順（電源・Tools・ハートビート・スナップショット、ホストは起動時刻から）に並べる。
     order = _ORDER
     items = [

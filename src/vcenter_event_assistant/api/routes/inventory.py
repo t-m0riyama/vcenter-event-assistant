@@ -45,7 +45,7 @@ from vcenter_event_assistant.services.storage_mapping import (
     valid_lookup_host_moid,
     storage_mapping_enabled,
 )
-from vcenter_event_assistant.services.pnic_state import HOST_PNIC_RULES
+from vcenter_event_assistant.services.pnic_state import HOST_PNIC_RULES, host_pnic_column
 from vcenter_event_assistant.services.state_recording import (
     host_pnic_enabled,
     inventory_state_enabled,
@@ -492,14 +492,14 @@ async def inventory_status(
             InventorySyncState.state_last_warning,
             InventorySyncState.state_last_warning_at,
             InventorySyncState.state_object_count,
-            InventorySyncState.state_pnic_first_success_at,
-            InventorySyncState.state_pnic_last_started_at,
-            InventorySyncState.state_pnic_last_success_at,
-            InventorySyncState.state_pnic_last_failure_at,
-            InventorySyncState.state_pnic_last_error,
-            InventorySyncState.state_pnic_last_warning,
-            InventorySyncState.state_pnic_last_warning_at,
-            InventorySyncState.state_pnic_object_count,
+            host_pnic_column("first_success_at"),
+            host_pnic_column("last_started_at"),
+            host_pnic_column("last_success_at"),
+            host_pnic_column("last_failure_at"),
+            host_pnic_column("last_error"),
+            host_pnic_column("last_warning"),
+            host_pnic_column("last_warning_at"),
+            host_pnic_column("object_count"),
             InventoryStorageSyncState.mount_first_success_at,
             InventoryStorageSyncState.mount_last_started_at,
             InventoryStorageSyncState.mount_last_success_at,

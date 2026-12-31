@@ -7,8 +7,10 @@
 
 from __future__ import annotations
 
+from typing import Any
 from uuid import UUID
 
+from sqlalchemy import case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.auth.timeutil import as_utc
@@ -34,6 +36,19 @@ HOST_PNIC_RULES = {
 }
 
 
+def host_pnic_column(name: str) -> Any:
+    """``state_pnic_{name}`` を読む式。成功の回の列は、今つながっている vCenter の記録でなければ NULL にする。
+
+    vCenter を作り直すと ``instance_uuid`` が先に変わり、② が次に読めるまで前の vCenter の行と列が残る。moid は
+    同じになりうるので、別のホストの値を今の値として見せない。失敗の列は今の失敗なので、そのまま読む。
+    """
+    column = getattr(InventorySyncState, f"state_pnic_{name}")
+    if name in ("last_failure_at", "last_error"):
+        return column
+    current = InventorySyncState.state_pnic_instance_uuid == InventorySyncState.instance_uuid
+    return case((current, column)).label(column.key)
+
+
 async def persist_host_pnics(
     session: AsyncSession, vcenter_id: UUID, observation: InventoryObservation, read: PnicRead
 ) -> None:
@@ -50,7 +65,8 @@ async def persist_host_pnics(
     reset = state.state_pnic_instance_uuid != observation.instance_uuid
     if not read.hosts:
         # 接続中のホストが 1 台も無く、要求を送っていない。読み始めの時刻だけを進め、行が前回の値のままだと
-        # 分かるようにする。この vCenter の記録がまだ無ければ「まだ読めていない」のままにする。
+        # 分かるようにする。この vCenter の記録がまだ無ければ何も書かない（作り直した vCenter では、前の行と列が
+        # 残るが、読む側が ``host_pnic_column`` で「まだ読めていない」とする）。
         if not reset:
             state.state_pnic_last_started_at = as_utc(read.started_at)
         return

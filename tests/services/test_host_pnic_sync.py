@@ -34,6 +34,7 @@ from vcenter_event_assistant.collectors import entity_state, inventory_config
 from vcenter_event_assistant.collectors import pnic_state as collector
 from vcenter_event_assistant.services import inventory
 from vcenter_event_assistant.services import pnic_state as service
+from vcenter_event_assistant.services.entity_state_views import get_entity_states
 from vcenter_event_assistant.settings_binding import require_settings
 
 both_databases = pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
@@ -87,6 +88,14 @@ async def stored(center: VCenter) -> Any:
             config={(row.moid, row.category): row.verified_at for row in config},
             status=await session.get(InventorySyncState, center.id),
         )
+
+
+async def shown(center: VCenter, moid: str = "host-1") -> Any:
+    """API が ``key=host.pnic`` で返すもの。"""
+    settings = require_settings().model_copy(update={
+        "scheduler_enabled": True, "inventory_sync_enabled": True, "inventory_state_pnic_enabled": True})
+    async with session_scope() as session:
+        return await get_entity_states(session, settings, vcenter_id=center.id, moid=moid, key="host.pnic")
 
 
 def set_nics(vcenter: FakeVCenter, nics: dict[str, list[Any]]) -> None:
@@ -282,6 +291,9 @@ async def test_stalled_pnic_read_leaves_the_other_records_saved_first(incident_d
                      id="lost-connection-stops"),
         pytest.param(failing(vmodl.query.InvalidProperty()), 2, {"host-1"}, "InvalidProperty",
                      id="rejection-stops"),
+        pytest.param(failing(HTTPException("502")), 2, {"host-1"}, "HTTPException", id="http-error-stops"),
+        pytest.param(failing(vim.fault.NotAuthenticated()), 2, {"host-1"}, "NotAuthenticated",
+                     id="lost-session-stops"),
         pytest.param("late", 2, {"host-1", "host-2"}, "PnicReadTimeout", id="slow-response-uses-up-the-time"),
         pytest.param("cut", 2, {"host-1"}, "PnicReadTimeout", id="large-response-is-cut-at-the-deadline"),
     ],
@@ -315,6 +327,11 @@ async def test_readable_batches_are_saved(center, monkeypatch, fail, requested, 
     assert pnic_requests(vcenter) - before == requested
     assert {moid for (moid, _), row in after.pnic.items() if row.value["speed_mb"] == 1_000} == updated
     assert len(after.pnic) == 3 and {change.kind for change in after.changes} == {"change"}
+    # 読めなかったホストの値は、API で「前回の値のまま」と分かる。
+    assert {moid for moid in vcenter.hosts for item in (await shown(center, moid)).items
+            if not item.carried_over} == updated
+    assert after.status.state_pnic_object_count == len(updated)
+    assert after.status.state_pnic_last_warning_at == after.status.state_pnic_last_success_at
     assert after.status.state_pnic_last_error is None
     assert after.status.state_pnic_last_warning == (
         f"物理 NIC を読めなかったホストが {3 - len(updated)} 台あり、前回の値を引き継ぎました（{reason}）。")
@@ -375,7 +392,8 @@ async def test_hosts_that_are_all_disconnected_are_carried_over_without_a_failur
     await sync(monkeypatch, vcenter)
     # 1 度も読めていない間は「まだ読めていない」のまま。
     status = (await stored(center)).status
-    assert (status.state_pnic_last_success_at, status.state_pnic_last_error) == (None, None)
+    assert (status.state_pnic_last_started_at, status.state_pnic_last_success_at, status.state_pnic_last_error) == (
+        None, None, None)
     vcenter.disconnected = set()
     one_nic(vcenter, link(10_000))
     await sync(monkeypatch, vcenter)
@@ -453,6 +471,55 @@ async def test_rows_of_another_vcenter_are_not_compared(incident_db, center, mon
     assert after.changes == [] and set(after.pnic) == {("host-1", "vmnic0")}
     assert after.status.state_pnic_instance_uuid == "vc-1"
     assert after.status.state_pnic_first_success_at == after.status.state_pnic_last_success_at
+
+
+@pytest.mark.parametrize("later", ["no-connected-host", "read-fails"])
+@both_databases
+async def test_a_replaced_vcenter_never_shows_the_old_links(incident_db, center, monkeypatch, later):
+    """moid は作り直した vCenter でも同じになりうる。読めた回が来るまで、前の vCenter の速度を今の値にしない。"""
+    vcenter = FakeVCenter()
+    one_nic(vcenter, link(10_000))
+    await sync(monkeypatch, vcenter)
+    assert [item.value["speed_mb"] for item in (await shown(center)).items] == [10_000]
+    vcenter.uuid = "vc-2"
+    if later == "no-connected-host":
+        vcenter.disconnected = set(vcenter.hosts)
+    else:
+        vcenter.on_request[PNIC] = failing(vmodl.query.InvalidProperty())
+    for _ in range(2):
+        await sync(monkeypatch, vcenter)
+        found = await shown(center)
+        assert (found.status, found.items, found.first_success_at, found.last_started_at, found.last_success_at) == (
+            "not_recorded", [], None, None, None)
+        assert (found.last_failure_at is not None) is (later == "read-fails")
+    # 読めたら、新しい vCenter の記録として始まる。
+    vcenter.disconnected, vcenter.on_request = set(), {}
+    one_nic(vcenter, link(1_000))
+    await sync(monkeypatch, vcenter)
+    found = await shown(center)
+    assert (found.status, [item.value["speed_mb"] for item in found.items]) == ("ok", [1_000])
+    assert found.first_success_at == found.last_success_at and (await stored(center)).changes == []
+
+
+async def test_links_are_not_read_while_the_state_recording_is_disabled(center, monkeypatch):
+    vcenter = FakeVCenter()
+    await sync(monkeypatch, vcenter, inventory_state_enabled=False)
+    status = (await stored(center)).status
+    assert pnic_requests(vcenter) == 0 and status.state_pnic_last_error is None
+
+
+async def test_a_mass_change_is_warned_and_the_success_time_never_goes_back(center, monkeypatch):
+    vcenter = FakeVCenter(20)
+    one_nic(vcenter, link(10_000))
+    await sync(monkeypatch, vcenter)
+    ahead = datetime(2099, 1, 1, tzinfo=timezone.utc)
+    async with session_scope() as session:
+        await session.execute(update(InventorySyncState).values(state_pnic_last_success_at=ahead))
+    one_nic(vcenter, link(1_000))
+    await sync(monkeypatch, vcenter)
+    status = (await stored(center)).status
+    assert status.state_pnic_last_warning == "host.pnic の状態が比較した 20 件のうち 20 件で変わりました。"
+    assert status.state_pnic_last_success_at.replace(tzinfo=timezone.utc) == ahead
 
 
 async def test_mock_mode_records_links_without_changes(center, monkeypatch):

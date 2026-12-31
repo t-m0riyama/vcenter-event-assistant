@@ -25,8 +25,10 @@ from vcenter_event_assistant.collectors.inventory_config import PropertyRow
 PNIC_PATH = "config.network.pnic"
 # 1 つの要求のホストの数。応答が大きくなりすぎるのを防ぎ、解釈できない応答の巻き添えを 1 組に留める。
 PNIC_BATCH_SIZE = 100
-# 失敗した組を半分ずつに分けて読み直す要求の、1 回の上限。解釈できないホスト 1 台を絞り込むのに 14 回ほど要る。
+# 失敗した組を半分ずつに分けて読み直す要求の、1 回の上限（下の試しは別に数える）。解釈できないホスト 1 台を絞り込むのに 20 回ほど要る。
 PNIC_MAX_REREADS = 50
+# 1 台も読めていないときに、読み直しの前に 1 台ずつ試すホストの数。どれも読めなければ、どのホストも同じとみてやめる。
+PNIC_PROBE_HOSTS = 5
 # 残りの組も同じ結果になる失敗。TimeoutError と ssl.SSLError は OSError に含まれる。
 _STOP_ERRORS = (vmodl.query.InvalidProperty, OSError, HTTPException, vim.fault.NotAuthenticated)
 _NO_VALUE = "値なし"
@@ -84,21 +86,25 @@ def read_host_pnics(content: Any, hosts: Sequence[str] | None, *, deadline: floa
 
     pyVmomi は応答の全体を先に解釈するので、解釈できない値を持つホストが 1 台あると、組の全体が例外になる。
     失敗した組は半分ずつに分けて後ろに回し、``PNIC_MAX_REREADS`` 回まで読み直す（先にほかの組を読む）。
+    どの組も読めなければ、先に離れた ``PNIC_PROBE_HOSTS`` 台を 1 台ずつ試し、どれも読めなければやめる。
     """
     if hosts is None:
         raise PnicReadMissing
     started_at = utcnow()
     found: dict[str, dict[str, dict[str, Value]]] = {}
-    answered: set[str] = set()
+    # 応答のあったホストと、1 台だけの要求でも失敗したホスト。もう読み直さない。
+    settled: set[str] = set()
+    answered = False
     # 読めなかったホストの理由。読み直して読めたホストの分は使わない。
     reasons: dict[str, str] = {}
     first_error: Exception | None = None
 
     def add(rows: list[PropertyRow]) -> None:
-        nonlocal first_error
+        nonlocal first_error, answered
         for row in rows:
             moid = row.ref._moId
-            answered.add(moid)
+            settled.add(moid)
+            answered = True
             try:
                 values = normalize_pnics(row.get(PNIC_PATH) or ())
             except Exception as exc:
@@ -108,13 +114,26 @@ def read_host_pnics(content: Any, hosts: Sequence[str] | None, *, deadline: floa
             # 使える装置名が 1 つも無いホストは、消えたことにせず、読めなかったとする。
             if values:
                 found[moid] = values
+            else:
+                reasons.pop(moid, None)
 
     pending = deque((list(batch), False) for batch in batched(hosts, PNIC_BATCH_SIZE))
-    rereads = 0
+    rereads, limit = 0, PNIC_MAX_REREADS
     while pending:
         chunk, again = pending.popleft()
         if again:
-            if rereads >= PNIC_MAX_REREADS:
+            if rereads == 0 and not answered:
+                pending.appendleft((chunk, True))
+                rest = [moid for others, _ in pending for moid in others]
+                last = PNIC_PROBE_HOSTS - 1
+                probes = list(dict.fromkeys(rest[index * (len(rest) - 1) // last] for index in range(last + 1)))
+                pending.extendleft(([moid], True) for moid in reversed(probes))
+                chunk, _ = pending.popleft()
+                limit += len(probes)
+            chunk = [moid for moid in chunk if moid not in settled]
+            if not chunk:
+                continue
+            if rereads >= (limit if answered else PNIC_PROBE_HOSTS):
                 break
             rereads += 1
         try:
@@ -131,14 +150,16 @@ def read_host_pnics(content: Any, hosts: Sequence[str] | None, *, deadline: floa
                 error = PnicReadTimeout()
                 error.__cause__ = exc
         first_error = first_error or error
-        rest = [moid for moid in chunk if moid not in answered]
+        rest = [moid for moid in chunk if moid not in settled]
         reasons.update(dict.fromkeys(rest, _fault_name(error)))
         if isinstance(error, _STOP_ERRORS):
             for others, _ in pending:
                 for moid in others:
                     reasons.setdefault(moid, _fault_name(error))
             break
-        if len(chunk) > 1:
+        if len(chunk) == 1:
+            settled.update(chunk)
+        else:
             half = (len(rest) + 1) // 2
             pending.extend((part, True) for part in (rest[:half], rest[half:]) if part)
     if hosts and not found:

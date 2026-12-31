@@ -1182,7 +1182,7 @@ async def test_expirations_never_return_license_keys_from_persisted_rows(state_c
 async def pnic_recorded(session, vc, *, started=T2):
     """基本の状態は T2 に、物理 NIC のリンク（Issue #567 の PR C1b）は別に読めた vCenter。"""
     return await recorded(
-        session, vc, state_pnic_instance_uuid="vc", state_pnic_first_success_at=T1,
+        session, vc, instance_uuid="vc", state_pnic_instance_uuid="vc", state_pnic_first_success_at=T1,
         state_pnic_last_started_at=started, state_pnic_last_success_at=started + timedelta(seconds=5),
         state_pnic_last_failure_at=T0, state_pnic_last_error="PnicReadTimeout: x",
         state_pnic_last_warning="warn", state_pnic_last_warning_at=T1, state_pnic_object_count=4,
@@ -1230,7 +1230,7 @@ async def test_host_pnic_is_returned_only_by_key_with_its_own_recording(
 
 async def test_host_pnic_is_disabled_by_its_own_and_every_parent_setting(state_client, state_session, state_settings):
     vc = await add_center(state_session)
-    await pnic_recorded(state_session, vc)
+    state = await pnic_recorded(state_session, vc)
     # 既定で無効。基本の状態は記録中のまま。
     assert (await get_states(state_client, vc, "h1", key="host.pnic")).json()["status"] == "disabled"
     assert (await get_states(state_client, vc, "h1")).json()["status"] == "ok"
@@ -1242,6 +1242,12 @@ async def test_host_pnic_is_disabled_by_its_own_and_every_parent_setting(state_c
         "state_pnic_last_error": "PnicReadTimeout: x", "state_pnic_last_warning": "warn",
         "state_pnic_last_warning_at": iso(T1), "state_pnic_object_count": 4,
     }
+    # vCenter を作り直したら、読めた回が来るまで、前の vCenter の成功の記録を出さない（失敗は残す）。
+    state.instance_uuid = "vc-2"
+    await state_session.flush()
+    replaced = (await state_client.get(STATUS)).json()["vcenters"][0]
+    assert {key for key in replaced if key.startswith("state_pnic_") and replaced[key] is not None} == {
+        "state_pnic_last_failure_at", "state_pnic_last_error"}
     state_settings.inventory_state_pnic_enabled = True
     assert (await state_client.get(STATUS)).json()["pnic_enabled"] is True
     for flag in ("scheduler_enabled", "inventory_sync_enabled", "inventory_state_enabled"):

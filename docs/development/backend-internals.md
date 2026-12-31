@@ -206,9 +206,9 @@ Issue #564 の状態の記録は、構成の記録（`inventory_config_states`�
   - 新しい例外の型を足したら `_READ_ERRORS` にも足す（画面の案内は「画面が前提にする記録の文字列」を見る）。
   - テストは `tests/services/test_tail_reads.py`。`tests/fixtures/fake_vcenter.py` の `FakeVCenter` は、pyVmomi の要求の直列化まで本物で流し、送った要求の列と XML を残す。同期の要求の列を変える変更は、`REQUESTS_BEFORE` に当たる。
 - **物理 NIC のリンクの状態と速度（Issue #567 の PR C1b。既定で無効）:** 正本は同じ計画書の 2.4。上の仕組みに載せる。キーは `host.pnic`、要素は装置名。
-  - 読み取りは `collectors/pnic_state.py` の `read_host_pnics`。接続中のホストを 100 台ずつの組にして `config.network.pnic` だけを読む。1 組の失敗は、`InvalidProperty`・接続の失敗・時間切れなら残りをやめ、ほかの例外なら半分ずつに分けて後ろに回して読み直す（1 回の同期で `PNIC_MAX_REREADS` 回まで）。pyVmomi は応答の全体を先に解釈するので、1 台の値の異常が組の全体の例外になるためである。`read_host_pages` は使わない（1 台ずつの読み直しが 3 台続けて失敗すると、残りを読まないため）。
+  - 読み取りは `collectors/pnic_state.py` の `read_host_pnics`。接続中のホストを 100 台ずつの組にして `config.network.pnic` だけを読む。1 組の失敗は、`InvalidProperty`・接続の失敗・時間切れなら残りをやめ、ほかの例外なら半分ずつに分けて後ろに回して読み直す（1 回の同期で `PNIC_MAX_REREADS` 回まで。どの組も読めなければ、先に離れた `PNIC_PROBE_HOSTS` 台を 1 台ずつ試し、どれも読めなければやめる）。pyVmomi は応答の全体を先に解釈するので、1 台の値の異常が組の全体の例外になるためである。`read_host_pages` は使わない（1 台ずつの読み直しが 3 台続けて失敗すると、残りを読まないため）。
   - 1 台も読めなければ、最初の失敗を投げる。一部だけなら成功で、`PnicRead.unread` と型の名前を警告に残す。
-  - 保存は `services/pnic_state.py` の `persist_host_pnics`。規則は `HOST_PNIC_RULES`（`ENTITY_STATE_RULES` には入れない）。読めなかったホストは `carry_over`。`state_pnic_instance_uuid` が違えば（空を含む）`host.pnic` の行だけを消してやり直す。
+  - 保存は `services/pnic_state.py` の `persist_host_pnics`。規則は `HOST_PNIC_RULES`（`ENTITY_STATE_RULES` には入れない）。読めなかったホストは `carry_over`。`state_pnic_instance_uuid` が違えば（空を含む）`host.pnic` の行だけを消してやり直す。やり直すのは読めた回だけなので、それまでは読む側が前の vCenter の行と成功の列を隠す（`host_pnic_column`。`state_pnic_*` を読むときは、列を直接読まずこれを使う）。
   - API は `key=host.pnic` のときだけ返す。`key` を省いた一覧、発火時の材料、LLM の材料、調査資料には入れない（`tests/test_storage_nfs_not_exported.py`・`tests/test_entity_state_api.py`）。
   - **実機では未確認。** 値の返り方の推測は `tests/fixtures/pnic_samples.py` の 1 か所に集めている。値の読み方を直すときは、そこに `origin="real"` の見本を足してから直す。
 - **ホストごとのマウントの状態（Issue #562 の PR E1）:** 正本は [計画書](../plans/2026-12-08-storage-paths.md) の 2.9。今の値と変化は同じ表で、収集の状態は新しい表 `inventory_storage_sync_states`（`vcenter_id` が主キー、`mount_*` の列）。

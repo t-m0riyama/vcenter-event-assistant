@@ -84,17 +84,50 @@ def test_one_broken_host_never_costs_the_rest_of_its_batch(bad, error):
     assert sizes(content)[:3] == [100, 50, 50] and len(sizes(content)) <= 2 + 14
 
 
-def test_rereads_are_limited_when_every_host_is_broken():
-    content = content_of(*names(250), error=KeyError("x"))
-    with pytest.raises(KeyError):
+def test_rereads_stop_early_when_no_host_can_be_read():
+    """どのホストも同じ理由で読めない環境では、離れた 5 台を 1 台ずつ試してやめる。"""
+    content = content_of(*names(250), error=vim.fault.NoPermission())
+    with pytest.raises(vim.fault.NoPermission):
         read_host_pnics(content, names(250), deadline=FOREVER)
-    assert len(sizes(content)) == 3 + pnic_state.PNIC_MAX_REREADS
+    assert sizes(content) == [100, 100, 50, 1, 1, 1, 1, 1]
+    tried = [call.kwargs["specSet"][0].objectSet[0].obj._moId for call in
+             content.propertyCollector.RetrievePropertiesEx.call_args_list[3:]]
+    assert tried == ["host-000", "host-062", "host-124", "host-186", "host-249"]
+
+
+def test_rereads_are_limited_when_many_hosts_are_broken():
+    bad = [moid for index, moid in enumerate(names(300)) if index % 3 == 1]
+    content = content_of(*bad)
+    read = read_host_pnics(content, names(300), deadline=FOREVER)
+    assert len(sizes(content)) == 3 + pnic_state.PNIC_PROBE_HOSTS + pnic_state.PNIC_MAX_REREADS
+    assert read.hosts and not set(bad) & set(read.hosts) and read.reasons == ("KeyError",)
+
+
+@pytest.mark.parametrize("bad", [(0, 1, 2, 3), (0, 25, 49, 74, 98), (0,)], ids=["neighbors", "most-samples", "first"])
+def test_a_few_broken_hosts_in_a_single_batch_cost_nobody_else(bad):
+    hosts = names(100)
+    content = content_of(*(hosts[index] for index in bad))
+    read = read_host_pnics(content, hosts, deadline=FOREVER)
+    assert set(hosts) - set(read.hosts) == {hosts[index] for index in bad}
+    # 1 台だけの要求で失敗したホストは、もう読み直さない（後の組を巻き添えにしない）。
+    requests = [[item.obj._moId for item in call.kwargs["specSet"][0].objectSet] for call in
+                content.propertyCollector.RetrievePropertiesEx.call_args_list]
+    for index, asked in enumerate(requests):
+        assert len(asked) > 1 or not any(asked[0] in later for later in requests[index + 1:])
+
+
+def test_a_host_that_answers_without_a_value_does_not_keep_the_failure_of_its_batch():
+    read = read_host_pnics(content_of("host-001", silent={"host-002"}), names(4), deadline=FOREVER)
+    assert (list(read.hosts), read.reasons) == (["host-000", "host-003"], ("KeyError", "値なし"))
+    read = read_host_pnics(content_of("host-101", silent={"host-102"}), names(103), deadline=FOREVER)
+    assert (read.unread, read.reasons) == (2, ("KeyError", "値なし"))
 
 
 def test_hosts_left_when_the_rereads_run_out_are_counted_as_unread(monkeypatch):
     monkeypatch.setattr(pnic_state, "PNIC_MAX_REREADS", 1)
-    read = read_host_pnics(content_of("host-003"), names(4), deadline=FOREVER)
-    assert (list(read.hosts), read.unread, read.reasons) == (["host-000", "host-001"], 2, ("KeyError",))
+    monkeypatch.setattr(pnic_state, "PNIC_BATCH_SIZE", 4)
+    read = read_host_pnics(content_of("host-007"), names(8), deadline=FOREVER)
+    assert (list(read.hosts), read.unread, read.reasons) == (names(6), 2, ("KeyError",))
 
 
 def test_a_reread_batch_leaves_no_trace_of_the_first_failure():
