@@ -4,14 +4,28 @@ import { ApiError } from '../../api'
 import { getInventoryConfigDiffs, type InventoryConfigDiffQuery } from '../../api/inventory'
 import type { InventoryConfigDiffResponse } from '../../api/schemas'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
+import { getCollectionFailureState } from '../../utils/collectionFailureState'
 import { TimelineConfigDiffList } from './TimelineConfigDiffList'
 
 type DiffResult = Pick<InventoryConfigDiffQuery, 'from' | 'to'> & ({ data: InventoryConfigDiffResponse } | { error: string })
 
-function statusMessage(result: DiffResult | null): string | null {
+/** 分散スイッチの記録の状態（Issue #567）。別に読んで記録するので、構成の全体の話に読めない文にする。差分の有無を言えるときは null。 */
+function dvsStatusMessage({ status, disabled_by, last_success_at: success, last_failure_at: failure }: InventoryConfigDiffResponse, timeZone: string): string | null {
+  if (status === 'disabled') {
+    if (disabled_by === 'vcenter') return 'vCenter の接続が無効のため、分散スイッチの構成を記録していません。'
+    return `分散スイッチの構成の記録は無効です${disabled_by ? `（${disabled_by}）` : ''}。`
+  }
+  if (status === 'not_recorded') return 'まだ分散スイッチの構成を読み取っていません。'
+  if (!success || getCollectionFailureState(success, failure ?? null) !== 'current') return null
+  return `分散スイッチの構成を読めていません。最後に読めたのは ${formatIsoInTimeZone(success, timeZone)} です。`
+}
+
+function statusMessage(result: DiffResult | null, timeZone: string): string | null {
   if (!result) return '構成の差分を読み込み中…'
   if ('error' in result) return result.error
-  const { status, total } = result.data
+  const { source, status, total } = result.data
+  const dvsMessage = source === 'dvs' ? dvsStatusMessage(result.data, timeZone) : null
+  if (dvsMessage) return dvsMessage
   if (status === 'disabled') return '構成の差分の記録は無効です'
   if (status === 'not_recorded') return 'まだ構成を読み取っていません'
   return total === 0 ? 'この期間に観測した構成の差分はありません' : null
@@ -68,7 +82,7 @@ export function TimelineConfigDiffSection({ query, timeZone, showingSaved, quiet
         ? <h4 id={headingId} className="timeline-section-title">構成の差分</h4>
         : <h3 id={headingId} className="timeline-section-title">構成の差分</h3>}
       <div className="timeline-config-diffs__content">
-        <p className="hint timeline-config-diffs__status" role="status">{updating ? '構成の差分を更新中…' : statusMessage(result)}</p>
+        <p className="hint timeline-config-diffs__status" role="status">{updating ? '構成の差分を更新中…' : statusMessage(result, timeZone)}</p>
         {data && displayed && (
           <>
             <p className="hint">{data.target.name}{showingSaved && '（現在残っている差分）'}</p>

@@ -178,10 +178,16 @@ class IncidentTimelineConfigDiff(BaseModel):
 
 class InventoryConfigDiffResponse(BaseModel):
     target: InventoryTarget
+    # どの記録の状態か。dvs は分散スイッチと分散ポートグループ（Issue #567。別に読むので、成否も別に持つ）。
+    source: Literal["config", "dvs"]
     status: Literal["disabled", "not_recorded", "ok"]
+    # 無効にしている設定の名前（環境変数の名前）。vCenter の接続なら vcenter。
+    disabled_by: str | None
     first_success_at: datetime | None
     recorded_since: datetime | None
     last_success_at: datetime | None
+    # last_success_at より新しければ、前回の値のまま。
+    last_failure_at: datetime | None
     items: list[IncidentTimelineConfigDiff]
     total: int
 
@@ -208,6 +214,16 @@ class InventoryVCenterStatus(BaseModel):
     config_last_warning_at: datetime | None = None
     config_object_count: int | None = None
     config_deferred_count: int | None = None
+    # 分散スイッチの構成（Issue #567）。has_targets が false なら、読む対象が無いので読んでいない。
+    config_dvs_has_targets: bool | None = None
+    config_dvs_first_success_at: datetime | None = None
+    config_dvs_last_started_at: datetime | None = None
+    config_dvs_last_success_at: datetime | None = None
+    config_dvs_last_failure_at: datetime | None = None
+    config_dvs_last_error: str | None = None
+    config_dvs_last_warning: str | None = None
+    config_dvs_last_warning_at: datetime | None = None
+    config_dvs_object_count: int | None = None
     state_first_success_at: datetime | None = None
     state_last_started_at: datetime | None = None
     state_last_success_at: datetime | None = None
@@ -264,6 +280,11 @@ class InventoryVCenterStatus(BaseModel):
         "config_last_success_at",
         "config_last_failure_at",
         "config_last_warning_at",
+        "config_dvs_first_success_at",
+        "config_dvs_last_started_at",
+        "config_dvs_last_success_at",
+        "config_dvs_last_failure_at",
+        "config_dvs_last_warning_at",
         "state_first_success_at",
         "state_last_started_at",
         "state_last_success_at",
@@ -305,6 +326,8 @@ class InventoryStatusResponse(BaseModel):
     vcenters: list[InventoryVCenterStatus]
     # 物理 NIC のリンクの記録（Issue #567）の有効。既定で無効。
     pnic_enabled: bool = False
+    # 分散スイッチの構成の記録（Issue #567）の有効。既定で無効。
+    dvs_enabled: bool = False
     # マウントの状態のジョブ（Issue #562 の PR E1）の有効と間隔。
     mount_enabled: bool = False
     mount_interval_seconds: int = 300

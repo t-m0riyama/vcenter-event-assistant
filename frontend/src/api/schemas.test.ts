@@ -569,6 +569,10 @@ describe('inventory API schemas', () => {
       items: [item], total: 1,
     }
     expect(inventoryConfigDiffResponseSchema.parse(raw)).toEqual(raw)
+    // 分散スイッチの記録の状態（Issue #567）。上の raw は、項目の無い古い応答。
+    const dvs = { ...raw, source: 'dvs', disabled_by: 'INVENTORY_CONFIG_DVS_ENABLED', last_failure_at: null }
+    expect(inventoryConfigDiffResponseSchema.parse(dvs)).toEqual(dvs)
+    expect(inventoryConfigDiffResponseSchema.safeParse({ ...dvs, last_failure_at: 'yesterday' }).success).toBe(false)
     expect(inventoryConfigDiffResponseSchema.safeParse({ ...raw, status: 'unknown' }).success).toBe(false)
     expect(inventoryConfigDiffResponseSchema.safeParse({ ...raw, items: [{ ...item, observed_at: 'yesterday' }] }).success).toBe(false)
     expect(inventoryConfigDiffResponseSchema.safeParse({ ...raw, items: [{ ...item, new_value: undefined }] }).success).toBe(false)
@@ -629,6 +633,22 @@ describe('inventory API schemas', () => {
         expect(inventoryStatusResponseSchema.safeParse({ ...raw, vcenters }).success, field).toBe(false)
       }
     }
+  })
+
+  it('収集状態の config_dvs_* と dvs_enabled を落とさずに読む', () => {
+    const at = '2026-12-31T00:00:00Z'
+    const raw = {
+      enabled: true, config_enabled: true, dvs_enabled: false, interval_seconds: 300, timeout_seconds: 60,
+      vcenters: [{
+        vcenter_id: '11111111-1111-4111-8111-111111111111', vcenter_name: 'lab', is_enabled: true,
+        first_success_at: null, last_started_at: null, last_success_at: null, last_failure_at: null,
+        last_error: null, last_warning: null, last_warning_at: null, object_count: null, relation_count: null,
+        config_dvs_has_targets: null, config_dvs_first_success_at: at, config_dvs_last_started_at: at,
+        config_dvs_last_success_at: at, config_dvs_last_failure_at: at, config_dvs_last_error: 'DvsReadTimeout',
+        config_dvs_last_warning: '警告', config_dvs_last_warning_at: at, config_dvs_object_count: 3,
+      }],
+    }
+    expect(inventoryStatusResponseSchema.parse(raw)).toEqual(raw)
   })
 
   it('VM とホストの状態の API の応答を読む', () => {

@@ -609,7 +609,8 @@ async def test_config_diff_card_availability(config_db, dialect, case, monkeypat
     (card,) = await timeline._attach_config_diffs(config_db, groups, retention_start=cut)
     assert card.diffs == ([] if case == "empty" else None)
     assert card.diffs_total == 0
-    assert len(calls) == (0 if case in {"no_vcenter", "no_moid"} else 1)
+    # 構成と分散スイッチの記録の始まりを、1 回ずつ見る。
+    assert len(calls) == (0 if case in {"no_vcenter", "no_moid"} else 2)
 
 
 @pytest.mark.parametrize("replacement", [False, True])
@@ -775,6 +776,122 @@ async def test_config_diff_report_shows_multiple_targets_and_pre_reset_note(view
     assert all("記録をやり直す前の値" not in row for row in rows[1:])
 
 
+PORTGROUP = "vim.event.DVPortgroupReconfiguredEvent"
+INHERITED = "DVS の既定に従う"
+
+
+def _dvs_diff(vc: VCenter, after: float, observed: float, **options: object) -> InventoryConfigDiff:
+    return _diff(vc, after, observed, **{
+        "moid": "pg-1", "category": "dvs_portgroup", "entity_type": "DistributedVirtualPortgroup",
+        "entity_name": "prod-net", "attribute": "vlan", "old_value": '"inherited"', "new_value": '"4094"', **options,
+    })
+
+
+@pytest.mark.parametrize(("config", "dvs", "current", "shown", "since"), [
+    (0, 0, True, ["vm-1", "pg-1"], 0),
+    (0, 11, True, ["vm-1"], 0),
+    (0, None, True, ["vm-1"], 0),
+    (0, 0, False, ["vm-1"], 0),
+    (None, 9.5, True, ["pg-1"], 9.5),
+    (9.5, 0, True, ["vm-1", "pg-1"], 0),
+], ids=["both", "dvs-starts-after-the-card", "dvs-never-read", "dvs-of-a-replaced-vcenter", "only-dvs",
+        "config-restarted-later"])
+@pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
+async def test_config_diff_card_uses_the_start_of_each_kind(
+    config_db, dialect, config_clock, config, dvs, current, shown, since,
+):
+    vc = _vc()
+    config_db.add(vc)
+    await config_db.flush()
+    config_db.add_all([
+        InventorySyncState(
+            vcenter_id=vc.id, instance_uuid="vc", config_dvs_instance_uuid="vc" if current else "old",
+            config_first_success_at=None if config is None else _time(config),
+            config_dvs_first_success_at=None if dvs is None else _time(dvs),
+        ),
+        _event(vc, 10, PORTGROUP, "prod-net", entity_moid="pg-1", chain_id=12, collector_id=EVENTS),
+        _event(vc, 10, PORTGROUP, "guest", entity_moid="vm-1", chain_id=12, collector_id=EVENTS),
+        _diff(vc, 9, 10), _dvs_diff(vc, 9, 10.5),
+    ])
+    await config_db.flush()
+    request = IncidentTimelineViewRequest.model_validate(_request())
+    result = await build_incident_timeline_view(config_db, request, owner_key="config-diff")
+    (card,) = result.highlights.config_changes
+    assert [diff.entity_moid for diff in card.diffs] == shown and card.diffs_total == len(shown)
+    # 混ざったカードでは早い方。「記録をやり直す前の値」と誤って付けない。
+    assert card.diffs_first_success_at == _time(since)
+
+
+async def test_dvs_config_diff_is_readable_in_the_report_and_saved_material_but_not_sent_to_the_llm(
+    viewer_client, config_clock,
+):
+    from vcenter_event_assistant.db.models import Incident, IncidentSnapshot
+    from vcenter_event_assistant.services import alert_evidence
+    from vcenter_event_assistant.services.llm.incident_llm_material import (
+        IncidentMaterialSource,
+        build_incident_material,
+    )
+    from vcenter_event_assistant.settings_binding import require_settings
+
+    vc = _vc()
+    async with session_scope() as session:
+        session.add(vc)
+        await session.flush()
+        session.add_all([
+            InventorySyncState(vcenter_id=vc.id, instance_uuid="vc", config_dvs_instance_uuid="vc",
+                               config_dvs_first_success_at=START),
+            _event(vc, 10, PORTGROUP, "prod-net", entity_moid="pg-1", chain_id=12, collector_id=EVENTS),
+            _event(vc, 10, PORTGROUP, "switch-1", entity_moid="dvs-1", chain_id=12, collector_id=EVENTS),
+            _dvs_diff(vc, 9, 10),
+            _dvs_diff(vc, 9, 10, attribute="active_uplinks", new_value='["only-in-dvs-diff"]'),
+            _dvs_diff(vc, 9, 10, moid="dvs-1", category="dvs", entity_name="switch-1", attribute="default_blocked",
+                      entity_type="VmwareDistributedVirtualSwitch", old_value="false", new_value="true"),
+        ])
+
+    response = await viewer_client.post(
+        "/api/incident-timeline/export", params={"format": "zip"}, json=_request(),
+    )
+    assert response.status_code == 200, response.text
+    with ZipFile(io.BytesIO(response.content)) as archive:
+        report = archive.read("report.md").decode()
+        exported = json.loads(archive.read("result.json"))
+    section = report.split("### 構成変更\n")[1].split("### ")[0]
+    for line in (
+        "` switch-1 ` / ` 分散スイッチ ` / ` 既定の全ポートの遮断 `: ` false ` → ` true `",
+        f"` prod-net ` / ` 分散ポートグループ ` / ` アクティブなアップリンク `: ` {INHERITED} `"
+        ' → ` ["only-in-dvs-diff"] `',
+        f"` prod-net ` / ` 分散ポートグループ ` / ` VLAN `: ` {INHERITED} ` → ` 4094 `",
+    ):
+        assert line in section
+    assert not any(name in section for name in ("inherited", "dvs_portgroup", "active_uplinks", "default_blocked"))
+
+    # 発火時の材料（インシデントの調査資料の ZIP にも入る）は、同じ文を持つ。
+    view = IncidentTimelineViewRequest.model_validate(_request())
+    saved = await alert_evidence._build_timeline(require_settings(), view)
+    for payload in (exported, saved):
+        (card,) = payload["highlights"]["config_changes"]
+        assert [(d["category_label"], d["old_value"], d["new_value"]) for d in card["diffs"]] == [
+            ("分散スイッチ", False, True), ("分散ポートグループ", INHERITED, ["only-in-dvs-diff"]),
+            ("分散ポートグループ", INHERITED, "4094"),
+        ]
+
+    # 保存した材料から LLM に送る形を作ると、カードは残り、差分の中身は入らない。
+    incident = Incident(id=uuid.uuid4(), title="t", started_at=START, created_at=START, updated_at=START)
+    snapshot = IncidentTimelineManualSnapshot(
+        id=uuid.uuid4(), from_time=START, to_time=END, timestamp_utc=START, created_at=START,
+        result_payload=saved)
+    link = IncidentSnapshot(id=1, incident_id=incident.id, snapshot_id=snapshot.id, added_at=START)
+    material = build_incident_material(IncidentMaterialSource(
+        incident=incident, snapshots=[(link, snapshot)],
+        timelines=[IncidentTimelineViewResponse.model_validate(saved)],
+    ))
+    sent = json.dumps([material.payload, material.reverse_map], ensure_ascii=False, default=str)
+    assert sent.count('"diffs_total": 3') == 2
+    for word in (INHERITED, "inherited", "4094", "only-in-dvs-diff", "分散スイッチ", "分散ポートグループ",
+                 "アップリンク", "全ポートの遮断", '"diffs"', "default_blocked"):
+        assert word not in sent, word
+
+
 async def test_config_diff_snapshot_with_legacy_card_loads(viewer_client):
     sid = uuid.uuid4()
     async with session_scope() as session:
@@ -849,15 +966,18 @@ async def test_config_diff_values_stay_out_of_chat_and_digest_llm(monkeypatch, c
         session.add(vc)
         await session.flush()
         session.add_all([
-            InventorySyncState(vcenter_id=vc.id, config_first_success_at=START),
+            InventorySyncState(vcenter_id=vc.id, config_first_success_at=START, instance_uuid="vc",
+                               config_dvs_instance_uuid="vc", config_dvs_first_success_at=START),
             _event(vc, 10, VM, "guest", 80, entity_moid="vm-1"),
             _diff(vc, 9, 11, attribute="guest_id", new_value=json.dumps(value)),
+            _event(vc, 30, PORTGROUP, "prod-net", 80, entity_moid="pg-1"),
+            _dvs_diff(vc, 29, 31, new_value=json.dumps(value)),
         ])
         await session.flush()
 
         request = IncidentTimelineViewRequest.model_validate(_request())
         view = await build_incident_timeline_view(session, request, owner_key="config-diff")
-        assert view.highlights.config_changes[0].diffs[0].new_value == value
+        assert [change.diffs[0].new_value for change in view.highlights.config_changes] == [value, value]
         settings = require_settings()
         for name in ("chat", "digest"):
             monkeypatch.setattr(settings, f"llm_{name}_api_key", "test-key")
@@ -890,7 +1010,10 @@ async def test_config_diff_values_stay_out_of_chat_and_digest_llm(monkeypatch, c
         await run_digest_once(session, kind="weekly", from_utc=START, to_utc=END, settings=settings)
 
     assert set(prompts) == {"chat", "digest"}
-    assert all(VM in prompt and value not in prompt and '"diffs"' not in prompt for prompt in prompts.values())
+    assert all(
+        VM in prompt and PORTGROUP in prompt and not any(word in prompt for word in (value, INHERITED, '"diffs"'))
+        for prompt in prompts.values()
+    )
 
 
 @pytest.mark.parametrize("dialect_name", ["sqlite", "postgresql"])

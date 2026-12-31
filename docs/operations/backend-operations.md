@@ -656,8 +656,11 @@ vCenter を順に収集するため、1 回のジョブの読み取り待ち時�
   - 同期の一番最後に、別の要求で読んで別に保存する。失敗しても、その回のほかの構成と状態の記録とその成否は変わらない。例外は次の回で、vCenter のホスト名の問い合わせ（DNS）が返らないと、次の回の収集が「前回の読み取りがまだ実行中です。」で失敗することがある。上限は `INVENTORY_SYNC_TIMEOUT_SECONDS` の 1 割（既定 30 秒）。
   - 分散ポートグループが 1 つも見えず、記録も無い vCenter には、要求を送らない。往復は、読む回だけ 3 回増える（対象が 1,000 を超えると、1,000 ごとにさらに 1 回）。
   - 値を読めなかった対象は前回の値を残し、件数を警告に残す。1 つも読めなければ失敗にする。前回あった分散スイッチか分散ポートグループが 1 つも返らないと、1 回目は記録を残して失敗にし、2 回続いたら消す。
-  - **まだ有効にしない。** 記録の状態を返す API と項目の表示名は、次の PR で足す。それまでは、分散スイッチの記録が無効・未記録・失敗中でも、差分の API とカードはホスト・クラスタ・VM の構成の記録の状態で答え、種類は `dvs_portgroup` のような内部の名前で出る。有効にした間に保存した調査資料と発火時の材料には、種類と項目が内部の名前（`dvs_portgroup`・`vlan`・`inherited` など）のまま残り、後の版でも直らない。
-  - 成否は `inventory_sync_states` の `config_dvs_*` の列に残る。読み取りのログは `inventory tail read vcenter_id=… read=config_dvs …`（INFO）、失敗は `inventory config_dvs sync failed`（WARNING）。
+  - **実機で確かめるまで有効にしない。** 値の返り方と権限を実機で確かめておらず、有効にするのは後の版にする。画面もタイムラインの「構成の差分」の欄（無効・未記録・失敗中の別を出す）のほかは対応していない。設定の vCenter 一覧には出ないので、失敗の内容は下の API で確かめる。
+  - PR D1b-1 の版（PR #771）で有効にした間に保存した調査資料と発火時の材料には、種類と項目が内部の名前（`dvs_portgroup`・`vlan`・`inherited` など）のまま残り、後の版でも直らない。
+  - 収集の状態は `GET /api/inventory/status` の `dvs_enabled` と、vCenter ごとの `config_dvs_*`。`config_dvs_has_targets` が `false` の vCenter は、分散ポートグループが見えず記録も無いので読んでいない（前に残った失敗は返さない）。vCenter を作り直した後は、次に読めるまで、前の vCenter の成功の時刻と警告を返さない。
+  - 対象ごとの記録の状態は `GET /api/inventory/config-diffs` の `source`・`status`・`disabled_by`・`last_failure_at`（[API の説明](../development/backend.md)）。
+  - 成否は `inventory_sync_states` の `config_dvs_*` の列に残る（列には、上の API が返さない失敗も残る）。読み取りのログは `inventory tail read vcenter_id=… read=config_dvs …`（INFO）、失敗は `inventory config_dvs sync failed`（WARNING）。
 - `INVENTORY_CONFIG_RETENTION_DAYS`（既定 30、最小 1）は構成の差分の保持期間。イベントの保持期間とは独立している。構成の読み取りが無効でも、保持期間を過ぎた差分は定期削除の対象になる。
 
 #### VM とホストの状態の記録
