@@ -216,6 +216,15 @@ class InventoryVCenterStatus(BaseModel):
     state_last_warning: str | None = None
     state_last_warning_at: datetime | None = None
     state_object_count: int | None = None
+    # 物理 NIC のリンクの読み取り（Issue #567）。
+    state_pnic_first_success_at: datetime | None = None
+    state_pnic_last_started_at: datetime | None = None
+    state_pnic_last_success_at: datetime | None = None
+    state_pnic_last_failure_at: datetime | None = None
+    state_pnic_last_error: str | None = None
+    state_pnic_last_warning: str | None = None
+    state_pnic_last_warning_at: datetime | None = None
+    state_pnic_object_count: int | None = None
     # ホストごとのマウントの状態のジョブ（Issue #562 の PR E1）。
     mount_first_success_at: datetime | None = None
     mount_last_started_at: datetime | None = None
@@ -260,6 +269,11 @@ class InventoryVCenterStatus(BaseModel):
         "state_last_success_at",
         "state_last_failure_at",
         "state_last_warning_at",
+        "state_pnic_first_success_at",
+        "state_pnic_last_started_at",
+        "state_pnic_last_success_at",
+        "state_pnic_last_failure_at",
+        "state_pnic_last_warning_at",
         "mount_first_success_at",
         "mount_last_started_at",
         "mount_last_success_at",
@@ -289,6 +303,8 @@ class InventoryStatusResponse(BaseModel):
     interval_seconds: int
     timeout_seconds: int
     vcenters: list[InventoryVCenterStatus]
+    # 物理 NIC のリンクの記録（Issue #567）の有効。既定で無効。
+    pnic_enabled: bool = False
     # マウントの状態のジョブ（Issue #562 の PR E1）の有効と間隔。
     mount_enabled: bool = False
     mount_interval_seconds: int = 300

@@ -26,6 +26,7 @@ from vcenter_event_assistant.db.models import (
 )
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.main import create_app
+from vcenter_event_assistant.services import alert_evidence
 from vcenter_event_assistant.services.inventory import persist_inventory
 from vcenter_event_assistant.settings import get_settings
 
@@ -578,7 +579,7 @@ async def test_inventory_status_returns_state_columns(state_client, state_sessio
     body = (await state_client.get(STATUS)).json()
     assert body["state_enabled"] is True
     item = body["vcenters"][0]
-    assert {key: item[key] for key in item if key.startswith("state_")} == {
+    assert {key: item[key] for key in item if key.startswith("state_") and not key.startswith("state_pnic_")} == {
         "state_first_success_at": iso(T0),
         "state_last_started_at": iso(T2),
         "state_last_success_at": iso(T2 + timedelta(seconds=5)),
@@ -1176,6 +1177,78 @@ async def test_expirations_never_return_license_keys_from_persisted_rows(state_c
 
 
 # --- ホストごとのマウントの状態（Issue #562 の PR E1） ---
+
+
+async def pnic_recorded(session, vc, *, started=T2):
+    """基本の状態は T2 に、物理 NIC のリンク（Issue #567 の PR C1b）は別に読めた vCenter。"""
+    return await recorded(
+        session, vc, state_pnic_instance_uuid="vc", state_pnic_first_success_at=T1,
+        state_pnic_last_started_at=started, state_pnic_last_success_at=started + timedelta(seconds=5),
+        state_pnic_last_failure_at=T0, state_pnic_last_error="PnicReadTimeout: x",
+        state_pnic_last_warning="warn", state_pnic_last_warning_at=T1, state_pnic_object_count=4,
+    )
+
+
+async def test_host_pnic_is_returned_only_by_key_with_its_own_recording(
+    state_client, state_session, state_settings, fixed_now
+):
+    vc = await add_center(state_session)
+    state_settings.inventory_state_pnic_enabled = True
+    link = {"link": "up", "speed_mb": 1000, "duplex": True}
+    state_session.add_all([
+        state_row(vc, "h1", "host.boot", {"boot_time": "x"}, entity_type="HostSystem"),
+        state_row(vc, "h1", "host.pnic", link, verified=T2, entity_type="HostSystem", element="vmnic0"),
+        state_row(vc, "h1", "host.pnic", link, verified=T1, entity_type="HostSystem", element="vmnic1"),
+        change_row(vc, T1, T2, moid="h1", key="host.pnic", entity_type="HostSystem", element="vmnic0",
+                   old_value='{"speed_mb":10000}', new_value='{"speed_mb":1000}'),
+        change_row(vc, T1, T2, moid="h1", key="host.overall_status", entity_type="HostSystem",
+                   old_value='{"status":"green"}', new_value='{"status":"red"}'),
+    ])
+    await state_session.flush()
+    assert (await get_states(state_client, vc, "h1", key="host.pnic")).json()["status"] == "not_recorded"
+    await pnic_recorded(state_session, vc)
+    # key を省いた一覧と、発火時の材料（調査資料の ZIP にも入る）には出さない。
+    assert [i["key"] for i in (await get_states(state_client, vc, "h1")).json()["items"]] == ["host.boot"]
+    plain = (await get_changes(state_client, vc, "h1")).json()
+    assert ([i["key"] for i in plain["items"]], plain["total"]) == (["host.overall_status"], 1)
+    work = alert_evidence._Work(uuid4(), 1, T1, T2, T0, T2, alert_evidence.EvidenceSubject(vc, "h1", None))
+    states = await alert_evidence._entity_states(state_session, state_settings, work, NOW)
+    changes = await alert_evidence._state_changes(state_session, state_settings, work, NOW)
+    assert "host.boot" in json.dumps(states) and "host.overall_status" in json.dumps(changes)
+    assert "pnic" not in json.dumps([states, changes]) and "vmnic" not in json.dumps([states, changes])
+
+    body = (await get_states(state_client, vc, "h1", key="host.pnic")).json()
+    assert (body["status"], body["first_success_at"], body["last_started_at"], body["last_error"]) == (
+        "ok", iso(T1), iso(T2), "PnicReadTimeout: x")
+    assert [(i["key_label"], i["element"], i["value"], i["carried_over"]) for i in body["items"]] == [
+        ("物理 NIC のリンク", "vmnic0", link, False), ("物理 NIC のリンク", "vmnic1", link, True)]
+    body = (await get_changes(state_client, vc, "h1", key="host.pnic")).json()
+    assert [(i["element"], i["old_value"], i["new_value"]) for i in body["items"]] == [
+        ("vmnic0", {"speed_mb": 10000}, {"speed_mb": 1000})]
+    assert body["recorded_since"] == iso(T1)
+
+
+async def test_host_pnic_is_disabled_by_its_own_and_every_parent_setting(state_client, state_session, state_settings):
+    vc = await add_center(state_session)
+    await pnic_recorded(state_session, vc)
+    # 既定で無効。基本の状態は記録中のまま。
+    assert (await get_states(state_client, vc, "h1", key="host.pnic")).json()["status"] == "disabled"
+    assert (await get_states(state_client, vc, "h1")).json()["status"] == "ok"
+    body = (await state_client.get(STATUS)).json()
+    assert body["pnic_enabled"] is False
+    assert {key: found for key, found in body["vcenters"][0].items() if key.startswith("state_pnic_")} == {
+        "state_pnic_first_success_at": iso(T1), "state_pnic_last_started_at": iso(T2),
+        "state_pnic_last_success_at": iso(T2 + timedelta(seconds=5)), "state_pnic_last_failure_at": iso(T0),
+        "state_pnic_last_error": "PnicReadTimeout: x", "state_pnic_last_warning": "warn",
+        "state_pnic_last_warning_at": iso(T1), "state_pnic_object_count": 4,
+    }
+    state_settings.inventory_state_pnic_enabled = True
+    assert (await state_client.get(STATUS)).json()["pnic_enabled"] is True
+    for flag in ("scheduler_enabled", "inventory_sync_enabled", "inventory_state_enabled"):
+        setattr(state_settings, flag, False)
+        assert (await state_client.get(STATUS)).json()["pnic_enabled"] is False, flag
+        assert (await get_states(state_client, vc, "h1", key="host.pnic")).json()["status"] == "disabled", flag
+        setattr(state_settings, flag, True)
 
 
 async def mount_recorded(session, vc, *, first=T0, started=T2, success=None, **columns):

@@ -588,8 +588,12 @@ async def test_inventory_status_returns_configuration_and_empty_vcenters(
         "paths_first_success_at", "paths_last_started_at", "paths_last_success_at", "paths_last_failure_at",
         "paths_last_error", "paths_last_warning", "paths_last_warning_at", "paths_object_count",
     }
+    # 物理 NIC のリンクの列（Issue #567 の PR C1b）も、記録が無いので null。値は tests/test_entity_state_api.py の
+    # test_host_pnic_is_disabled_by_its_own_and_every_parent_setting が確かめる。
+    pnic_columns = {key for key in present if key.startswith("state_pnic_")}
+    assert len(pnic_columns) == 8
     for item in (missing, present):
-        assert all(item.pop(key) is None for key in mount_columns | mapping_columns | paths_columns)
+        assert all(item.pop(key) is None for key in mount_columns | mapping_columns | paths_columns | pnic_columns)
     times = {
         "first_success_at": T0,
         "last_started_at": T2,
