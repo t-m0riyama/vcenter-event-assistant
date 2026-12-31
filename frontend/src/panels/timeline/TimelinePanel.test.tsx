@@ -2437,6 +2437,43 @@ describe('TimelinePanel', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(configSection().getByText(/観測の時刻/)).toBeInTheDocument()
   })
 
+  // 分散スイッチは別に記録する（Issue #567）。構成の全体の話に読めない文にする。
+  const DVS_AT = '2026-03-22T00:20:00Z'
+  it.each<[string, Record<string, unknown>, string]>([
+    ['分散スイッチの設定が無効', { status: 'disabled', disabled_by: 'INVENTORY_CONFIG_DVS_ENABLED' }, '分散スイッチの構成の記録は無効です（INVENTORY_CONFIG_DVS_ENABLED）。'],
+    ['親の設定が無効', { status: 'disabled', disabled_by: 'SCHEDULER_ENABLED' }, '分散スイッチの構成の記録は無効です（SCHEDULER_ENABLED）。'],
+    ['接続が無効', { status: 'disabled', disabled_by: 'vcenter' }, 'vCenter の接続が無効のため、分散スイッチの構成を記録していません。'],
+    ['一度も読めていない', { status: 'not_recorded', last_success_at: null, last_failure_at: DVS_AT }, 'まだ分散スイッチの構成を読み取っていません。'],
+    ['失敗中', { last_success_at: CONFIG_DIFF.observed_at, last_failure_at: DVS_AT },
+      `分散スイッチの構成を読めていません。最後に読めたのは ${formatIsoInTimeZone(CONFIG_DIFF.observed_at, 'UTC')} です。`],
+    ['失敗の後に読めた', { last_success_at: DVS_AT, last_failure_at: CONFIG_DIFF.observed_at }, 'この期間に観測した構成の差分はありません'],
+  ])('分散スイッチの記録の状態を示す（%s）', async (_name, overrides, message) => {
+    setup()
+    harness.extra.set('/api/inventory/config-diffs?', () => jsonResponse(configDiffResponse({
+      source: 'dvs', disabled_by: null, last_failure_at: null, items: [], total: 0, ...overrides,
+    })))
+    window.history.replaceState(null, '', FIXED_IMPACT_HASH)
+    renderTimeline()
+    await configSection().findByText(message)
+    expect(configSection().getByRole('status').textContent).toBe(message)
+  })
+
+  it('構成の記録では、無効にしている設定や最後の失敗によらず、今までの文を出す', async () => {
+    setup()
+    const responses = [
+      { status: 'disabled', disabled_by: 'INVENTORY_CONFIG_ENABLED' }, { last_failure_at: '2026-03-23T00:00:00Z' },
+    ]
+    harness.extra.set('/api/inventory/config-diffs?', () => jsonResponse(configDiffResponse({
+      source: 'config', items: [], total: 0, ...responses.shift(),
+    })))
+    window.history.replaceState(null, '', FIXED_IMPACT_HASH)
+    const first = renderTimeline()
+    await configSection().findByText('構成の差分の記録は無効です')
+    first.unmount()
+    renderTimeline()
+    await configSection().findByText('この期間に観測した構成の差分はありません')
+  })
+
   it.each([
     ['disabled', '構成の差分の記録は無効です'],
     ['not_recorded', 'まだ構成を読み取っていません'],

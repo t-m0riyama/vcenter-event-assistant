@@ -64,6 +64,8 @@ from vcenter_event_assistant.services.entity_state_views import (
     get_storage_paths,
 )
 from vcenter_event_assistant.services.inventory_config_diffs import (
+    dvs_config_column,
+    dvs_config_enabled,
     get_inventory_config_diffs,
     inventory_config_enabled,
 )
@@ -484,6 +486,15 @@ async def inventory_status(
             InventorySyncState.config_last_warning_at,
             InventorySyncState.config_object_count,
             InventorySyncState.config_deferred_count,
+            dvs_config_column("has_targets"),
+            dvs_config_column("first_success_at"),
+            dvs_config_column("last_started_at"),
+            dvs_config_column("last_success_at"),
+            dvs_config_column("last_failure_at"),
+            dvs_config_column("last_error"),
+            dvs_config_column("last_warning"),
+            dvs_config_column("last_warning_at"),
+            dvs_config_column("object_count"),
             InventorySyncState.state_first_success_at,
             InventorySyncState.state_last_started_at,
             InventorySyncState.state_last_success_at,
@@ -536,6 +547,7 @@ async def inventory_status(
         config_enabled=inventory_config_enabled(settings),
         state_enabled=inventory_state_enabled(settings),
         pnic_enabled=host_pnic_enabled(settings),
+        dvs_enabled=dvs_config_enabled(settings),
         interval_seconds=settings.inventory_sync_interval_seconds,
         timeout_seconds=settings.inventory_sync_timeout_seconds,
         mount_enabled=storage_mount_enabled(settings),
