@@ -1407,7 +1407,10 @@ async def test_inventory_config_diff_migration_round_trip(tmp_path, backend) -> 
             assert not config_columns & sync_columns.keys()
             return
 
-        assert {name for name in sync_columns if name.startswith("config_")} == config_columns
+        # config_dvs_* は後の移行（b567d1b2c3d4）で足す。
+        assert {
+            name for name in sync_columns if name.startswith("config_") and not name.startswith("config_dvs_")
+        } == config_columns
         assert all(sync_columns[name]["nullable"] for name in config_columns)
         shared = {"id", "vcenter_id", "moid", "category", "entity_type", "entity_name"}
         states = {c["name"]: c for c in inspector.get_columns(table_states)}
@@ -2050,8 +2053,12 @@ async def test_storage_sync_state_migration_round_trip(tmp_path, backend) -> Non
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backend", ["sqlite", "postgres"])
-async def test_state_pnic_columns_migration_keeps_existing_rows(tmp_path, backend) -> None:
-    """物理 NIC のリンクの成否の列を足す（Issue #567 の PR C1a）。上げても戻しても、ほかの行は変わらない。"""
+@pytest.mark.parametrize(("prefix", "before", "after"), [
+    pytest.param("state_pnic_", "a569b1c2d3e4", "a567c1b2c3d4", id="pnic"),
+    pytest.param("config_dvs_", "a567c1b2c3d4", "b567d1b2c3d4", id="dvs"),
+])
+async def test_tail_result_columns_migration_keeps_existing_rows(tmp_path, backend, prefix, before, after) -> None:
+    """最後の読み取りの成否の列を足す（Issue #567 の PR C1a・D1b）。上げても戻しても、ほかの行は変わらない。"""
     import os
     from uuid import uuid4
 
@@ -2062,7 +2069,7 @@ async def test_state_pnic_columns_migration_keeps_existing_rows(tmp_path, backen
     from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
     from vcenter_event_assistant.db.models import VCenter
 
-    url = f"sqlite+aiosqlite:///{tmp_path / 'state_pnic.db'}"
+    url = f"sqlite+aiosqlite:///{tmp_path / 'tail.db'}"
     if backend == "postgres" and not (url := os.environ.get("VEA_TEST_POSTGRES_URL", "")):
         pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
     cfg = alembic_config(settings=get_settings().model_copy(update={"database_url": url}))
@@ -2072,10 +2079,10 @@ async def test_state_pnic_columns_migration_keeps_existing_rows(tmp_path, backen
     def migrate(conn, action, revision):
         _run_with_connection(conn, cfg, lambda cc: action(cc, revision))
 
-    def pnic_columns(conn):
+    def result_columns(conn):
         columns = {c["name"]: c for c in inspect(conn).get_columns("inventory_sync_states")}
         assert all(c["nullable"] for name, c in columns.items() if name != "vcenter_id")
-        return {name.removeprefix("state_pnic_") for name in columns if name.startswith("state_pnic_")}
+        return {name.removeprefix(prefix) for name in columns if name.startswith(prefix)}
 
     async def survivors(conn):
         return (
@@ -2086,10 +2093,10 @@ async def test_state_pnic_columns_migration_keeps_existing_rows(tmp_path, backen
     try:
         async with engine.connect() as conn, conn.begin() as tx:
             if backend == "postgres":
-                schema = f"state_pnic_{vc.hex}"
+                schema = f"{prefix}{vc.hex}"
                 await conn.execute(text(f"CREATE SCHEMA {schema}"))
                 await conn.execute(text(f"SET LOCAL search_path TO {schema}"))
-            await conn.run_sync(migrate, command.upgrade, "a569b1c2d3e4")
+            await conn.run_sync(migrate, command.upgrade, before)
             await conn.execute(VCenter.__table__.insert().values(
                 id=vc, name="vc", host="vc.example", port=443, username="u", password="p", is_enabled=True))
             with_id = bindparam("id", vc, type_=Uuid())
@@ -2103,17 +2110,17 @@ async def test_state_pnic_columns_migration_keeps_existing_rows(tmp_path, backen
             ).bindparams(with_id))
             kept = ([(7, "old")], [("host-1", "host.pnic", "vmnic0")])
             for _ in range(2):
-                await conn.run_sync(migrate, command.upgrade, "a567c1b2c3d4")
-                assert await conn.run_sync(pnic_columns) == {
+                await conn.run_sync(migrate, command.upgrade, after)
+                assert await conn.run_sync(result_columns) == {
                     "instance_uuid", "first_success_at", "last_started_at", "last_success_at", "last_failure_at",
                     "last_error", "last_warning", "last_warning_at", "object_count",
-                }
+                } | ({"empty_held"} if prefix == "config_dvs_" else set())
                 assert await survivors(conn) == kept
                 # もう一度上げた後は、列が空に戻る。
-                assert await conn.scalar(text("SELECT state_pnic_instance_uuid FROM inventory_sync_states")) is None
-                await conn.execute(text("UPDATE inventory_sync_states SET state_pnic_instance_uuid = 'vc-1'"))
-                await conn.run_sync(migrate, command.downgrade, "a569b1c2d3e4")
-                assert await conn.run_sync(pnic_columns) == set() and await survivors(conn) == kept
+                assert await conn.scalar(text(f"SELECT {prefix}instance_uuid FROM inventory_sync_states")) is None
+                await conn.execute(text(f"UPDATE inventory_sync_states SET {prefix}instance_uuid = 'vc-1'"))
+                await conn.run_sync(migrate, command.downgrade, before)
+                assert await conn.run_sync(result_columns) == set() and await survivors(conn) == kept
             await tx.rollback()
     finally:
         await engine.dispose()

@@ -20,9 +20,13 @@ FORMATS = dict.fromkeys(
         "cluster_ha",
         "cluster_drs",
         "vm_config",
+        "dvs",
+        "dvs_portgroup",
     ),
     1,
 )
+# 分散スイッチの種類（Issue #567）。ほかの種類とは別に読んで保存し、成否も別に持つ。
+DVS_CATEGORIES = frozenset({"dvs", "dvs_portgroup"})
 MAX_DIFF_VALUE_LENGTH = 1024
 
 

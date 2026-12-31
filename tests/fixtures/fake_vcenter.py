@@ -37,7 +37,8 @@ BASE_PATHS_BEFORE = (
 
 
 class FakeVCenter(SoapAdapter.SoapStubAdapter):
-    """ホスト（``host-1`` から）と VM・データストア 1 つずつの vCenter。
+    """ホスト（``host-1`` から）と VM・データストア 1 つずつの vCenter。分散スイッチ（``switches``）と分散ポート
+    グループ（``portgroups``）は、moid から ``config`` と ``config.defaultPortConfig`` への対応で、既定は空。
 
     ``calls`` に ``(メソッド, 読むパスの並び, XML)`` を送った順に残す。``values`` は ``(moid, パス)`` ごとの
     値（既定の値より優先する）。``on_request`` は、読むパスごとに応答を差し替える関数で、要求の対象の moid を
@@ -53,6 +54,8 @@ class FakeVCenter(SoapAdapter.SoapStubAdapter):
         self.wire = False
         self.hosts = [f"host-{index}" for index in range(1, hosts + 1)]
         self.uuid = uuid
+        self.switches: dict[str, Any] = {}
+        self.portgroups: dict[str, Any] = {}
         self.disconnected: set[str] = set()
         self.power = "poweredOn"
         self.values: dict[tuple[str, str], Any] = {}
@@ -120,13 +123,16 @@ class FakeVCenter(SoapAdapter.SoapStubAdapter):
             objects: Iterable[Any] = [
                 *(vim.HostSystem(moid, self) for moid in self.hosts), vim.VirtualMachine("vm-1", self),
                 vim.Datastore("datastore-1", self), vim.ClusterComputeResource("cluster-1", self),
+                *(vim.DistributedVirtualSwitch(moid, self) for moid in self.switches),
+                *(vim.dvs.DistributedVirtualPortgroup(moid, self) for moid in self.portgroups),
             ]
         else:
             objects = [item.obj for item in spec.objectSet]
         wanted = {prop.type: prop.pathSet for prop in spec.propSet}
-        return PC.RetrieveResult(objects=[
-            self._row(obj, wanted[type(obj)]) for obj in objects if type(obj) in wanted
-        ])
+        # 分散ポートグループは、関係の要求では基底の vim.Network として返る。
+        rows = [self._row(obj, paths) for obj in objects for kind, paths in wanted.items() if isinstance(obj, kind)]
+        # 1 つも無ければ、応答は空になる（objects は必須の項目）。
+        return PC.RetrieveResult(objects=rows) if rows else None
 
     def _row(self, obj: Any, paths: list[str]) -> Any:
         values = {path: value for path in paths if (value := self._value(obj, path)) is not None}
@@ -142,6 +148,8 @@ class FakeVCenter(SoapAdapter.SoapStubAdapter):
             return self.values[moid, path]
         return {
             "name": f"name-{moid}",
+            "config": self.switches.get(moid),
+            "config.defaultPortConfig": self.portgroups.get(moid),
             "runtime.host": vim.HostSystem("host-1", self),
             "runtime.connectionState": "connected" if connected else "disconnected",
             "runtime.powerState": self.power,

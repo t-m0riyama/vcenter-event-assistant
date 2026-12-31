@@ -25,6 +25,13 @@ from vcenter_event_assistant.collectors.connection import (
     connect_vcenter,
     disconnect,
 )
+from vcenter_event_assistant.collectors.dvs_config import (
+    DVS_PORTGROUP_TYPE,
+    DvsObjectsGone,
+    DvsReadMissing,
+    DvsReadTimeout,
+    read_dvs_config,
+)
 from vcenter_event_assistant.collectors.inventory import (
     InventoryObservation,
     read_inventory,
@@ -67,6 +74,7 @@ from vcenter_event_assistant.db.models import (
 )
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.mocks.mock_inventory import (
+    mock_dvs_config,
     mock_entity_states,
     mock_host_pnics,
     mock_inventory,
@@ -84,6 +92,8 @@ from vcenter_event_assistant.services.entity_state import (
 )
 from vcenter_event_assistant.services.inventory_config import (
     config_baselines,
+    has_dvs_config,
+    persist_dvs_config,
     persist_inventory_config,
 )
 from vcenter_event_assistant.services.pnic_state import persist_host_pnics
@@ -160,7 +170,13 @@ class TailRead:
     # 締め切り。読み取りのスレッドで呼ぶ。失敗は例外にする。この中の要求は、締め切りの時刻に切られる。
     read: Callable[[Any, InventoryObservation, list[str] | None, float], Any]
     mock: Callable[[InventoryObservation], Any]
-    persist: Callable[[AsyncSession, UUID, InventoryObservation, Any], Awaitable[None]]
+    # 例外を投げると保存を巻き戻す。書いたものを残したまま失敗にするときは、その例外を返す。
+    persist: Callable[[AsyncSession, UUID, InventoryObservation, Any], Awaitable[Exception | None]]
+    # この回に読むか。関係の観測で決める（読み取りのスレッドと、保存の側の両方で呼ぶ）。偽なら要求を送らず、
+    # 時間も分け合わず、成否の列にも触れない。
+    wanted: Callable[[InventoryObservation], bool] = lambda observation: True
+    # 関係の読み取りが失敗した回に、同じ失敗を自分の列にも残すか。
+    record_relation_failure: bool = True
 
 
 async def _host_pnic_tail(settings: Settings, vcenter_id: UUID) -> TailRead | None:
@@ -178,11 +194,35 @@ async def _host_pnic_tail(settings: Settings, vcenter_id: UUID) -> TailRead | No
     )
 
 
+async def _dvs_config_tail(settings: Settings, vcenter_id: UUID) -> TailRead | None:
+    """分散スイッチと分散ポートグループの構成。既定で無効。
+
+    分散ポートグループが 1 つも見えず、保存済みの行も無い回は、何も送らない（計画書 2.1 の「送る条件」）。
+    """
+    if not (settings.inventory_config_enabled and settings.inventory_config_dvs_enabled):
+        return None
+    async with session_scope(settings=settings) as session:
+        stored = await has_dvs_config(session, vcenter_id)
+    return TailRead(
+        timeout_error=DvsReadTimeout,
+        missing_error=DvsReadMissing,
+        read=lambda content, observation, hosts, deadline: read_dvs_config(content, deadline=deadline),
+        mock=mock_dvs_config,
+        persist=persist_dvs_config,
+        wanted=lambda observation: stored or any(
+            obj.entity_type == DVS_PORTGROUP_TYPE for obj in observation.objects.values()
+        ),
+        # 行が無ければ次の回に読むとは限らず、残した失敗を消す成功が来ないことがある。
+        record_relation_failure=stored,
+    )
+
+
 # 成否の列の接頭辞（``inventory_sync_states`` の ``{prefix}_last_error`` など。ログの名前にも使う）から、その回の
 # 読み取りを用意する関数（無効なら None を返す。同期の始めに vCenter ごとに呼ぶので、DB を読んでよい）への対応。
-# 並びの順に読む。分散スイッチの構成（PR D1b）は、物理 NIC のリンクの後に足す。
+# 並びの順に読む。
 _TAIL_SOURCES: Mapping[str, Callable[[Settings, UUID], Awaitable[TailRead | None]]] = {
     "state_pnic": _host_pnic_tail,
+    "config_dvs": _dvs_config_tail,
 }
 
 
@@ -244,6 +284,9 @@ _READ_ERRORS = {
     EntityStateReadMissing: "状態の読み取り結果を受け取れませんでした。",
     PnicReadTimeout: "物理 NIC の読み取りの時間が足りませんでした。",
     PnicReadMissing: "物理 NIC の値を 1 台も読めませんでした。",
+    DvsReadTimeout: "分散スイッチの読み取りの時間が足りませんでした。",
+    DvsReadMissing: "分散スイッチの値を 1 つも読めませんでした。",
+    DvsObjectsGone: "前回あった分散スイッチか分散ポートグループが 1 つも返りませんでした。",
 }
 
 
@@ -269,9 +312,9 @@ def read_vcenter_inventory(
     *,
     after_relations: Callable[[InventoryObservation, datetime, object], None]
     | None = None,
-    disconnect_seconds: float | None = None,
+    disconnect_limit: Callable[[], float | None] | None = None,
 ) -> InventoryObservation:
-    """接続から切断までを専用スレッドで実行する。``disconnect_seconds`` は切断の全体の上限。"""
+    """接続から切断までを専用スレッドで実行する。``disconnect_limit`` は、切断の全体の上限の秒数を返す。"""
     si = connect_vcenter(
         host=vcenter.host,
         protocol=vcenter.protocol,
@@ -291,6 +334,7 @@ def read_vcenter_inventory(
             after_relations(observation, observed_at, content)
         return observation
     finally:
+        disconnect_seconds = None if disconnect_limit is None else disconnect_limit()
         disconnect_started = monotonic()
         try:
             with (
@@ -452,6 +496,8 @@ async def persist_inventory(
 
 def _failure_text(exc: Exception) -> str:
     detail = _READ_ERRORS.get(type(exc))
+    if isinstance(exc, DvsReadMissing) and exc.args:
+        detail = f"分散スイッチの、見えた {exc.args[0]} 件の値を 1 つも読めませんでした。"
     return f"{type(exc).__name__}: {detail}" if detail else _safe_error(exc)
 
 
@@ -629,7 +675,7 @@ async def _read_with_timeout(
       ``ServiceInstance`` がそのキーを持ち越していれば、接続中のホストが 0 台でも読み、関係の観測の
       moid と種類を渡す。保存の側は 1.0T（``expires``）まで待ち、間に合わなければ
       そのキーを持ち越して警告に残す。構成が無効なら状態の直後に読む。
-    - ``tails``（``TailRead``）は、そのすべての後に読む。上限は、読み始めから 0.1T
+    - ``tails``（``TailRead``）のうち、この回に読むもの（``wanted``）は、そのすべての後に読む。上限は、読み始めから 0.1T
       （``_TAIL_READ_FRACTION``）と、0.95T までの残りをまだ読んでいない ``tails`` の数で割った時間の短い方。
       残りが無ければ読まない。上限の時刻に接続を切り（``RequestDeadline``）、切断にも上限を付けるので、
       返らない応答や遅く届き続ける応答でスレッドを残さない。
@@ -671,10 +717,14 @@ async def _read_with_timeout(
             + settings.inventory_sync_timeout_seconds * _CONFIG_DEADLINE_FRACTION
         )
 
+        # この回に読む ``tails``。関係の観測で決まる。
+        wanted_tails: list[_Tail] = []
+
         def publish(
             observation: InventoryObservation, observed_at: datetime, content: object
         ) -> None:
             relation_future.set_result((observation, observed_at))
+            wanted_tails.extend(tail for tail in tails if tail.spec.wanted(observation))
             hosts: dict[str, list[str]] = {}
             tail_hosts: list[str] | None = None
             entities: dict[str, dict[str, str]] = {}
@@ -708,7 +758,7 @@ async def _read_with_timeout(
                         for host_read, _ in states.extras
                         if not is_vcenter_read(host_read)
                     }
-                    if tails and not _no_base_states(base, observation):
+                    if wanted_tails and not _no_base_states(base, observation):
                         tail_hosts = connected_hosts(base, ())
                     vcenter_entity = base.entities.get(VCENTER_MOID)
                     entities = {
@@ -760,18 +810,18 @@ async def _read_with_timeout(
                         vcenter.id, host_read.name, outcome, forget_key=host_read.forget_key
                     )
                     extra.set_result(outcome)
-            if tails:
+            if wanted_tails:
                 read_tails(content, observation, tail_hosts)
 
         def read_tails(
             content: Any, observation: InventoryObservation, hosts: list[str] | None
         ) -> None:
             end = started + timeout * _HOST_READ_END_FRACTION
-            for index, tail in enumerate(tails):
+            for index, tail in enumerate(wanted_tails):
                 tail_started = monotonic()
                 limit = min(
                     tail_started + timeout * _TAIL_READ_FRACTION,
-                    tail_started + (end - tail_started) / (len(tails) - index),
+                    tail_started + (end - tail_started) / (len(wanted_tails) - index),
                 )
                 try:
                     if limit <= tail_started:
@@ -824,8 +874,11 @@ async def _read_with_timeout(
                 config_future.set_result(config)
 
         # 切断が返らずにスレッドが残ると、次の回か、同じ回の別の vCenter の読み取りの枠が足りなくなる。
-        disconnect_limit = (
-            {"disconnect_seconds": min(_TAIL_DISCONNECT_SECONDS, timeout * _TAIL_DISCONNECT_FRACTION)}
+        # 上限を付けると接続を開き直すので、読むものが無い回には付けない。関係の読み取りが失敗した回は、読むかが
+        # 決まっていないので付ける。
+        disconnect_limit: dict[str, Any] = (
+            {"disconnect_limit": lambda: min(_TAIL_DISCONNECT_SECONDS, timeout * _TAIL_DISCONNECT_FRACTION)
+             if wanted_tails or not relation_future.done() else None}
             if tails
             else {}
         )
@@ -1130,7 +1183,9 @@ async def _save_tail(
         if result is None:
             raise tail.spec.missing_error
         async with session_scope(settings=settings) as session:
-            await tail.spec.persist(session, vcenter.id, observation, result)
+            failure = await tail.spec.persist(session, vcenter.id, observation, result)
+        if failure is not None:
+            raise failure
     except Exception as exc:
         await record_entity_state_failure(settings, vcenter.id, exc, prefix=tail.prefix)
 
@@ -1289,8 +1344,10 @@ async def _sync_enabled_vcenters(settings: Settings) -> None:
             except Exception as exc:
                 await _record_failure(settings, vcenter.id, started_at, exc)
                 for tail in tails:
-                    await record_entity_state_failure(settings, vcenter.id, exc, prefix=tail.prefix)
+                    if tail.spec.record_relation_failure:
+                        await record_entity_state_failure(settings, vcenter.id, exc, prefix=tail.prefix)
                 continue
+            tails = [tail for tail in tails if tail.spec.wanted(observation)]
 
             try:
                 # 関係を保存した後に、状態、構成の順に待つ。状態の失敗は構成を止めない。
