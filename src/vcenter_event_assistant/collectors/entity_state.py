@@ -819,8 +819,9 @@ def _read_host_chunk(
     deadline: float,
     on_page: Callable[[list[PropertyRow]], None],
     kind: Any = vim.HostSystem,
+    max_objects: int = SENSOR_PAGE_SIZE,
 ) -> bool:
-    options = _PC.RetrieveOptions(maxObjects=SENSOR_PAGE_SIZE)
+    options = _PC.RetrieveOptions(maxObjects=max_objects)
     while True:
         if not moids:
             return True

@@ -87,6 +87,9 @@ class DatabaseSettingsMixin(BaseModel):
     # 期限まで残りこの日数以内を「期限が近い」にする（GET /api/inventory/attention/expirations）。
     # 判定は API の要求のたびに行うので、変えた値はすぐに効く。
     inventory_state_expiry_warn_days: int = Field(default=30, ge=1, le=3650)
+    # 物理 NIC のリンクの状態と速度（host.pnic、Issue #567）。実機で確かめるまで既定で無効。
+    # 同期の最後に、ほかの読み取りが使い残した時間だけで読む。無効の間は前の値を残す。
+    inventory_state_pnic_enabled: bool = False
     inventory_state_retention_days: int = Field(default=30, ge=1)
     # 要注意の VM の「古いスナップショット」の日数（GET /api/inventory/attention/vms）。
     inventory_state_snapshot_age_days: int = Field(default=7, ge=1)

@@ -45,7 +45,12 @@ from vcenter_event_assistant.services.storage_mapping import (
     valid_lookup_host_moid,
     storage_mapping_enabled,
 )
-from vcenter_event_assistant.services.state_recording import inventory_state_enabled, storage_mount_enabled
+from vcenter_event_assistant.services.pnic_state import HOST_PNIC_RULES, host_pnic_column
+from vcenter_event_assistant.services.state_recording import (
+    host_pnic_enabled,
+    inventory_state_enabled,
+    storage_mount_enabled,
+)
 from vcenter_event_assistant.services.storage_mounts import STORAGE_MOUNT_RULES
 from vcenter_event_assistant.services.storage_paths import storage_paths_enabled
 from vcenter_event_assistant.services.entity_state_views import (
@@ -72,7 +77,7 @@ from vcenter_event_assistant.settings import Settings
 
 router = APIRouter(prefix="/inventory", tags=["inventory"])
 # key で指定できるキー（VM とホストのジョブと、ストレージのジョブ。Issue #562）。
-_KNOWN_KEYS = frozenset({*ENTITY_STATE_RULES, *STORAGE_MOUNT_RULES, *STORAGE_NFS_RULES})
+_KNOWN_KEYS = frozenset({*ENTITY_STATE_RULES, *HOST_PNIC_RULES, *STORAGE_MOUNT_RULES, *STORAGE_NFS_RULES})
 
 
 @router.get(
@@ -487,6 +492,14 @@ async def inventory_status(
             InventorySyncState.state_last_warning,
             InventorySyncState.state_last_warning_at,
             InventorySyncState.state_object_count,
+            host_pnic_column("first_success_at"),
+            host_pnic_column("last_started_at"),
+            host_pnic_column("last_success_at"),
+            host_pnic_column("last_failure_at"),
+            host_pnic_column("last_error"),
+            host_pnic_column("last_warning"),
+            host_pnic_column("last_warning_at"),
+            host_pnic_column("object_count"),
             InventoryStorageSyncState.mount_first_success_at,
             InventoryStorageSyncState.mount_last_started_at,
             InventoryStorageSyncState.mount_last_success_at,
@@ -522,6 +535,7 @@ async def inventory_status(
         enabled=settings.scheduler_enabled and settings.inventory_sync_enabled,
         config_enabled=inventory_config_enabled(settings),
         state_enabled=inventory_state_enabled(settings),
+        pnic_enabled=host_pnic_enabled(settings),
         interval_seconds=settings.inventory_sync_interval_seconds,
         timeout_seconds=settings.inventory_sync_timeout_seconds,
         mount_enabled=storage_mount_enabled(settings),
