@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { apiGet, apiPost, apiPut, apiQuery } from '../../api'
 import { errorText } from './setupError'
 import { SSHField } from './SSHField'
-import { initialValue, type ConfigurationSchema } from './pluginConfiguration'
+import { initialValue, isOmittedWhenFalse, type ConfigurationSchema } from './pluginConfiguration'
 import './PluginSetupPanel.css'
 
 export type { ConfigurationSchema } from './pluginConfiguration'
@@ -49,7 +49,12 @@ export function SchemaFields({ schema, value, onChange, vcenters, siblings = {},
   const title = schema.title ?? label
   if (schema.type === 'object') {
     const object = (value ?? {}) as Values
-    return <div>{Object.entries(schema.properties ?? {}).map(([key, child]) => <SchemaFields key={key} schema={child} value={object[key]} siblings={object} vcenters={vcenters} label={key} phase={phase} onChange={v => onChange({ ...object, [key]: v })} />)}</div>
+    const change = (key: string, v: unknown) => {
+      const next = { ...object, [key]: v }
+      if (v === false && isOmittedWhenFalse(schema, key)) delete next[key]
+      onChange(next)
+    }
+    return <div>{Object.entries(schema.properties ?? {}).map(([key, child]) => <SchemaFields key={key} schema={child} value={object[key]} siblings={object} vcenters={vcenters} label={key} phase={phase} onChange={v => change(key, v)} />)}</div>
   }
   if (schema.type === 'array') {
     const items = (value ?? []) as unknown[]

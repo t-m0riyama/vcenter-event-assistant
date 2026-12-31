@@ -407,7 +407,7 @@ export function LogsPanel({ onError, active = true }: { onError: (message: strin
         <ZonedRangeFields value={range} onChange={(next) => { setRange(next); setLinkedRange(null); setPage(0) }} />
         <div className="toolbar__filters" aria-label="ログの絞り込み">
           <label>接続先ID<input value={source} onChange={(e) => { setSource(e.target.value); setPage(0) }} /></label>
-          <label>ログ種別<select value={kind} onChange={(e) => { setKind(e.target.value); setPage(0) }}><option value="">すべて</option>{['vmkernel', 'hostd', 'vpxa', 'vpxd'].map((k) => <option key={k}>{k}</option>)}</select></label>
+          <label>ログ種別<select value={kind} onChange={(e) => { setKind(e.target.value); setPage(0) }}><option value="">すべて</option>{['vmkernel', 'hostd', 'vpxa', 'vobd', 'fdm', 'vpxd'].map((k) => <option key={k}>{k}</option>)}</select></label>
           <label>重大度<select value={severity} onChange={(e) => { setSeverity(e.target.value); setPage(0) }}><option value="">すべて</option>{['panic', 'critical', 'error', 'warning', 'info', 'debug', 'verbose'].map((k) => <option key={k} value={k}>{severityLabel(k)}</option>)}</select></label>
           <label>本文（含む）<input value={message} onChange={(e) => { setMessage(e.target.value); setPage(0) }} /></label>
         </div>

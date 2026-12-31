@@ -17,14 +17,25 @@ from vcenter_event_assistant_plugin_api import (
 )
 from vcenter_event_assistant_plugin_api.logs import get_plugin_logger
 
-from .config import PRESETS, sources_from_config
+from .config import OPTIONAL_KINDS, PRESETS, sources_from_config
 from .parser import STAMP, records
-from .transport import LogFileChanged, ShellAccessError, open_reader, same_archived_file
+from .transport import (
+    LogFileChanged,
+    OptionalLogMissing,
+    ShellAccessError,
+    open_reader,
+    same_archived_file,
+)
 
 MAX_READ_BYTES = 4 * 1024 * 1024
 BOOTSTRAP_BYTES = 1024 * 1024
 # Allow envelope overhead within the application's 8 MiB JSON Lines response.
 MAX_BATCH_BYTES = 8 * 1024 * 1024 - 8192
+PREVIEW_SAMPLES = 20
+MISSING_HINTS = {
+    "vobd": "ファイルができたら、そこから集めます。",
+    "fdm": "HA が無効のホストでは、無いことがあります。",
+}
 logger = get_plugin_logger("vea.remote.logs")
 
 
@@ -59,11 +70,36 @@ def _matches(state, file):
     )
 
 
+def _without_absent(cursor):
+    """Forget the reported missing files; return a cursor this version cannot read as it is."""
+    try:
+        value = json.loads(cursor or "null")
+    except ValueError:
+        return cursor
+    if not isinstance(value, dict) or value.get("version") != 1 or "absent" not in value:
+        return cursor
+    del value["absent"]
+    return json.dumps(value)
+
+
+def _share_samples(streams):
+    """Give each stream one sample in turn up to the limit; name the streams left without any."""
+    counts = [0] * len(streams)
+    remaining = PREVIEW_SAMPLES
+    while remaining and any(n < len(rows) for n, (_, rows) in zip(counts, streams)):
+        for i, (_, rows) in enumerate(streams):
+            if remaining and counts[i] < len(rows):
+                counts[i] += 1
+                remaining -= 1
+    samples = [row for n, (_, rows) in zip(counts, streams) for row in rows[:n]]
+    return samples, [label for n, (label, rows) in zip(counts, streams) if rows and not n]
+
+
 class RemoteLogCollector:
     manifest = CollectorManifest(
         id="vea.remote.logs",
         display_name="VEA Remote Logs",
-        version="0.2.0",
+        version="0.4.0",
         data_kinds=frozenset({"log"}),
         default_interval_seconds=60,
         default_timeout_seconds=45,
@@ -119,6 +155,16 @@ class RemoteLogCollector:
                                 "x-vea-widget": "ssh-connection",
                                 "x-vea-host-field": "inventory_host",
                             },
+                            # No declared default: the form then leaves an unchecked option
+                            # out, and version 0.3 rejects a value it does not know.
+                            "collect_vobd": {
+                                "type": "boolean",
+                                "title": "vobd.log を集める（ESXi のみ）",
+                            },
+                            "collect_fdm": {
+                                "type": "boolean",
+                                "title": "fdm.log を集める（ESXi のみ、HA の記録）",
+                            },
                         },
                     },
                 }
@@ -128,7 +174,7 @@ class RemoteLogCollector:
             SetupAction("test_connection", "接続テスト", True),
             SetupAction("preview", "試し読み"),
         ),
-        description="VEAが提供するログ収集プラグイン。ESXiのvmkernel・hostd・vpxaとvCenterのvpxdをSSHで差分収集する。",
+        description="VEAが提供するログ収集プラグイン。ESXiのvmkernel・hostd・vpxa（選べばvobd・fdmも）とvCenterのvpxdをSSHで差分収集する。",
     )
 
     async def start(self):
@@ -163,7 +209,7 @@ class RemoteLogCollector:
         ]
         sources = sources_from_config({"sources": selected}) if selected else []
         if not sources:
-            return CollectionBatch(next_cursor=context.previous_cursor)
+            return CollectionBatch(next_cursor=_without_absent(context.previous_cursor))
         cursor = (
             json.loads(context.previous_cursor)
             if context.previous_cursor
@@ -171,8 +217,11 @@ class RemoteLogCollector:
         )
         if cursor.get("version") != 1 or not isinstance(cursor.get("streams"), dict):
             raise ValueError("unsupported remote log cursor")
+        # Keys of the optional files which were already reported as missing. Only the
+        # streams selected now are kept, so deselecting a kind or a source forgets it.
+        reported = set(cursor.pop("absent", ()))
         # Each stream owns a disjoint share, so slow hosts cannot exhaust the budget.
-        stream_count = sum(len(PRESETS[s.product]) for s in sources)
+        stream_count = sum(len(s.kinds) for s in sources)
         wire_allowance = (MAX_BATCH_BYTES - 1024 * 1024) // stream_count
         allowance = MAX_READ_BYTES // stream_count
         semaphore = asyncio.Semaphore(2)
@@ -183,13 +232,15 @@ class RemoteLogCollector:
                 async with open_reader(source) as reader:
                     result = []
                     updates = {}
-                    for kind in PRESETS[source.product]:
+                    absent = set()
+                    truncated = False
+                    for kind in source.kinds:
                         key = source.id + ":" + kind
                         previous = cursor["streams"].get(key)
                         read_budget = allowance
                         for attempt in range(3):
                             try:
-                                logs, state = await self._stream(
+                                logs, state, unread = await self._stream(
                                     reader, source, kind, previous, read_budget, now,
                                     wire_allowance,
                                 )
@@ -202,9 +253,24 @@ class RemoteLogCollector:
                                     "log changed during read; retrying source=%s kind=%s attempt=%d",
                                     source.id, kind, attempt + 1,
                                 )
+                            except OptionalLogMissing as exc:
+                                # Keep the position as it is: an empty one would later
+                                # read the history that a first run ignores.
+                                logs, state, unread = [], None, False
+                                if key in reported:
+                                    absent.add(key)
+                                elif not exc.rotated:
+                                    absent.add(key)
+                                    logger.warning(
+                                        "optional log file is missing; skipping source=%s kind=%s",
+                                        source.id, kind,
+                                    )
+                                break
                         result.extend(logs)
-                        updates[key] = state
-                    return result, updates
+                        truncated = truncated or unread
+                        if state is not None:
+                            updates[key] = state
+                    return result, updates, absent, truncated
 
         tasks = [asyncio.create_task(collect_source(s)) for s in sources]
         try:
@@ -215,16 +281,24 @@ class RemoteLogCollector:
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
         logs = []
-        for rows, updates in results:
+        missing = set()
+        for rows, updates, absent, _ in results:
             logs.extend(rows)
             cursor["streams"].update(updates)
+            missing |= absent
+        if missing:
+            cursor["absent"] = sorted(missing)
         if _size(logs, cursor) > MAX_BATCH_BYTES:
             # Defensive check; stream-local limits below leave room for metadata.
             raise ValueError("remote log batch exceeds encoded response limit")
-        return CollectionBatch(logs=tuple(logs), next_cursor=json.dumps(cursor))
+        return CollectionBatch(
+            logs=tuple(logs),
+            next_cursor=json.dumps(cursor),
+            truncated=any(truncated for *_, truncated in results),
+        )
 
     async def setup(self, context, action):
-        checks, samples, warnings = [], [], []
+        checks, streams, warnings = [], [], []
         selected = [
             s
             for s in context.config.get("sources", [])
@@ -245,11 +319,18 @@ class RemoteLogCollector:
                     for command in ("stat", "tail", "head", "gzip"):
                         stage_message = f"{command}の実行確認に失敗しました。収集対象の製品種別・SSHシェル・コマンドの有無を管理者に確認してください。"
                         await reader.command(f"command -v {command}")
-                    for kind, path in PRESETS[source.product].items():
+                    for kind in source.kinds:
                         import shlex
 
+                        path = PRESETS[source.product][kind]
+                        label = source.host + " / " + kind
                         q = shlex.quote(path)
                         stage_message = f"{kind}を読み取れません。対象ログの存在とSSHユーザーの読取権限を確認してください。"
+                        if kind in OPTIONAL_KINDS:
+                            found = await reader.command(f"if test -f {q}; then echo found; fi")
+                            if not found.strip():
+                                warnings.append(f"{label}: {kind}.log がありません。{MISSING_HINTS[kind]}")
+                                continue
                         raw = await reader.command(f"test -r {q} && stat -L -c '%s' {q}")
                         size = int(raw.strip())
                         data = await reader.read(
@@ -258,7 +339,7 @@ class RemoteLogCollector:
                         checks.append(
                             SetupCheck(
                                 source.id + ":" + kind,
-                                source.host + " / " + kind,
+                                label,
                                 True,
                                 "認証・読取・必要コマンドを確認しました。",
                             )
@@ -266,10 +347,12 @@ class RemoteLogCollector:
                         if action == "preview":
                             if size > len(data):
                                 data = data.partition(b"\n")[2]
+                            samples = []
+                            streams.append((label, samples))
                             for begin, end, text, timestamp, severity in records(
                                 data, 0, eof=True, kind=kind
                             ):
-                                if len(samples) >= 20:
+                                if len(samples) >= PREVIEW_SAMPLES:
                                     break
                                 samples.append(
                                     {
@@ -289,9 +372,7 @@ class RemoteLogCollector:
                                 )
                             if not any(STAMP.match(line) for line in data.splitlines()):
                                 warnings.append(
-                                    source.host
-                                    + " / "
-                                    + kind
+                                    label
                                     + ": 時刻を解析できる行がありません。本文は保存できます。"
                                 )
             except Exception as exc:
@@ -307,6 +388,11 @@ class RemoteLogCollector:
                     else stage_message
                 )
                 checks.append(SetupCheck(source.id, source.host, False, message))
+        samples, omitted = _share_samples(streams)
+        if omitted:
+            warnings.append(
+                f"試し読みの表示は合計{PREVIEW_SAMPLES}件までのため、次のログは表示していません: " + "、".join(omitted)
+            )
         return SetupResult(tuple(checks), tuple(warnings), tuple(samples))
 
     async def _stream(
@@ -318,6 +404,8 @@ class RemoteLogCollector:
         encoded_size = 0
         wire_allowance = wire_allowance or MAX_BATCH_BYTES - 1024 * 1024
         remaining = allowance
+        # Bytes left because a budget ran out, unlike the last record held for its end.
+        unread = False
         next_states = []
         # Retain only generations which still exist remotely. A compressed rename
         # is matched by the saved uncompressed prefix, not by its changed inode.
@@ -406,10 +494,12 @@ class RemoteLogCollector:
                 next_states.append(state)
                 continue
             if remaining <= 0 or encoded_size >= wire_allowance:
+                unread = unread or file.size > state["offset"]
                 next_states.append(state)
                 continue
             offset = state["offset"]
             wanted = min(remaining, max(0, file.size - offset))
+            unread = unread or offset + wanted < file.size
             data = await reader.read(file.path, offset, wanted)
             remaining -= len(data)
             if len(data) != wanted:
@@ -475,6 +565,7 @@ class RemoteLogCollector:
                 if record_size > wire_allowance:
                     raise ValueError("log record exceeds encoded per-stream budget")
                 if encoded_size + record_size > wire_allowance:
+                    unread = True
                     break
                 output.append(record)
                 encoded_size += record_size
@@ -510,7 +601,7 @@ class RemoteLogCollector:
                 exc.bytes_read = allowance - remaining
                 raise
             next_states.append(state)
-        return output, {"files": next_states}
+        return output, {"files": next_states}, unread
 
     @staticmethod
     def _state(file, offset):
