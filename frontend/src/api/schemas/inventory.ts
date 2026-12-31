@@ -94,7 +94,11 @@ export const timelineConfigDiffSchema = z.object({
 
 export const inventoryConfigDiffResponseSchema = z.object({
   target: inventoryTargetSchema,
+  // どの記録の状態か（Issue #567）。無い応答（古いサーバー）も読む。
+  source: z.enum(['config', 'dvs']).optional(),
   status: z.enum(['disabled', 'not_recorded', 'ok']),
+  disabled_by: z.string().nullable().optional(),
+  last_failure_at: observationSchema.optional(),
   first_success_at: observationSchema.default(null),
   recorded_since: observationSchema,
   last_success_at: observationSchema,
@@ -127,6 +131,16 @@ const inventoryVCenterStatusSchema = z.object({
   config_last_warning_at: observationSchema.optional(),
   config_object_count: countSchema.nullable().optional(),
   config_deferred_count: countSchema.nullable().optional(),
+  // 分散スイッチの構成の読み取り（Issue #567）。項目の無い古い応答も読む。
+  config_dvs_has_targets: z.boolean().nullable().optional(),
+  config_dvs_first_success_at: observationSchema.optional(),
+  config_dvs_last_started_at: observationSchema.optional(),
+  config_dvs_last_success_at: observationSchema.optional(),
+  config_dvs_last_failure_at: observationSchema.optional(),
+  config_dvs_last_error: z.string().nullable().optional(),
+  config_dvs_last_warning: z.string().nullable().optional(),
+  config_dvs_last_warning_at: observationSchema.optional(),
+  config_dvs_object_count: countSchema.nullable().optional(),
   // 状態の読み取り（Issue #564）。項目の無い古い応答も読む。
   state_first_success_at: observationSchema.optional(),
   state_last_started_at: observationSchema.optional(),
@@ -171,6 +185,7 @@ export const inventoryStatusResponseSchema = z.object({
   state_enabled: z.boolean().optional(),
   // 無い応答（古いサーバー）では、物理 NIC の読み取りの表示を出さない（Issue #567）。
   pnic_enabled: z.boolean().optional(),
+  dvs_enabled: z.boolean().optional(),
   // 無い応答（古いサーバー）では、マウントと対応の記録の表示を出さない（Issue #562）。
   mount_enabled: z.boolean().optional(),
   mapping_enabled: z.boolean().optional(),

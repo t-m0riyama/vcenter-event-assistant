@@ -69,6 +69,7 @@ from vcenter_event_assistant.api.schemas.incident_timeline_view import (
     TimelineSource,
 )
 from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
+from vcenter_event_assistant.collectors.config_values import DVS_CATEGORIES
 from vcenter_event_assistant.db.models import (
     AlertHistory,
     AlertRule,
@@ -135,7 +136,11 @@ from vcenter_event_assistant.services.event_patterns.group_relations import (
 from vcenter_event_assistant.services.event_patterns.history import DetectionHistory, read_detection_history
 from vcenter_event_assistant.services.event_patterns.grouping import DetectionGroup, group_detections
 from vcenter_event_assistant.services.event_patterns.query import query_event_patterns, sort_detections_for_display
-from vcenter_event_assistant.services.inventory_config_diffs import config_recorded_since, read_config_diffs
+from vcenter_event_assistant.services.inventory_config_diffs import (
+    config_recorded_since,
+    dvs_config_column,
+    read_config_diffs,
+)
 from vcenter_event_assistant.services.baseline.compare import collect_baseline_comparison
 from vcenter_event_assistant.services.log_host_links import (
     LogHostFilter,
@@ -1697,34 +1702,49 @@ async def _attach_config_diffs(
 ) -> list[IncidentTimelineConfigChange]:
     cards = [group.to_card() for group in groups]
     centers = {card.vcenter_id for card in cards if card.vcenter_id is not None}
-    first_success = {}
+    # vCenter ごとの記録の始まり（構成、分散スイッチの構成）。別に読んで記録するので、始まりも別に持つ。
+    starts: dict[uuid.UUID, tuple[datetime | None, datetime | None]] = {}
     if centers:
-        first_success = dict(
-            (await session.execute(
-                select(InventorySyncState.vcenter_id, InventorySyncState.config_first_success_at)
-                .where(InventorySyncState.vcenter_id.in_(centers))
-            )).tuples().all()
-        )
+        starts = {
+            center: (config, dvs)
+            for center, config, dvs in await session.execute(
+                select(
+                    InventorySyncState.vcenter_id,
+                    InventorySyncState.config_first_success_at,
+                    dvs_config_column("first_success_at"),
+                ).where(InventorySyncState.vcenter_id.in_(centers))
+            )
+        }
 
     padding = timedelta(minutes=2)
     for group, card in zip(groups, cards, strict=True):
         if card.vcenter_id is None or not group.entities:
             continue
-        first_success_at = first_success.get(card.vcenter_id)
-        recorded_since = config_recorded_since(first_success_at, retention_start)
-        if recorded_since is None or card.last_utc < recorded_since:
+        diff = InventoryConfigDiff
+        is_dvs = diff.category.in_(sorted(DVS_CATEGORIES))
+        config_start, dvs_start = starts.get(card.vcenter_id, (None, None))
+        recorded = []
+        for start, kinds in ((config_start, ~is_dvs), (dvs_start, is_dvs)):
+            recorded_since = config_recorded_since(start, retention_start)
+            if recorded_since is not None and card.last_utc >= recorded_since:
+                recorded.append(kinds)
+        if not recorded:
             continue
         target_moids = {moid for center, moid in group.entities if center == card.vcenter_id}
-        diff = InventoryConfigDiff
         card.diffs, card.diffs_total = await read_config_diffs(
             session,
-            (diff.vcenter_id == card.vcenter_id) & diff.moid.in_(target_moids),
+            (diff.vcenter_id == card.vcenter_id) & diff.moid.in_(target_moids) & or_(*recorded),
             from_time=card.first_utc - padding,
             to_time=card.last_utc + padding,
             newest_first=False,
         )
         if card.diffs:
-            card.diffs_first_success_at = as_utc(first_success_at) if first_success_at is not None else None
+            # 欄は 1 つなので、種類が混ざったカードでは早い方を入れる（「やり直す前の値」と誤って付けない）。
+            card.diffs_first_success_at = min(
+                as_utc(start)
+                for start in {dvs_start if row.category in DVS_CATEGORIES else config_start for row in card.diffs}
+                if start is not None
+            )
             card.diffs_multiple_targets = len({(diff.vcenter_id, diff.entity_moid) for diff in card.diffs}) > 1
     return cards
 

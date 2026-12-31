@@ -213,11 +213,13 @@ Issue #564 の状態の記録は、構成の記録（`inventory_config_states`�
   - 保存は `services/pnic_state.py` の `persist_host_pnics`。規則は `HOST_PNIC_RULES`（`ENTITY_STATE_RULES` には入れない）。読めなかったホストは `carry_over`。`state_pnic_instance_uuid` が違えば（空を含む）`host.pnic` の行だけを消してやり直す。やり直すのは読めた回だけなので、それまでは読む側が前の vCenter の行と成功の列を隠す（`host_pnic_column`。`state_pnic_*` を読むときは、列を直接読まずこれを使う）。
   - API は `key=host.pnic` のときだけ返す。`key` を省いた一覧、発火時の材料、LLM の材料、調査資料には入れない（`tests/test_storage_nfs_not_exported.py`・`tests/test_entity_state_api.py`）。
   - **実機では未確認。** 値の返り方の推測は `tests/fixtures/pnic_samples.py` の 1 か所に集めている。値の読み方を直すときは、そこに `origin="real"` の見本を足してから直す。
-- **分散スイッチの構成（Issue #567 の PR D1b-1。既定で無効）:** 正本は同じ計画書の 2.1・2.3。上の仕組みに、物理 NIC の次に載せる。種類は `dvs`・`dvs_portgroup`（`collectors/config_values.py` の `DVS_CATEGORIES`）。
+- **分散スイッチの構成（Issue #567 の PR D1b-1・D1b-2。既定で無効）:** 正本は同じ計画書の 2.1・2.3。上の仕組みに、物理 NIC の次に載せる。種類は `dvs`・`dvs_portgroup`（`collectors/config_values.py` の `DVS_CATEGORIES`）。
   - 読み取りは `collectors/dvs_config.py` の `read_dvs_config`（1 つの要求）。関係の観測に分散ポートグループが無く、保存済みの行も無い回は読まない（`_dvs_config_tail` の `wanted`）。DVS の無い環境で要求・時間の上限・接続の開き直しが増えないことは、`tests/services/test_dvs_config_sync.py` が固定する。
   - 保存は `services/inventory_config.py` の `persist_dvs_config`。今の値と差分の表は構成と同じで、`_save_values` に種類の集合を渡し、互いの行を読みも消しもしない。種類を足すときは、どちらの集合に入るかを確かめる（`DVS_CATEGORIES` に無い種類は構成の側）。
   - 前回あった種類が 1 つも返らない回は、1 回目は行を残して失敗にし（`config_dvs_empty_held` に種類を残す）、次も返らなければ消す。見えた対象の値を 1 つも読めない回も失敗で、行と成功の列は動かさない。
   - `config_dvs_instance_uuid` が違えば（空を含む）① の行だけを消してやり直す。行が 1 つも無い状態から書いた回も、`config_dvs_first_success_at` をやり直す。
+  - **`config_dvs_*` の列は直接読まず、`services/inventory_config_diffs.py` の `dvs_config_column` を通す**（差分の API・`/status`・構成変更のカード）。作り直す前の vCenter の成功の列と、もう読まない vCenter に残った失敗を隠す。読む対象があるかの条件は `_dvs_config_tail` の `wanted` と同じにする。
+  - 分散ポートグループの継承の印（`inherited`）は、差分を読む `_to_item` で「DVS の既定に従う」に替える。種類か項目を足したら、同じファイルの表示名も足す（`tests/test_inventory_api.py` の一覧に書く）。
   - **実機では未確認。** 値の返り方の推測は `tests/fixtures/dvs_samples.py` の 1 か所に集めている。
 - **ホストごとのマウントの状態（Issue #562 の PR E1）:** 正本は [計画書](../plans/2026-12-08-storage-paths.md) の 2.9。今の値と変化は同じ表で、収集の状態は新しい表 `inventory_storage_sync_states`（`vcenter_id` が主キー、`mount_*` の列）。
   - 読み取りは `collectors/storage_mounts.py` の `read_storage_mounts`（`STORAGE_MOUNT_PATHS` を `read_overview` で 1 回の要求）と純粋な関数 `normalize_storage_mounts`。`host` のマウントの読み方と値の形は `collectors/storage_paths.py` の `read_mounts`・`mount_value`（調べる道具と共有）。データストアのパスが 1 つでも missingSet なら、そのデータストアは「読めなかった」とする。

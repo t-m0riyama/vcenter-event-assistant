@@ -33,6 +33,7 @@ from vcenter_event_assistant.db.models import (
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services import inventory
 from vcenter_event_assistant.services import inventory_config as service
+from vcenter_event_assistant.services.inventory_config_diffs import dvs_config_column
 from vcenter_event_assistant.settings_binding import require_settings
 
 both_databases = pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
@@ -453,6 +454,32 @@ async def test_a_vcenter_that_is_no_longer_read_keeps_no_failure(center, monkeyp
     assert status.last_error == "RuntimeError: collector execution failed"
     names = "last_success_at", "last_failure_at", "last_error"
     assert result(status, *names) == result(before.status, *names)
+
+
+@both_databases
+@pytest.mark.parametrize("case", ["portgroups-went-away-after-a-timeout", "no-dvs-and-a-failed-preparation"])
+async def test_a_failure_that_no_success_will_clear_is_hidden_from_readers(incident_db, center, monkeypatch, case):
+    """列には失敗が残るが、もう読まない vCenter では、読む側（``dvs_config_column``）が出さない。"""
+    async def shown() -> list[Any]:
+        async with session_scope() as session:
+            return list((await session.execute(select(*map(
+                dvs_config_column, ("has_targets", "last_error", "last_failure_at", "last_success_at"))))).one())
+
+    vcenter = with_dvs() if case.startswith("portgroups") else FakeVCenter()
+    with monkeypatch.context() as broken:
+        if vcenter.portgroups:
+            broken.setattr(inventory, "read_dvs_config", failing(inventory.DvsReadTimeout()))
+        else:
+            broken.setattr(inventory, "has_dvs_config", failing(OSError("x")))
+        await sync(broken, vcenter)
+    failed = (await stored(center)).status
+    assert failed.config_dvs_last_error and failed.config_dvs_last_failure_at
+    if vcenter.portgroups:
+        assert (await shown())[:2] == [True, TIMEOUT]
+    vcenter.switches, vcenter.portgroups = {}, {}
+    await sync(monkeypatch, vcenter)
+    assert (await stored(center)).status.config_dvs_last_error == failed.config_dvs_last_error
+    assert await shown() == [False, None, None, None]
 
 
 async def test_a_relation_failure_is_recorded_only_with_stored_rows(center, monkeypatch):
