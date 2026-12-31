@@ -1,5 +1,5 @@
-"""NFS の接続先（``storage.nfs``）と、LUN とパス（``storage.path``・``storage.lun``）を LLM・通知・
-調査資料の出力に渡さないことを固定する（Issue #562 の PR C・PR E2a）。
+"""NFS の接続先（``storage.nfs``）と、LUN とパス（``storage.path``・``storage.lun``）、物理 NIC のリンク
+（``host.pnic``）を LLM・通知・調査資料の出力に渡さないことを固定する（Issue #562 の PR C・PR E2a、Issue #567 の PR C1b）。
 
 パスの名前には IQN・WWN・iSCSI のアドレスが入り、LUN の要素はデバイス ID である。
 
@@ -33,6 +33,7 @@ PATTERN = re.compile(
     r"|storage\.nfs|STORAGE_NFS|entity_state_views|storage_mapping|apply_entity_states"
     r"|get_entity_state\w*|ENTITY_STATE_RULES"
     r"|storage\.path\b|storage\.lun\b|STORAGE_PATH_KEY|STORAGE_LUN_KEY|STORAGE_PATH_RULES"
+    r"|host\.pnic\b|HOST_PNIC_\w+|persist_host_pnics|services\.pnic_state"
 )
 # 状態の表・対応の表・storage.nfs を名前で参照してよいモジュール。
 ALLOWED = {
@@ -47,6 +48,8 @@ ALLOWED = {
     "services.entity_state",
     "services.entity_state_views",
     "services.inventory",
+    # 物理 NIC のリンク（host.pnic。Issue #567 の PR C1b）の規則と保存。
+    "services.pnic_state",
     "services.storage_mapping",
     "services.storage_mounts",
     "services.storage_paths",
@@ -108,6 +111,7 @@ READERS = {
     "services.alert_evidence",
     "services.entity_state_views",
     "services.inventory",
+    "services.pnic_state",
     "services.storage_jobs",
     "services.storage_mapping",
     "services.storage_mounts",
@@ -418,12 +422,16 @@ def test_references_match_the_change_table_and_reader_functions():
         "key = \"storage.lun\"",
         "from vcenter_event_assistant.collectors.storage_path_values import STORAGE_PATH_RULES",
         "rows[STORAGE_LUN_KEY]",
+        "key = 'host.pnic'",
+        "from vcenter_event_assistant.services.pnic_state import HOST_PNIC_RULES",
     ):
         assert references(text), text
     assert not references("from vcenter_event_assistant.db.models import InventoryObject")
     # 共有のモジュールの名前（collectors.storage_paths）には当てない。
     assert not references("from vcenter_event_assistant.collectors.storage_paths import device_element")
     assert not references("storage.paths_enabled")
+    # 設定だけを見る関数の名前には当てない（評価からも使うモジュールにある）。
+    assert not references("host_pnic_enabled(settings)")
 
 
 def test_violations_catch_a_reader_of_the_path_values():

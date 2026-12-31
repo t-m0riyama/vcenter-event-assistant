@@ -86,7 +86,12 @@ from vcenter_event_assistant.services.entity_state_judgement import parse_time a
 from vcenter_event_assistant.services.entity_state_judgement import text_field as _text
 # InvalidCursor は api/routes/inventory.py が捕まえるので、ここからも同じクラスを出す。
 from vcenter_event_assistant.services.page_cursor import InvalidCursor, decode_cursor, encode_cursor
-from vcenter_event_assistant.services.state_recording import inventory_state_enabled, storage_mount_enabled
+from vcenter_event_assistant.services.pnic_state import HOST_PNIC_RULES, host_pnic_column
+from vcenter_event_assistant.services.state_recording import (
+    host_pnic_enabled,
+    inventory_state_enabled,
+    storage_mount_enabled,
+)
 from vcenter_event_assistant.services.storage_mapping import (
     STORAGE_NFS_RULES,
     storage_mapping_enabled,
@@ -122,12 +127,14 @@ KEY_LABELS = {
     "storage.mount": "データストアのマウント",
     # NFS の接続先（Issue #562 の PR C）。
     "storage.nfs": "NFS の接続先",
+    # 物理 NIC のリンク（Issue #567）。
+    "host.pnic": "物理 NIC のリンク",
 }
 _KEYS = tuple(ENTITY_STATE_RULES)
 # key で指定したときだけ返す、ほかのジョブのキー（自分の収集の状態を持つ。Issue #562）。
 # パスと LUN のキーは対象の名前を引くためだけに入れる（状態の API は _KNOWN_KEYS で受け付けない）。
 _STORAGE_KEYS = (*STORAGE_MOUNT_RULES, *STORAGE_NFS_RULES, *STORAGE_PATH_RULES)
-_ORDER = {key: index for index, key in enumerate((*_KEYS, *_STORAGE_KEYS))}
+_ORDER = {key: index for index, key in enumerate((*_KEYS, *HOST_PNIC_RULES, *_STORAGE_KEYS))}
 # key を渡さないときに返すキー（要素の無いキー）。センサーの要素はホストごとに数百あるため、
 # key で指定したときだけ返す（Issue #561 のレビュー）。
 _PLAIN_KEYS = tuple(key for key, rule in ENTITY_STATE_RULES.items() if not rule.elements)
@@ -135,6 +142,12 @@ _VM_KEYS = ("vm.power", "vm.tools", "vm.heartbeat", "vm.snapshots")
 ATTENTION_REASONS: tuple[AttentionReason, ...] = get_args(AttentionReason)
 _HOST_ATTENTION_KEYS = ("host.time", "host.ntp")
 HOST_ATTENTION_REASONS: tuple[HostAttentionReason, ...] = get_args(HostAttentionReason)
+
+
+_RECORDING_COLUMNS = (
+    "first_success_at", "last_started_at", "last_success_at", "last_failure_at", "last_error", "last_warning",
+    "last_warning_at",
+)
 
 
 @dataclass(frozen=True)
@@ -176,7 +189,8 @@ async def _recording(
 
     ``storage.mount`` はマウントのジョブの記録（``inventory_storage_sync_states`` の ``mount_*``）、
     ``storage.nfs`` は対応のジョブの記録（同じ表の ``mapping_*``）、``storage.path``・``storage.lun`` は
-    LUN とパスのジョブの記録（同じ表の ``paths_*``）、ほかのキーは VM とホストのジョブの記録（``state_*``）を使う。
+    LUN とパスのジョブの記録（同じ表の ``paths_*``）、``host.pnic`` は同期の最後の読み取りの記録
+    （``inventory_sync_states`` の ``state_pnic_*``）、ほかのキーは VM とホストのジョブの記録（``state_*``）を使う。
     """
     storage_prefix = (
         "mount"
@@ -190,16 +204,7 @@ async def _recording(
     if storage_prefix is not None:
         table: Any = InventoryStorageSyncState
         columns: tuple[Any, ...] = tuple(
-            getattr(table, f"{storage_prefix}_{name}")
-            for name in (
-                "first_success_at",
-                "last_started_at",
-                "last_success_at",
-                "last_failure_at",
-                "last_error",
-                "last_warning",
-                "last_warning_at",
-            )
+            getattr(table, f"{storage_prefix}_{name}") for name in _RECORDING_COLUMNS
         )
         job_enabled = {
             "mount": storage_mount_enabled,
@@ -207,18 +212,12 @@ async def _recording(
             "paths": storage_paths_enabled,
         }[storage_prefix](settings)
     else:
-        state = InventorySyncState
-        columns = (
-            state.state_first_success_at,
-            state.state_last_started_at,
-            state.state_last_success_at,
-            state.state_last_failure_at,
-            state.state_last_error,
-            state.state_last_warning,
-            state.state_last_warning_at,
+        pnic = key in HOST_PNIC_RULES
+        table = InventorySyncState
+        columns = tuple(
+            host_pnic_column(name) if pnic else getattr(table, f"state_{name}") for name in _RECORDING_COLUMNS
         )
-        table = state
-        job_enabled = inventory_state_enabled(settings)
+        job_enabled = host_pnic_enabled(settings) if pnic else inventory_state_enabled(settings)
     row = (
         await session.execute(
             select(VCenter.is_enabled, *columns)
@@ -311,6 +310,9 @@ async def get_entity_states(
             )
         )
     ).all()
+    if key in HOST_PNIC_RULES and recording.first_success_at is None:
+        # 前の vCenter の行（host_pnic_column）。次に読めた回に消える。
+        rows = []
     # 規則の順（電源・Tools・ハートビート・スナップショット、ホストは起動時刻から）に並べる。
     order = _ORDER
     items = [

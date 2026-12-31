@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 from vcenter_event_assistant.auth.timeutil import utcnow
 from vcenter_event_assistant.collectors.entity_state import utc_text
-from vcenter_event_assistant.collectors.config_values import ConfigValue, value_hash
+from vcenter_event_assistant.collectors.config_values import ConfigValue, Value, value_hash
 from vcenter_event_assistant.collectors.inventory import (
     InventoryObjectData,
     InventoryObservation,
@@ -15,6 +15,7 @@ from vcenter_event_assistant.collectors.inventory_config import (
     ConfigObservation,
     select_vm_details,
 )
+from vcenter_event_assistant.collectors.pnic_state import PnicRead
 from vcenter_event_assistant.collectors.storage_mapping import (
     MappingDatastore,
     StorageMappingRead,
@@ -472,6 +473,18 @@ def mock_entity_states(
     result.entities[VCENTER_MOID] = mock_vcenter_entity(hosts, vcenter_name, license_anchor=license_anchor)
     result.observed_at = utcnow()
     return result
+
+
+def mock_host_pnics(observation: InventoryObservation) -> PnicRead:
+    """ホストごとに、10 Gbps でつながった NIC と、使っていない NIC を 1 つずつ（Issue #567）。時刻で変えない。"""
+    now = utcnow()
+    common: dict[str, Value] = {"configured_speed_mb": None, "configured_duplex": None, "max_speed_mb": 10_000}
+    nics: dict[str, dict[str, Value]] = {
+        "vmnic0": {"link": "up", "speed_mb": 10_000, "duplex": True, **common},
+        "vmnic1": {"link": "down", "speed_mb": None, "duplex": None, **common},
+    }
+    hosts = [moid for moid, item in observation.objects.items() if item.entity_type == "HostSystem"]
+    return PnicRead(now, now, {moid: nics for moid in hosts})
 
 
 def mock_storage_mounts(now: datetime, *, vcenter_name: str = "") -> StorageMountRead:

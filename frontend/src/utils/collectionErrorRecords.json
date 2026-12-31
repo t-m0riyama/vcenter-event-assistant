@@ -7,7 +7,9 @@
     "InventoryReadsClosed: インベントリの読み取り受付は終了しました。",
     "ConfigReadMissing: 構成の読み取り結果を受け取れませんでした。",
     "EntityStateReadTimeout: 状態の読み取りがタイムアウトしました。",
-    "EntityStateReadMissing: 状態の読み取り結果を受け取れませんでした。"
+    "EntityStateReadMissing: 状態の読み取り結果を受け取れませんでした。",
+    "PnicReadTimeout: 物理 NIC の読み取りの時間が足りませんでした。",
+    "PnicReadMissing: 物理 NIC の値を 1 台も読めませんでした。"
   ],
   "worker": [
     "ResponseTooLarge: collector execution failed",

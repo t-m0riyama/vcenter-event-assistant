@@ -8,6 +8,8 @@ it.each([
   ['InventoryReadsClosed: インベントリの読み取り受付は終了しました。', /受付は終了しました。.*管理者/],
   ['EntityStateReadTimeout: 状態の読み取りがタイムアウトしました。', /タイムアウトしました。.*インベントリの収集のタイムアウト設定（INVENTORY_SYNC_TIMEOUT_SECONDS）/],
   ['EntityStateReadMissing: 状態の読み取り結果を受け取れませんでした。', /受け取れませんでした。次の収集で自動的にやり直します。続く場合は管理者に連絡してください。/],
+  ['PnicReadTimeout: 物理 NIC の読み取りの時間が足りませんでした。', /足りませんでした。.*インベントリの収集のタイムアウト設定（INVENTORY_SYNC_TIMEOUT_SECONDS）/],
+  ['PnicReadMissing: 物理 NIC の値を 1 台も読めませんでした。', /読めませんでした。次の収集で自動的にやり直します。続く場合は管理者に連絡してください。/],
 ])('構成や状態にも記録される %s に案内を出す', (record, advice) => {
   expect(collectionErrorMessage(record)).toMatch(advice)
 })

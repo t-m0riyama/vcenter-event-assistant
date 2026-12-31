@@ -20,3 +20,8 @@ def storage_mount_enabled(settings: Settings) -> bool:
         and settings.inventory_sync_enabled
         and settings.storage_mount_enabled
     )
+
+
+def host_pnic_enabled(settings: Settings) -> bool:
+    """物理 NIC のリンクを記録する設定か（状態の記録も有効なときだけ読む。Issue #567）。"""
+    return inventory_state_enabled(settings) and settings.inventory_state_pnic_enabled

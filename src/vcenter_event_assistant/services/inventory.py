@@ -50,6 +50,11 @@ from vcenter_event_assistant.collectors.entity_state import (
     is_vcenter_read,
     read_entity_states,
 )
+from vcenter_event_assistant.collectors.pnic_state import (
+    PnicReadMissing,
+    PnicReadTimeout,
+    read_host_pnics,
+)
 from vcenter_event_assistant.db.models import (
     InventoryConfigDiff,
     InventoryDatastoreDevice,
@@ -63,6 +68,7 @@ from vcenter_event_assistant.db.models import (
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.mocks.mock_inventory import (
     mock_entity_states,
+    mock_host_pnics,
     mock_inventory,
     mock_inventory_config,
 )
@@ -80,6 +86,7 @@ from vcenter_event_assistant.services.inventory_config import (
     config_baselines,
     persist_inventory_config,
 )
+from vcenter_event_assistant.services.pnic_state import persist_host_pnics
 from vcenter_event_assistant.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -156,10 +163,27 @@ class TailRead:
     persist: Callable[[AsyncSession, UUID, InventoryObservation, Any], Awaitable[None]]
 
 
+async def _host_pnic_tail(settings: Settings, vcenter_id: UUID) -> TailRead | None:
+    """物理 NIC のリンクの状態と速度（``host.pnic``）。既定で無効。"""
+    if not (settings.inventory_state_enabled and settings.inventory_state_pnic_enabled):
+        return None
+    return TailRead(
+        timeout_error=PnicReadTimeout,
+        missing_error=PnicReadMissing,
+        read=lambda content, observation, hosts, deadline: read_host_pnics(
+            content, hosts, deadline=deadline
+        ),
+        mock=mock_host_pnics,
+        persist=persist_host_pnics,
+    )
+
+
 # 成否の列の接頭辞（``inventory_sync_states`` の ``{prefix}_last_error`` など。ログの名前にも使う）から、その回の
 # 読み取りを用意する関数（無効なら None を返す。同期の始めに vCenter ごとに呼ぶので、DB を読んでよい）への対応。
-# 並びの順に読む。今は 1 つも無い。物理 NIC のリンク（PR C1b）と分散スイッチの構成（PR D1b）を、この順に足す。
-_TAIL_SOURCES: Mapping[str, Callable[[Settings, UUID], Awaitable[TailRead | None]]] = {}
+# 並びの順に読む。分散スイッチの構成（PR D1b）は、物理 NIC のリンクの後に足す。
+_TAIL_SOURCES: Mapping[str, Callable[[Settings, UUID], Awaitable[TailRead | None]]] = {
+    "state_pnic": _host_pnic_tail,
+}
 
 
 @dataclass(frozen=True)
@@ -218,6 +242,8 @@ _READ_ERRORS = {
     ConfigReadMissing: "構成の読み取り結果を受け取れませんでした。",
     EntityStateReadTimeout: "状態の読み取りがタイムアウトしました。",
     EntityStateReadMissing: "状態の読み取り結果を受け取れませんでした。",
+    PnicReadTimeout: "物理 NIC の読み取りの時間が足りませんでした。",
+    PnicReadMissing: "物理 NIC の値を 1 台も読めませんでした。",
 }
 
 
