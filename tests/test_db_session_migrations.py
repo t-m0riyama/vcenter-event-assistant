@@ -1532,7 +1532,10 @@ async def test_inventory_entity_state_migration_round_trip(tmp_path, backend) ->
             assert "config_instance_uuid" in sync_columns
             return
 
-        assert {name for name in sync_columns if name.startswith("state_")} == state_columns
+        # state_pnic_* は後の移行（a567c1b2c3d4）で足す。
+        assert {
+            name for name in sync_columns if name.startswith("state_") and not name.startswith("state_pnic_")
+        } == state_columns
         assert all(sync_columns[name]["nullable"] for name in state_columns)
         shared = {"id", "vcenter_id", "moid", "entity_type", "entity_name", "key", "element"}
         state_cols = {c["name"]: c for c in inspector.get_columns(states)}
@@ -2040,6 +2043,77 @@ async def test_storage_sync_state_migration_round_trip(tmp_path, backend) -> Non
                 assert await conn.scalar(text(f"SELECT count(*) FROM {table}")) == 0
                 await conn.run_sync(migrate, command.downgrade, before)
                 await conn.run_sync(check_schema, has_table=False)
+            await tx.rollback()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_state_pnic_columns_migration_keeps_existing_rows(tmp_path, backend) -> None:
+    """物理 NIC のリンクの成否の列を足す（Issue #567 の PR C1a）。上げても戻しても、ほかの行は変わらない。"""
+    import os
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy import Uuid, bindparam
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+    from vcenter_event_assistant.db.models import VCenter
+
+    url = f"sqlite+aiosqlite:///{tmp_path / 'state_pnic.db'}"
+    if backend == "postgres" and not (url := os.environ.get("VEA_TEST_POSTGRES_URL", "")):
+        pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    cfg = alembic_config(settings=get_settings().model_copy(update={"database_url": url}))
+    engine = create_async_engine(url)
+    vc = uuid4()
+
+    def migrate(conn, action, revision):
+        _run_with_connection(conn, cfg, lambda cc: action(cc, revision))
+
+    def pnic_columns(conn):
+        columns = {c["name"]: c for c in inspect(conn).get_columns("inventory_sync_states")}
+        assert all(c["nullable"] for name, c in columns.items() if name != "vcenter_id")
+        return {name.removeprefix("state_pnic_") for name in columns if name.startswith("state_pnic_")}
+
+    async def survivors(conn):
+        return (
+            (await conn.execute(text("SELECT object_count, state_last_error FROM inventory_sync_states"))).all(),
+            (await conn.execute(text("SELECT moid, key, element FROM inventory_entity_states"))).all(),
+        )
+
+    try:
+        async with engine.connect() as conn, conn.begin() as tx:
+            if backend == "postgres":
+                schema = f"state_pnic_{vc.hex}"
+                await conn.execute(text(f"CREATE SCHEMA {schema}"))
+                await conn.execute(text(f"SET LOCAL search_path TO {schema}"))
+            await conn.run_sync(migrate, command.upgrade, "a569b1c2d3e4")
+            await conn.execute(VCenter.__table__.insert().values(
+                id=vc, name="vc", host="vc.example", port=443, username="u", password="p", is_enabled=True))
+            with_id = bindparam("id", vc, type_=Uuid())
+            await conn.execute(text(
+                "INSERT INTO inventory_sync_states (vcenter_id, object_count, state_last_error) VALUES (:id, 7, 'old')"
+            ).bindparams(with_id))
+            await conn.execute(text(
+                "INSERT INTO inventory_entity_states (vcenter_id, moid, entity_type, entity_name, key, element,"
+                " format, value, value_hash, truncated, verified_at) VALUES (:id, 'host-1', 'HostSystem', 'esx',"
+                " 'host.pnic', 'vmnic0', 1, '{}', 'hash', false, CURRENT_TIMESTAMP)"
+            ).bindparams(with_id))
+            kept = ([(7, "old")], [("host-1", "host.pnic", "vmnic0")])
+            for _ in range(2):
+                await conn.run_sync(migrate, command.upgrade, "a567c1b2c3d4")
+                assert await conn.run_sync(pnic_columns) == {
+                    "instance_uuid", "first_success_at", "last_started_at", "last_success_at", "last_failure_at",
+                    "last_error", "last_warning", "last_warning_at", "object_count",
+                }
+                assert await survivors(conn) == kept
+                # もう一度上げた後は、列が空に戻る。
+                assert await conn.scalar(text("SELECT state_pnic_instance_uuid FROM inventory_sync_states")) is None
+                await conn.execute(text("UPDATE inventory_sync_states SET state_pnic_instance_uuid = 'vc-1'"))
+                await conn.run_sync(migrate, command.downgrade, "a569b1c2d3e4")
+                assert await conn.run_sync(pnic_columns) == set() and await survivors(conn) == kept
             await tx.rollback()
     finally:
         await engine.dispose()

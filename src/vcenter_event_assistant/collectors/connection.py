@@ -8,6 +8,7 @@ from __future__ import annotations
 import socket
 import ssl
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import urlparse
 
 from pyVim.connect import Disconnect, SmartConnect
@@ -161,6 +162,17 @@ def connect_vcenter(
 def disconnect(si) -> None:
     """pyVmomi セッションを切断する。"""
     Disconnect(si)
+
+
+def limit_socket_timeout(content: Any, seconds: float) -> None:
+    """この接続の次の要求から、応答を待つ時間の上限を ``seconds`` にする（Issue #567 の計画書 2.4）。
+
+    時間切れは接続を開くときに決まるので、溜めてある接続を閉じて、次の要求で開き直させる（ログインは
+    Cookie で続く。**実機では未確認**）。上限は、接続・TLS・受信のそれぞれで測る。
+    """
+    stub = content.propertyCollector._stub
+    stub.schemeArgs["timeout"] = seconds
+    stub.DropConnections()
 
 
 def read_connection_info(si) -> ConnectionInfo:

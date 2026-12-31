@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from concurrent.futures import Future
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from threading import Thread
 from time import monotonic
+from typing import Any
 from uuid import UUID
 from weakref import WeakValueDictionary
 
@@ -18,7 +20,11 @@ from sqlalchemy import bindparam, delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
-from vcenter_event_assistant.collectors.connection import connect_vcenter, disconnect
+from vcenter_event_assistant.collectors.connection import (
+    connect_vcenter,
+    disconnect,
+    limit_socket_timeout,
+)
 from vcenter_event_assistant.collectors.inventory import (
     InventoryObservation,
     read_inventory,
@@ -90,6 +96,10 @@ _STATE_DEADLINE_FRACTION = 0.2
 # 読み始めから 95% の時刻まで（保存の側が待つ期限 expires の手前で止める）。
 _HOST_READ_FRACTION = 0.2
 _HOST_READ_END_FRACTION = 0.95
+# 最後に切り離して読むもの（TailRead）の 1 つ分の上限。既存の読み取りが使い残した時間だけを使う。
+_TAIL_READ_FRACTION = 0.1
+# 最後の読み取りの後の、切断（ログアウト）に使う時間切れ（秒）。
+_TAIL_DISCONNECT_SECONDS = 5.0
 # 停止の取り消しを受けたとき、受け取り済みの基本の観測の保存に使う上限（秒）。スケジューラが
 # 取り消した後に待つ時間（jobs/scheduler.py の _CANCEL_GRACE_SECONDS、5 秒）の内に収める。
 _CANCEL_SAVE_SECONDS = 4.0
@@ -120,6 +130,33 @@ class _StateFutures:
     extras: list[tuple[StateRead, Future[HostReadOutcome | None]]] = field(
         default_factory=list
     )
+
+
+@dataclass(frozen=True)
+class TailRead:
+    """同期の一番最後に、ほかの記録から切り離して読むもの（Issue #567 の計画書 2.4）。
+
+    既存の読み取りがすべて終わった後に、使い残した時間だけで読み、別のトランザクションで保存する。どんな
+    失敗をしても、基本の状態・センサーなど・構成の時間も記録も失わせない。成否は ``prefix`` の列だけに残す。
+    """
+
+    # inventory_sync_states の列の接頭辞（``{prefix}_last_error`` など）。ログの名前にも使う。
+    prefix: str
+    timeout_error: type[TimeoutError]
+    missing_error: type[Exception]
+    # 接続、関係の観測、接続中のホスト（基本の状態を読まなかった・読めなかった回は None）、締め切り。
+    # 読み取りのスレッドで呼ぶ。失敗は例外にする。
+    read: Callable[[Any, InventoryObservation, list[str] | None, float], Any]
+    mock: Callable[[InventoryObservation], Any]
+    persist: Callable[[AsyncSession, UUID, InventoryObservation, Any], Awaitable[None]]
+
+
+def _tail_reads(settings: Settings) -> list[TailRead]:
+    """有効な最後の読み取り。並びの順に読む。
+
+    今は 1 つも無い。物理 NIC のリンク（PR C1b）と分散スイッチの構成（PR D1b）を、この順に足す。
+    """
+    return []
 
 
 class InventoryReadTimeout(TimeoutError):
@@ -351,10 +388,11 @@ def _failure_text(exc: Exception) -> str:
 
 
 async def record_entity_state_failure(
-    settings: Settings, vcenter_id: UUID, exc: Exception
+    settings: Settings, vcenter_id: UUID, exc: Exception, *, prefix: str = "state"
 ) -> None:
     """状態の読み取り・保存の失敗を ``state_*`` の列だけに残す（Issue #564）。
 
+    最後に切り離して読むもの（``TailRead``）の失敗は、``prefix`` を渡して自分の列だけに残す。
     関係と構成の列には触れない。``state_last_started_at`` は最後に成功した観測の
     読み始めの時刻なので、失敗では書かない。
     """
@@ -363,24 +401,25 @@ async def record_entity_state_failure(
         async with session_scope(settings=settings) as session:
             if await session.get(VCenter, vcenter_id) is None:
                 logger.warning(
-                    "inventory state target deleted vcenter_id=%s: %s", vcenter_id, error
+                    "inventory %s target deleted vcenter_id=%s: %s", prefix, vcenter_id, error
                 )
                 return
             state = await session.get(InventorySyncState, vcenter_id)
             if state is None:
                 state = InventorySyncState(vcenter_id=vcenter_id)
                 session.add(state)
-            state.state_last_failure_at = utcnow()
-            state.state_last_error = error
+            setattr(state, f"{prefix}_last_failure_at", utcnow())
+            setattr(state, f"{prefix}_last_error", error)
     except Exception as record_error:
         logger.warning(
-            "inventory state failure record failed vcenter_id=%s: %s (sync failure: %s)",
+            "inventory %s failure record failed vcenter_id=%s: %s (sync failure: %s)",
+            prefix,
             vcenter_id,
             _safe_error(record_error),
             error,
         )
         return
-    logger.warning("inventory state sync failed vcenter_id=%s: %s", vcenter_id, error)
+    logger.warning("inventory %s sync failed vcenter_id=%s: %s", prefix, vcenter_id, error)
 
 
 async def _record_failure(
@@ -494,6 +533,7 @@ async def _read_with_timeout(
     baseline_uuid: str | None = None,
     baselines: dict[str, ConfigBaseline] | None = None,
     host_reads: Sequence[StateRead] = (),
+    tails: Sequence[tuple[TailRead, Future[Any]]] = (),
 ) -> tuple[
     InventoryObservation,
     datetime,
@@ -519,6 +559,9 @@ async def _read_with_timeout(
       ``ServiceInstance`` がそのキーを持ち越していれば、接続中のホストが 0 台でも読み、関係の観測の
       moid と種類を渡す。保存の側は 1.0T（``expires``）まで待ち、間に合わなければ
       そのキーを持ち越して警告に残す。構成が無効なら状態の直後に読む。
+    - ``tails``（``TailRead``）は、そのすべての後に読む。上限は、読み始めから 0.1T
+      （``_TAIL_READ_FRACTION``）と、0.95T までの残りをまだ読んでいない ``tails`` の数で割った時間の短い方。
+      残りが無ければ読まない。ソケットの時間切れも上限まで短くし、返らない応答でスレッドを残さない。
     """
     if _reads_closed:
         raise InventoryReadsClosed
@@ -543,6 +586,8 @@ async def _read_with_timeout(
     state_future.set_running_or_notify_cancel()
     for _, extra in states.extras:
         extra.set_running_or_notify_cancel()
+    for _, tail_future in tails:
+        tail_future.set_running_or_notify_cancel()
     config_future.set_running_or_notify_cancel()
     started = monotonic()
     timeout = settings.inventory_sync_timeout_seconds
@@ -559,6 +604,7 @@ async def _read_with_timeout(
         ) -> None:
             relation_future.set_result((observation, observed_at))
             hosts: dict[str, list[str]] = {}
+            tail_hosts: list[str] | None = None
             entities: dict[str, dict[str, str]] = {}
             if settings.inventory_state_enabled:
                 # 構成より前に読む。構成の段 2 が締め切りを使い切っても、状態は先に読める。
@@ -590,6 +636,8 @@ async def _read_with_timeout(
                         for host_read, _ in states.extras
                         if not is_vcenter_read(host_read)
                     }
+                    if tails:
+                        tail_hosts = connected_hosts(base, ())
                     vcenter_entity = base.entities.get(VCENTER_MOID)
                     entities = {
                         host_read.name: {
@@ -640,6 +688,38 @@ async def _read_with_timeout(
                         vcenter.id, host_read.name, outcome, forget_key=host_read.forget_key
                     )
                     extra.set_result(outcome)
+            if tails:
+                read_tails(content, observation, tail_hosts)
+
+        def read_tails(
+            content: Any, observation: InventoryObservation, hosts: list[str] | None
+        ) -> None:
+            end = started + timeout * _HOST_READ_END_FRACTION
+            for index, (tail, tail_future) in enumerate(tails):
+                tail_started = monotonic()
+                limit = min(
+                    tail_started + timeout * _TAIL_READ_FRACTION,
+                    tail_started + (end - tail_started) / (len(tails) - index),
+                )
+                try:
+                    if limit <= tail_started:
+                        raise tail.timeout_error
+                    limit_socket_timeout(content, limit - tail_started)
+                    result = tail.read(content, observation, hosts, limit)
+                except Exception as exc:
+                    tail_future.set_exception(exc)
+                else:
+                    tail_future.set_result(result)
+                logger.info(
+                    "inventory tail read vcenter_id=%s read=%s elapsed_seconds=%.1f limit_seconds=%.1f",
+                    vcenter.id,
+                    tail.prefix,
+                    monotonic() - tail_started,
+                    max(0.0, limit - tail_started),
+                )
+            # 残りがごく短い時間切れのままログアウトすると、失敗して vCenter にセッションが残りうる。
+            with suppress(Exception):
+                limit_socket_timeout(content, _TAIL_DISCONNECT_SECONDS)
 
         def read_config(observation: InventoryObservation, content: object) -> None:
             try:
@@ -670,9 +750,9 @@ async def _read_with_timeout(
         finally:
             if not state_future.done():
                 state_future.set_result(None)
-            for _, extra in states.extras:
-                if not extra.done():
-                    extra.set_result(None)
+            for _, unfinished in (*states.extras, *tails):
+                if not unfinished.done():
+                    unfinished.set_result(None)
             if not config_future.done():
                 config_future.set_result(None)
 
@@ -710,11 +790,12 @@ async def _wait_for_config(
         raise
 
 
-async def _wait_for_state(
-    future: Future[EntityStateObservation | None],
+async def _wait_for_state[T](
+    future: Future[T],
     expires: float,
-) -> EntityStateObservation | None:
-    """状態の結果を、全体の期限（``expires``）までの残りの時間だけ待つ。"""
+    timeout_error: type[TimeoutError] = EntityStateReadTimeout,
+) -> T:
+    """状態（か、最後に切り離して読むもの）の結果を、全体の期限（``expires``）までの残りの時間だけ待つ。"""
     if future.done():
         return future.result()
     timeout = asyncio.timeout(max(0, expires - monotonic()))
@@ -723,7 +804,7 @@ async def _wait_for_state(
             return await asyncio.wrap_future(future)
     except TimeoutError as exc:
         if timeout.expired():
-            raise EntityStateReadTimeout from exc
+            raise timeout_error from exc
         raise
 
 
@@ -936,6 +1017,28 @@ async def _save_config(
         await _record_failure(settings, vcenter.id, started_at, exc, relations=False)
 
 
+async def _save_tail(
+    settings: Settings,
+    vcenter: VCenter,
+    observation: InventoryObservation,
+    tail: TailRead,
+    future: Future[Any],
+    expires: float,
+) -> None:
+    """最後の読み取りを待って、別のトランザクションで保存する。失敗は自分の列だけに残す。"""
+    try:
+        if settings.mock_mode:
+            result = tail.mock(observation)
+        else:
+            result = await _wait_for_state(future, expires, tail.timeout_error)
+        if result is None:
+            raise tail.missing_error
+        async with session_scope(settings=settings) as session:
+            await tail.persist(session, vcenter.id, observation, result)
+    except Exception as exc:
+        await record_entity_state_failure(settings, vcenter.id, exc, prefix=tail.prefix)
+
+
 async def sync_inventory(settings: Settings) -> None:
     """有効な vCenter を順に観測し、失敗したときも次の vCenter へ進む。"""
     if not settings.inventory_sync_enabled:
@@ -1050,6 +1153,7 @@ async def _sync_enabled_vcenters(settings: Settings) -> None:
 
             future = None
             state_futures = None
+            tails: list[tuple[TailRead, Future[Any]]] = [(tail, Future()) for tail in _tail_reads(settings)]
             expires = 0.0
             try:
                 if settings.mock_mode:
@@ -1068,6 +1172,7 @@ async def _sync_enabled_vcenters(settings: Settings) -> None:
                         baseline_uuid,
                         baselines,
                         await _host_reads(settings, vcenter.id),
+                        tails,
                     )
                 async with session_scope(settings=settings) as session:
                     await persist_inventory(
@@ -1079,6 +1184,8 @@ async def _sync_enabled_vcenters(settings: Settings) -> None:
                     )
             except Exception as exc:
                 await _record_failure(settings, vcenter.id, started_at, exc)
+                for tail, _ in tails:
+                    await record_entity_state_failure(settings, vcenter.id, exc, prefix=tail.prefix)
                 continue
 
             try:
@@ -1105,6 +1212,9 @@ async def _sync_enabled_vcenters(settings: Settings) -> None:
                         if baseline_uuid == observation.instance_uuid
                         else {},
                     )
+                # 最後の読み取りは、ほかの保存がすべて終わってから待つ。
+                for tail, tail_future in tails:
+                    await _save_tail(settings, vcenter, observation, tail, tail_future, expires)
             finally:
                 if future is not None and not future.thread.is_alive():
                     _reads.pop(vcenter.id, None)

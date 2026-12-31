@@ -263,6 +263,18 @@ class InventorySyncState(Base):
     state_last_warning_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     state_object_count: Mapped[int | None] = mapped_column(Integer)
 
+    # 物理 NIC のリンク（host.pnic、Issue #567）。基本の状態とは別に読んで保存するので、成否も別に持つ。
+    # 書くのは PR C1b から（それまでは空のまま）。
+    state_pnic_instance_uuid: Mapped[str | None] = mapped_column(String(256))
+    state_pnic_first_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    state_pnic_last_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    state_pnic_last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    state_pnic_last_failure_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    state_pnic_last_error: Mapped[str | None] = mapped_column(Text)
+    state_pnic_last_warning: Mapped[str | None] = mapped_column(Text)
+    state_pnic_last_warning_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    state_pnic_object_count: Mapped[int | None] = mapped_column(Integer)
+
 
 class InventoryStorageSyncState(Base):
     """ストレージの状態のジョブの収集の状態（Issue #562）。
