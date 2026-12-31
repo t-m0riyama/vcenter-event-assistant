@@ -10,6 +10,7 @@ import { useTimeZone } from '../../datetime/useTimeZone'
 import { correlationHash } from '../../routing/correlationRange'
 import { buildTimelineHash, DEFAULT_TIMELINE_CONDITIONS } from '../../routing/timelineHash'
 import { RelatedEntityMark } from '../timeline/RelatedEntityMark'
+import { unrecordedTypeNote } from '../timeline/configDiffTargets'
 import { TimelineConfigDiffSection } from '../timeline/TimelineConfigDiffSection'
 import type { EntitySectionProps } from './entitySections'
 import { useEntitySectionLoad } from './useEntitySectionLoad'
@@ -20,8 +21,6 @@ export const ENTITY_EVENTS_MIN_SCORE = 1
 const NEWEST_ROWS = 10
 const TOP_TYPES = 5
 
-/** 構成の差分を記録していない種類（計画書 6.3）。要求も送らない。 */
-export const NO_CONFIG_DIFFS_NOTE = 'この種類（データストア・ネットワーク）の構成の差分は記録していません。'
 /** クラスタの一覧に出るもの（計画書 6.2。子の表の所属の役割は除く）。 */
 export const CLUSTER_EVENTS_NOTE = 'クラスタが主な対象のイベント（HA・DRS・構成の変更など）と、所属以外の役割でクラスタが含まれるイベントを出します。クラスタに属する VM・ホストのイベントは、それぞれの詳細画面で見られます。'
 
@@ -155,19 +154,20 @@ function EntityEvents({ vcenterId, moid, active, period, refreshRevision }: Pick
  *
  * - イベントは moid で絞る（主な対象と関連する対象。名前では補わない）。期間は ``[from, to)``、スコアは 1 以上で、
  *   同じ条件のタイムラインと同じイベントになる。
- * - 構成の差分は、記録のある種類（VM・ホスト・クラスタ。種類が分からないときも読む）だけ読む。
+ * - 構成の差分は、記録のある種類（VM・ホスト・クラスタ・分散ポートグループ。種類が分からないときも読む）だけ読む。
+ *   判定はタイムラインの欄と同じ関数（``unrecordedTypeNote``）で、種類の名前で行う。
  * - 自分では自動更新しない（計画書 9 章の 17）。期間はパネルが決めて渡す（``useEntityPeriod``）。パネルが期間を
  *   進めたら（自動更新の間隔、表示に戻ったとき）、前の結果を残したまま新しい期間で読み直す。
  */
-export function EntityEventSection({ vcenterId, moid, kind, period, refreshRevision, active }: EntitySectionProps) {
+export function EntityEventSection({ vcenterId, moid, kind, entityType, period, refreshRevision, active }: EntitySectionProps) {
   const { timeZone } = useTimeZone()
   const noDiffsId = useId()
-  const recordsDiffs = kind !== 'datastore' && kind !== 'network'
+  const unrecorded = unrecordedTypeNote(entityType)
   return (
     <div className="entity-events">
       {kind === 'cluster' && <p className="hint">{CLUSTER_EVENTS_NOTE}</p>}
       <EntityEvents vcenterId={vcenterId} moid={moid} active={active} period={period} refreshRevision={refreshRevision} />
-      {recordsDiffs ? (
+      {unrecorded === null ? (
         active && (
           <TimelineConfigDiffSection
             query={{ vcenter_id: vcenterId, entity_moid: moid, from: period.from, to: period.to }}
@@ -181,7 +181,7 @@ export function EntityEventSection({ vcenterId, moid, kind, period, refreshRevis
       ) : (
         <section className="timeline-config-diffs" aria-labelledby={noDiffsId}>
           <h4 id={noDiffsId} className="timeline-section-title">構成の差分</h4>
-          <p className="hint">{NO_CONFIG_DIFFS_NOTE}</p>
+          <p className="hint">{unrecorded}</p>
         </section>
       )}
     </div>

@@ -5,6 +5,7 @@ import { getInventoryConfigDiffs, type InventoryConfigDiffQuery } from '../../ap
 import type { InventoryConfigDiffResponse } from '../../api/schemas'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import { getCollectionFailureState } from '../../utils/collectionFailureState'
+import { DVS_DIFFS_RESTARTED_NOTE, DVS_UNVERIFIED_NOTE, UNKNOWN_TYPE_NOTE, unrecordedTypeNote } from './configDiffTargets'
 import { TimelineConfigDiffList } from './TimelineConfigDiffList'
 
 type DiffResult = Pick<InventoryConfigDiffQuery, 'from' | 'to'> & ({ data: InventoryConfigDiffResponse } | { error: string })
@@ -20,15 +21,23 @@ function dvsStatusMessage({ status, disabled_by, last_success_at: success, last_
   return `分散スイッチの構成を読めていません。最後に読めたのは ${formatIsoInTimeZone(success, timeZone)} です。`
 }
 
+/** 記録していない種類の文。どの記録かは応答の `source` が確かなので、分散スイッチの記録では種類の名前を見ない。 */
+function unrecordedNote({ source, target }: InventoryConfigDiffResponse): string | null {
+  return source === 'dvs' ? null : unrecordedTypeNote(target.entity_type)
+}
+
 function statusMessage(result: DiffResult | null, timeZone: string): string | null {
   if (!result) return '構成の差分を読み込み中…'
   if ('error' in result) return result.error
-  const { source, status, total } = result.data
+  const { source, status, target, total } = result.data
   const dvsMessage = source === 'dvs' ? dvsStatusMessage(result.data, timeZone) : null
   if (dvsMessage) return dvsMessage
+  const unrecorded = unrecordedNote(result.data)
+  if (unrecorded) return unrecorded
   if (status === 'disabled') return '構成の差分の記録は無効です'
   if (status === 'not_recorded') return 'まだ構成を読み取っていません'
-  return total === 0 ? 'この期間に観測した構成の差分はありません' : null
+  if (total > 0) return null
+  return target.entity_type === null ? UNKNOWN_TYPE_NOTE : 'この期間に観測した構成の差分はありません'
 }
 
 export function TimelineConfigDiffSection({ query, timeZone, showingSaved, quiet = false, headingLevel = 3 }: {
@@ -69,6 +78,7 @@ export function TimelineConfigDiffSection({ query, timeZone, showingSaved, quiet
   const displayed = result && 'data' in result ? result : null
   const data = displayed?.data
   const recordedSince = data?.recorded_since
+  const recordsType = data !== undefined && unrecordedNote(data) === null
   const items = data ? [...data.items].sort((a, b) => {
     const timeOrder = parseApiUtcInstantMs(b.observed_at) - parseApiUtcInstantMs(a.observed_at)
     // API は UTC で返す。ミリ秒が同じ場合は小数秒の残りも比べる。
@@ -86,13 +96,17 @@ export function TimelineConfigDiffSection({ query, timeZone, showingSaved, quiet
         {data && displayed && (
           <>
             <p className="hint">{data.target.name}{showingSaved && '（現在残っている差分）'}</p>
-            {data.status === 'not_recorded' && (
+            {data.status === 'not_recorded' && recordsType && (
               <p className="hint"><a href="#/settings/vcenters">設定の vCenter 一覧</a>で収集状態を確認できます。</p>
             )}
-            {data.status === 'ok' && data.total === 0 && recordedSince &&
+            {data.status === 'ok' && data.total === 0 && recordedSince && recordsType && data.target.entity_type !== null &&
               parseApiUtcInstantMs(displayed.from) < parseApiUtcInstantMs(recordedSince) && (
                 <p className="hint">記録は <time dateTime={recordedSince}>{formatIsoInTimeZone(recordedSince, timeZone)}</time> から</p>
               )}
+            {data.source === 'dvs' && (items.length > 0 || data.status === 'ok') && <p className="hint">{DVS_UNVERIFIED_NOTE}</p>}
+            {data.source === 'dvs' && items.length > 0 && data.first_success_at === null && (
+              <p className="hint">{DVS_DIFFS_RESTARTED_NOTE}</p>
+            )}
             <TimelineConfigDiffList items={items} timeZone={timeZone} firstSuccessAt={data.first_success_at} />
             {items.length < data.total && <p className="hint">{data.total} 件のうち新しい {items.length} 件を出しています</p>}
             {items.length > 0 && (
