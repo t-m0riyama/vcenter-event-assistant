@@ -925,6 +925,13 @@ DVS_FLAGS = (
 )
 
 
+def config_state(vc, **options):
+    return InventoryConfigState(**{
+        "vcenter_id": vc, "moid": "dvs-1", "category": "dvs", "entity_type": "VmwareDistributedVirtualSwitch",
+        "entity_name": "switch-1", "format": 1, "value": {}, "value_hash": "x", "verified_at": T1, **options,
+    })
+
+
 async def dvs_center(session, settings, *, portgroup=True, row=True, **columns):
     """構成の記録は T0 から ok の vCenter。分散スイッチの記録の列は ``config_dvs_`` を付けて入れる。"""
     for flag in DVS_FLAGS:
@@ -937,10 +944,7 @@ async def dvs_center(session, settings, *, portgroup=True, row=True, **columns):
     for name, value in columns.items():
         setattr(state, f"config_dvs_{name}", value)
     if row:
-        session.add(InventoryConfigState(
-            vcenter_id=vc, moid="dvs-1", category="dvs", entity_type="VmwareDistributedVirtualSwitch",
-            entity_name="switch-1", format=1, value={}, value_hash="x", verified_at=T1,
-        ))
+        session.add(config_state(vc))
     await session.flush()
     return vc, state
 
@@ -968,9 +972,13 @@ async def test_dvs_config_diff_reports_its_own_recording(
 ):
     """構成の記録が ok でも、分散スイッチと分散ポートグループには自分の記録の状態を返す。"""
     vc, _ = await dvs_center(inventory_session, inventory_settings, **columns)
+    other_vc = await add_center(inventory_session, "z-other")
+    inventory_session.add(config_state(other_vc, category="vm_config", entity_type="VirtualMachine",
+                                       entity_name="same moid in another vCenter", verified_at=T2))
+    await inventory_session.flush()
     body = (await config_diffs(inventory_client, vc, moid)).json()
     assert recording(body) == ("dvs", *expected)
-    # 差分が 0 件でも、種類と名前が分かる。
+    # 差分が 0 件でも、種類と名前が分かる（別の vCenter にある、同じ moid の行は引かない）。
     assert body["target"] == {
         "n2": {"moid": "n2", "entity_type": "DistributedVirtualPortgroup", "name": "distributed"},
         "dvs-1": {"moid": "dvs-1", "entity_type": "VmwareDistributedVirtualSwitch", "name": "switch-1"},
@@ -1000,6 +1008,27 @@ async def test_dvs_config_diff_names_what_disables_it(
     assert recording(body)[:3] == ("config", *(("disabled", name) if shared else ("ok", None)))
     body = (await inventory_client.get(STATUS)).json()
     assert body["dvs_enabled"] is (disabled == "vcenter")
+
+
+@pytest.mark.parametrize(("disabled", "expected"), [
+    (("scheduler_enabled", "inventory_config_dvs_enabled"), "SCHEDULER_ENABLED"),
+    (("inventory_sync_enabled", "inventory_config_enabled"), "INVENTORY_SYNC_ENABLED"),
+    (("inventory_config_dvs_enabled", "vcenter"), "INVENTORY_CONFIG_DVS_ENABLED"),
+    (("inventory_config_enabled", "inventory_config_dvs_enabled", "vcenter"), "INVENTORY_CONFIG_ENABLED"),
+], ids=["parent-and-dvs", "two-parents", "dvs-and-connection", "all-three"])
+async def test_dvs_config_diff_names_the_outermost_setting_first(
+    inventory_client, inventory_session, inventory_settings, disabled, expected,
+):
+    """親の設定、分散スイッチの設定、接続の順に、1 つだけ返す。"""
+    vc, _ = await dvs_center(inventory_session, inventory_settings, **dvs_recorded())
+    for flag in disabled:
+        if flag == "vcenter":
+            (await inventory_session.get(VCenter, vc)).is_enabled = False
+        else:
+            setattr(inventory_settings, flag, False)
+    await inventory_session.flush()
+    body = (await config_diffs(inventory_client, vc, "dvs-1")).json()
+    assert (body["status"], body["disabled_by"]) == ("disabled", expected)
 
 
 async def test_dvs_config_diff_returns_vlan_and_teaming_changes(
@@ -1094,11 +1123,17 @@ async def test_dvs_failure_is_not_reported_when_there_is_nothing_to_read(
         assert recording(body) == ("dvs", "not_recorded", None, None, None, None, None)
     assert await status_dvs(inventory_client) == {"has_targets": False}
     # ほかの vCenter の分散ポートグループと行を、自分のものと数えない。
-    other = await add_center(inventory_session, "z-other")
-    await observe(inventory_session, other, T0, OBJECTS, set())
-    first, second = (await inventory_client.get(STATUS)).json()["vcenters"]
-    assert (first["config_dvs_has_targets"], first["config_dvs_last_error"]) == (False, None)
-    assert second["config_dvs_has_targets"] is True
+    portgroups = await add_center(inventory_session, "x-portgroups")
+    await observe(inventory_session, portgroups, T0, OBJECTS, set())
+    rows = await add_center(inventory_session, "y-rows")
+    await observe(inventory_session, rows, T0, {"h1": OBJECTS["h1"]}, set())
+    # 関係を 1 度も読めていない vCenter では、読む対象があるかも分からない。
+    unread = await add_center(inventory_session, "z-unread")
+    inventory_session.add_all([config_state(rows), InventorySyncState(vcenter_id=unread, last_failure_at=T1)])
+    await inventory_session.flush()
+    items = (await inventory_client.get(STATUS)).json()["vcenters"]
+    assert [item["config_dvs_has_targets"] for item in items] == [False, True, True, None]
+    assert items[0]["config_dvs_last_error"] is None
 
 
 # --- PDL の照会（Issue #562 の PR D、計画書 2.4） ---------------------------------

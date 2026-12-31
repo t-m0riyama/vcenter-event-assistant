@@ -537,7 +537,7 @@ DVS は、ホストを 1 台もつながなくても作れる見込みである�
 | 3 | C2 | C1b | 無 | 350〜500 | 画面のすべて |
 | 4 | D1a | — | 無 | 約 980（実績。見当は 450〜650） | 見本での正規化と差分。値の返り方は実機 |
 | 5 | D1b-1 | D1a・C1a | **有** | 約 960（実績） | 呼び出しの数、保存、失敗の扱い |
-| 6 | D1b-2 | D1b-1 | 無 | 約 580（実績） | 差分の API、記録の状態の API、カード |
+| 6 | D1b-2 | D1b-1 | 無 | 約 670（実績） | 差分の API、記録の状態の API、カード |
 | 7 | D1c | D1b-2 | 無 | 400〜600 | 画面と報告書の文のすべて |
 | 8 | B | C1b・D1a | 無 | 350〜550 | 道具のテストと vcsim まで |
 | 9 | F | C2・D1c・B・**実機** | 無 | 250〜450 | — |
@@ -645,7 +645,8 @@ DVS は、ホストを 1 台もつながなくても作れる見込みである�
 
 ### D1c. ① 画面と報告書の文、利用者ガイド
 
-- **範囲:** 2.3 の画面の文、2.5 の ① の分。
+- **範囲:** 2.3 の画面の文、2.5 の ① の分。このうち、種類の分かる対象の、無効・未記録・失敗中の文（`TimelineConfigDiffSection.tsx` の `dvsStatusMessage`）は D1b-2 で入れた。入れないと、既定のまま DVPG で絞ったときに「構成の差分の記録は無効です」と出て、ホストや VM の構成の記録まで無効に読めるためである。
+- **一覧の注記:** vCenter を作り直した後など、① の記録の始まりが空で差分の件数があるときは、一覧に「記録をやり直す前の値」に当たる注記を出す（今は `first_success_at` が空だと何も付かない）。
 - **触るファイル:** `frontend/src/api/schemas/inventory.ts`、`frontend/src/panels/timeline/TimelineConfigDiffSection.tsx`（`statusMessage`）、`frontend/src/panels/entity/EntityEventSection.tsx`（`NO_CONFIG_DIFFS_NOTE`・`recordsDiffs`）・`entitySections.tsx`・`EntityDetailPanel.tsx`（種類の名前を渡す）、`frontend/src/panels/settings/VCentersPanel.tsx`、`frontend/src/help/tabHelpContent.ts:76`（「構成の差分（ホスト・VM・クラスタだけ）」）、`docs/userguide/entity-detail.md:56`（「記録しているのはホスト・VM・クラスタだけ」）・`timeline.md`、`docs/features/config-change-detection.md`、`CHANGELOG.md`。文書には、設定名と「既定で無効。実機では未確認」を書く。継承の印は D1b-2 で API が文に替えたので、`TimelineConfigDiffList.tsx` と `services/incident_timeline_export.py` では替えない
 - **テスト:**
   - **2.3 の表の 4 つの文が、DVPG と、種類の分かる DVS に出る。無効・一度も読めていない・失敗中では、0 件でも「差分はありません」と出ない**
