@@ -18,6 +18,7 @@ else:
 
 JOB_ORDER = ("python-checks", "python-tests", "frontend-unit", "e2e")
 EXCLUDED_ACTIONS = {
+    "actions/cache",
     "actions/checkout",
     "actions/setup-node",
     "actions/upload-artifact",
@@ -28,8 +29,20 @@ SETUP_RUNS = {
     "uv sync --all-groups",
     "uv sync --locked --all-groups",
     "npm ci",
-    "npm ci\nnpx playwright install --with-deps chromium",
+    "npx playwright install-deps chromium",
+    "npx playwright install chromium",
 }
+# 全文で比べる。手順に検査が足されたとき、準備とみなして黙って省かないため。
+E2E_SETUP_RUNS = {
+    """version="$(node -p 'require("./package-lock.json").packages["node_modules/@playwright/test"].version')"
+echo "version=${version}" >> "$GITHUB_OUTPUT\"""",
+    """sudo tee /etc/apt/apt.conf.d/99-ci-acquire <<'EOF'
+Acquire::http::Timeout "20";
+Acquire::https::Timeout "20";
+Acquire::Retries "3";
+EOF""",
+}
+E2E_SHARDED_RUN = 'npm run e2e -- --shard="${E2E_SHARD}/${E2E_SHARD_TOTAL}"'
 
 
 @dataclass(frozen=True)
@@ -86,6 +99,12 @@ def workflow_steps(workflow: dict[str, Any], *, xdist: bool) -> list[Step]:
                     unknown = True
             elif command in SETUP_RUNS:
                 excluded = "依存関係と Playwright は手元で準備済みとする"
+            elif job == "e2e" and command in E2E_SETUP_RUNS:
+                excluded = "CI のランナーでの、ブラウザのキャッシュと apt の準備"
+            elif job == "e2e" and command == E2E_SHARDED_RUN:
+                command = "npm run e2e"  # 手元では分けずに 1 回で全部流す
+                env.pop("E2E_SHARD", None)
+                env.pop("E2E_SHARD_TOTAL", None)
             elif job == "changes" and definition.get("id") == "diff":
                 excluded = "GitHub 上の差分判定"
             elif job == "plugin-compose" and command.startswith(
@@ -114,7 +133,6 @@ def workflow_steps(workflow: dict[str, Any], *, xdist: bool) -> list[Step]:
                 unknown = not (
                     (job == "python-checks" and (command == "uv run mypy" or command.startswith("uv run ruff check ")))
                     or (job == "frontend-unit" and command in {"npm run lint", "npm run test"})
-                    or (job == "e2e" and command == "npm run e2e")
                 )
             steps.append(Step(job, name, command, directory, env, excluded, unknown))
     return steps

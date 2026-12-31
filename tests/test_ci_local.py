@@ -58,7 +58,12 @@ def test_workflow_commands_and_exclusions(xdist):
         ("python-checks", "Sync Python dependencies"),
         ("python-checks", "Build and verify the plugin API package"),
         ("frontend-unit", "Install frontend dependencies"),
-        ("e2e", "Install frontend deps and Playwright Chromium"),
+        ("e2e", "Install frontend dependencies"),
+        ("e2e", "Read the locked Playwright version"),
+        ("e2e", "Cache Playwright Chromium"),
+        ("e2e", "Limit apt waits"),
+        ("e2e", "Install OS dependencies for Chromium"),
+        ("e2e", "Download Playwright Chromium"),
         ("plugin-compose", "Verify plugin service isolation"),
     } <= excluded
 
@@ -102,6 +107,22 @@ def test_unknown_steps_fail_before_running_any_command(monkeypatch, capsys, step
     assert "警告: 未分類の手順 e2e" in result.err
     assert next(iter(step.values())) in result.err
     runner.assert_not_called()
+
+
+@pytest.mark.parametrize("name", [
+    "Read the locked Playwright version",
+    "Limit apt waits",
+    "Install OS dependencies for Chromium",
+    "Download Playwright Chromium",
+    "E2E",
+])
+def test_command_added_to_a_known_e2e_step_is_unclassified(name):
+    """知っている手順の末尾に足した検査を、準備や E2E の一部とみなして黙って省かない。"""
+    workflow = ci_postgres_local.load_workflow()
+    step = next(step for step in workflow["jobs"]["e2e"]["steps"] if step.get("name") == name)
+    step["run"] = step["run"].rstrip() + "\nnpm run new-check\n"
+    steps = ci_local.workflow_steps(workflow, xdist=True)
+    assert [step.name for step in steps if step.unclassified] == [name]
 
 
 @pytest.mark.parametrize("allow_skip", [True, False])
