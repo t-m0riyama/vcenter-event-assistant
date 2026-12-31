@@ -103,7 +103,10 @@ export function TimelineConfigDiffSection({ query, timeZone, showingSaved, quiet
               parseApiUtcInstantMs(displayed.from) < parseApiUtcInstantMs(recordedSince) && (
                 <p className="hint">記録は <time dateTime={recordedSince}>{formatIsoInTimeZone(recordedSince, timeZone)}</time> から</p>
               )}
-            {data.source === 'dvs' && (items.length > 0 || data.status === 'ok') && <p className="hint">{DVS_UNVERIFIED_NOTE}</p>}
+            {/* 差分か「差分はありません」を出すときだけ。無効・未記録・失敗中で 0 件なら、見比べる値が無い */}
+            {data.source === 'dvs' && (items.length > 0 || dvsStatusMessage(data, timeZone) === null) && (
+              <p className="hint">{DVS_UNVERIFIED_NOTE}</p>
+            )}
             {data.source === 'dvs' && items.length > 0 && data.first_success_at === null && (
               <p className="hint">{DVS_DIFFS_RESTARTED_NOTE}</p>
             )}

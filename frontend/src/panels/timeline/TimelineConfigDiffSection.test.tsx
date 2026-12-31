@@ -55,15 +55,15 @@ it.each([
   }
 })
 
-it('種類が分からない対象では、差分が無いとも、記録の始まりも書かない', async () => {
+it('構成の記録に見つからない対象では、差分が無いとも、記録の始まりも書かない', async () => {
   const region = await renderSection({ target: { moid: 'x', entity_type: null, name: 'x' }, source: 'config' })
-  expect(region.getByRole('status').textContent).toBe('この対象の種類が分からないため、構成の差分を記録しているかを言えません。')
+  expect(region.getByRole('status').textContent).toBe('この対象は構成の記録に見つからないため、構成の差分を記録しているかを言えません。')
   expect(region.queryByText(NONE)).not.toBeInTheDocument()
   expect(region.queryByText(/^記録は/)).not.toBeInTheDocument()
 })
 
 const STATES: [string, Record<string, unknown>, string][] = [
-  ['無効', { status: 'disabled', disabled_by: 'INVENTORY_CONFIG_DVS_ENABLED' }, '分散スイッチの構成の記録は無効です（INVENTORY_CONFIG_DVS_ENABLED）。'],
+  ['無効', { status: 'disabled', disabled_by: 'INVENTORY_CONFIG_DVS_ENABLED', first_success_at: null, recorded_since: null, last_success_at: null }, '分散スイッチの構成の記録は無効です（INVENTORY_CONFIG_DVS_ENABLED）。'],
   ['一度も読めていない', { status: 'not_recorded', first_success_at: null, recorded_since: null, last_success_at: null, last_failure_at: AFTER },
     'まだ分散スイッチの構成を読み取っていません。'],
   ['失敗中', { last_success_at: BEFORE, last_failure_at: AFTER },
@@ -76,6 +76,9 @@ it.each([['DVPG', DVPG], ['種類の分かる DVS', DVS]].flatMap(([kind, target
     expect(region.getByRole('status').textContent).toBe(text)
     expect(region.queryByText(NONE)).not.toBeInTheDocument()
     expect(region.queryAllByRole('link', { name: '設定の vCenter 一覧' })).toHaveLength(state === '一度も読めていない' ? 1 : 0)
+    // 値も「差分はありません」も出していないので、見比べる相手が無い
+    expect(region.queryByText(DVS_UNVERIFIED_NOTE)).not.toBeInTheDocument()
+    expect(region.queryByText(DVS_DIFFS_RESTARTED_NOTE)).not.toBeInTheDocument()
   },
 )
 
@@ -102,6 +105,12 @@ it.each([
 ])('分散スイッチの記録の始まりが空で差分があれば、記録をやり直す前の値だと書く（%s）', async (_name, overrides) => {
   const region = await renderSection({ items: [vlan], total: 1, first_success_at: null, recorded_since: null, last_success_at: null, ...overrides })
   expect(region.getByText(DVS_DIFFS_RESTARTED_NOTE)).toBeInTheDocument()
+  expect(region.getByText(DVS_UNVERIFIED_NOTE)).toBeInTheDocument()
+})
+
+it('失敗中でも、残っている差分には、実機で確かめていないことを出す', async () => {
+  const region = await renderSection({ items: [vlan], total: 1, last_success_at: BEFORE, last_failure_at: AFTER })
+  expect(region.getByText(DVS_UNVERIFIED_NOTE)).toBeInTheDocument()
 })
 
 it('ホストの差分には、分散スイッチの注記を付けない', async () => {

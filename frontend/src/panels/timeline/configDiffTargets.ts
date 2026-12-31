@@ -15,7 +15,11 @@ export function unrecordedTypeNote(entityType: string | null): string | null {
   return `この種類${label ? `（${label}）` : ''}の構成の差分は記録していません。`
 }
 
-export const UNKNOWN_TYPE_NOTE = 'この対象の種類が分からないため、構成の差分を記録しているかを言えません。'
+/**
+ * 差分の API が種類を知らない対象の文。見出しの API はイベントから種類を補うので（作成した直後の VM など）、
+ * 「種類が分からない」とは書かない。
+ */
+export const UNKNOWN_TYPE_NOTE = 'この対象は構成の記録に見つからないため、構成の差分を記録しているかを言えません。'
 /** 分散スイッチの値の読み方の注記（Issue #567）。実機で確かめたら外す（計画書の PR F）。 */
 export const DVS_UNVERIFIED_NOTE = '分散スイッチの構成の読み方は、実機で確かめていません。vSphere Client の表示と見比べてください。'
 /** 記録の始まりが空なのに差分があるとき（vCenter を作り直した後、まだ読めていない間など）。 */
