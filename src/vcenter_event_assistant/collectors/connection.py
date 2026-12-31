@@ -226,6 +226,8 @@ class RequestDeadline:
         return connection
 
     def _open(self, address: tuple[str, int], _timeout: Any = None, source_address: Any = None) -> socket.socket:
+        # ホスト名の問い合わせは途中で止められないので、締め切りの後には始めない。
+        self._remaining()
         # 宛先が複数あっても合計が延びないよう、1 つずつ残りの時間で開く。受信の時間切れにも同じ値が残る。
         error: OSError = OSError("no address")
         for *_, target in socket.getaddrinfo(*address, type=socket.SOCK_STREAM):

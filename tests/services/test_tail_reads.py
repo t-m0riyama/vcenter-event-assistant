@@ -532,21 +532,27 @@ async def test_a_request_and_its_cleanup_end_at_one_deadline(receiver, monkeypat
     vcenter.wire = True
     scheme, opened, connect = vcenter.scheme, [], socket.create_connection
     monkeypatch.setattr(socket, "create_connection", lambda *args: opened.append(args) or connect(*args))
+    looked_up: list[Any] = []
+    monkeypatch.setattr(
+        socket, "getaddrinfo", lambda *args, **kw: looked_up.append(args) or REAL_GETADDRINFO(*args, **kw))
 
     def ask() -> None:
         with RequestDeadline(vcenter, 0.5):
             try:
                 vim.ServiceInstance("ServiceInstance", vcenter).CurrentTime()
             finally:
-                assert len(opened) == 1
+                # つなぐ途中の接続は切れないので、つなぐ時間切れ自体を残りの時間にする。
+                assert len(opened) == 1 and 0 < opened[0][1] <= 0.5
                 opened.clear()
+                looked_up.clear()
                 for _ in range(3):  # 失敗の後の片付けの要求（View の破棄など）
                     with pytest.raises(TimeoutError):
                         vim.ServiceInstance("ServiceInstance", vcenter).CurrentTime()
 
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(asyncio.to_thread(ask), 60)
-    assert opened == []
+    # 途中で止められないホスト名の問い合わせも、締め切りの後には始めない。
+    assert opened == [] and looked_up == []
     # 抜けた後は、元の開き方と時間切れに戻り、溜めた接続も残らない。
     assert vcenter.scheme is scheme and vcenter.schemeArgs["timeout"] == 600 and vcenter.pool == []
 
