@@ -1,4 +1,4 @@
-"""物理 NIC のリンクの記録の成否の列を、inventory_sync_states に足す（Issue #567 の PR C1）。
+"""物理 NIC のリンクの記録の成否の列を、inventory_sync_states に足す（Issue #567 の PR C1a）。
 
 Revision ID: a567c1b2c3d4
 Revises: a569b1c2d3e4

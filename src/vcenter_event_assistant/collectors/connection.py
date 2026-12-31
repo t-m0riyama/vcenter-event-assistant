@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import socket
 import ssl
+from contextlib import suppress
 from dataclasses import dataclass
+from threading import Lock, Timer
+from time import monotonic
 from typing import Any
 from urllib.parse import urlparse
 
@@ -164,15 +167,87 @@ def disconnect(si) -> None:
     Disconnect(si)
 
 
-def limit_socket_timeout(content: Any, seconds: float) -> None:
-    """この接続の次の要求から、応答を待つ時間の上限を ``seconds`` にする（Issue #567 の計画書 2.4）。
+class RequestDeadline:
+    """``with`` の中で送る要求の全体を、``seconds`` 秒で必ず終わらせる（Issue #567 の計画書 2.4）。
 
-    時間切れは接続を開くときに決まるので、溜めてある接続を閉じて、次の要求で開き直させる（ログインは
-    Cookie で続く。**実機では未確認**）。上限は、接続・TLS・受信のそれぞれで測る。
+    ソケットの時間切れは「データが途切れた長さ」しか縛れず、少しずつ届き続ける応答や、失敗の後の片付けの
+    要求で延びる。そこで、pyVmomi の ``SoapStubAdapter`` が接続を開くところを包み、
+
+    - 接続ごとに、締め切りまでの残りを時間切れにする。残りが無ければ、開かずに ``TimeoutError`` にする。
+    - 締め切りの時刻に、開いている接続を別のスレッドから切る。接続の複製（``dup``）を持っておくので、TLS の
+      握手の途中（元のソケットは切り離される）でも切れる。
+
+    出入りで溜めてある接続を閉じ、次の要求で開き直させる（ログインは Cookie で続く。**実機では未確認**）。
+    締め切りを過ぎた後の例外は、切られた接続の読み残しなど形がさまざまなので、``TimeoutError`` に揃える。
+    ホスト名の問い合わせ（``getaddrinfo``）は途中で止められず、締め切りの外にある。
     """
-    stub = content.propertyCollector._stub
-    stub.schemeArgs["timeout"] = seconds
-    stub.DropConnections()
+
+    def __init__(self, stub: Any, seconds: float) -> None:
+        self._stub = stub
+        self._seconds = seconds
+        self._lock = Lock()
+        self._opened: list[socket.socket] = []
+        self._expired = False
+
+    def __enter__(self) -> RequestDeadline:
+        self._end = monotonic() + self._seconds
+        self._stub.DropConnections()
+        self._timer = Timer(max(0.0, self._seconds), self._cut)
+        self._timer.daemon = True
+        self._timer.start()
+        self._scheme = self._stub.scheme
+        self._stub.scheme = self._connection
+        return self
+
+    def __exit__(self, kind: Any, exc: BaseException | None, trace: Any) -> None:
+        self._stub.scheme = self._scheme
+        self._timer.cancel()
+        expired = monotonic() >= self._end
+        try:
+            self._stub.DropConnections()
+        finally:
+            with self._lock:
+                self._expired = True
+                opened, self._opened = self._opened, []
+            for copy in opened:
+                copy.close()
+        if expired and isinstance(exc, Exception) and not isinstance(exc, TimeoutError):
+            raise TimeoutError from exc
+
+    def _remaining(self) -> float:
+        remaining = self._end - monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        return remaining
+
+    def _connection(self, *args: Any, **kwargs: Any) -> Any:
+        connection = self._scheme(*args, **{**kwargs, "timeout": self._remaining()})
+        connection._create_connection = self._open
+        return connection
+
+    def _open(self, address: tuple[str, int], timeout: Any = None, source_address: Any = None) -> socket.socket:
+        # 宛先が複数あっても合計が延びないよう、1 つずつ残りの時間で開く。
+        error: OSError = OSError("no address")
+        for *_, target in socket.getaddrinfo(*address, type=socket.SOCK_STREAM):
+            try:
+                opened = socket.create_connection(target[:2], self._remaining(), source_address)
+            except OSError as exc:
+                error = exc
+                continue
+            with self._lock:
+                if self._expired:
+                    opened.close()
+                    raise TimeoutError
+                self._opened.append(opened.dup())
+            return opened
+        raise error
+
+    def _cut(self) -> None:
+        with self._lock:
+            self._expired = True
+            for copy in self._opened:
+                with suppress(OSError):
+                    copy.shutdown(socket.SHUT_RDWR)
 
 
 def read_connection_info(si) -> ConnectionInfo:

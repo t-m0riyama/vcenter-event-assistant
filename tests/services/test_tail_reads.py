@@ -9,22 +9,29 @@ from __future__ import annotations
 
 import asyncio
 import socket
+import ssl
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.client import HTTPException
-from threading import Event
+from threading import Event, Thread
 from types import SimpleNamespace as Obj
 from typing import Any
 from xml.parsers.expat import ExpatError
 
 import pytest
-from pyVmomi import SoapAdapter, vim, vmodl
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+from pyVmomi import vim, vmodl
 from sqlalchemy import select
 
 from tests.fixtures.fake_vcenter import FakeVCenter
 from vcenter_event_assistant.auth.timeutil import utcnow
 from vcenter_event_assistant.collectors import entity_state, inventory_config
+from vcenter_event_assistant.collectors.connection import RequestDeadline, build_ssl_context
 from vcenter_event_assistant.db.models import (
     InventoryConfigState,
     InventoryEntityState,
@@ -85,7 +92,7 @@ async def save_hosts(session: Any, vcenter_id: Any, observation: Any, found: lis
 
 
 TAIL = inventory.TailRead(
-    prefix="state_pnic", timeout_error=TailTimeout, missing_error=TailMissing,
+    timeout_error=TailTimeout, missing_error=TailMissing,
     read=read_hosts, mock=lambda observation: ["mock"], persist=save_hosts,
 )
 
@@ -113,12 +120,25 @@ async def join_reader() -> None:
         await asyncio.to_thread(future.thread.join, 60)
 
 
-async def sync(monkeypatch, vcenter: Any, *tails: inventory.TailRead, **settings: Any) -> None:
-    monkeypatch.setattr(inventory, "_tail_reads", lambda settings: list(tails))
+def use_tails(monkeypatch, *specs: inventory.TailRead) -> None:
+    async def tail_reads(settings: Any, vcenter_id: Any) -> list[Any]:
+        return [inventory._Tail("state_pnic", spec) for spec in specs]
+
+    monkeypatch.setattr(inventory, "_tail_reads", tail_reads)
+
+
+async def run(vcenters: Any, monkeypatch, **settings: Any) -> None:
+    """偽の vCenter を順につないで、同期を 1 回流す。止まったら 60 秒で落とす（CI を止めない）。"""
+    order = iter(vcenters)
     monkeypatch.setattr(
-        inventory, "connect_vcenter", lambda **_: vim.ServiceInstance("ServiceInstance", vcenter)
-    )
-    await inventory.sync_inventory(require_settings().model_copy(update=settings))
+        inventory, "connect_vcenter", lambda **_: vim.ServiceInstance("ServiceInstance", next(order)))
+    await asyncio.wait_for(
+        inventory.sync_inventory(require_settings().model_copy(update=settings)), 60)
+
+
+async def sync(monkeypatch, vcenter: Any, *specs: inventory.TailRead, **settings: Any) -> None:
+    use_tails(monkeypatch, *specs)
+    await run([vcenter], monkeypatch, **settings)
     await join_reader()
 
 
@@ -146,9 +166,11 @@ def other_columns(status: Any) -> dict[str, Any]:
 
 
 async def test_sync_without_tail_reads_sends_the_same_requests_as_before(center, monkeypatch):
-    assert inventory._tail_reads(require_settings()) == []
+    assert await inventory._tail_reads(require_settings(), center.id) == []
+    monkeypatch.setattr(inventory, "RequestDeadline", failing(AssertionError("載せるものが無ければ使わない")))
     vcenter = FakeVCenter()
-    await sync(monkeypatch, vcenter)
+    await run([vcenter], monkeypatch)
+    await join_reader()
     assert vcenter.names() == REQUESTS_BEFORE
     assert vcenter.calls[5][1] == BASE_PATHS_BEFORE
     # 接続を閉じるのは切断のときの 1 回だけで、時間切れは変えない。
@@ -159,6 +181,10 @@ async def test_sync_without_tail_reads_sends_the_same_requests_as_before(center,
 
 async def test_a_tail_read_comes_after_every_other_read_and_changes_nothing_else(center, monkeypatch):
     fixed_clock(monkeypatch)
+    allowed: list[float] = []
+    deadline = inventory.RequestDeadline
+    monkeypatch.setattr(inventory, "RequestDeadline", lambda stub, seconds: (
+        allowed.append(seconds), deadline(stub, seconds))[1])
     limits: list[tuple[str, float]] = []
     monkeypatch.setattr(inventory, "_log_host_read", lambda vc, read, started, limit, outcome: limits.append(
         (read.name, limit)))
@@ -171,8 +197,8 @@ async def test_a_tail_read_comes_after_every_other_read_and_changes_nothing_else
     # ほかの要求の XML も、センサー・証明書・ライセンス・時刻に渡す時間の上限も同じ。
     assert seen[0] == seen[1] and len(seen[0][1]) == 4
     assert vcenter.names() == [*REQUESTS_BEFORE[:-2], f"RetrievePropertiesEx {PATH}", *REQUESTS_BEFORE[-2:]]
-    # 読む前に時間切れを上限（0.1T。T は 300 秒）まで短くし、切断の前に数秒へ直す。
-    assert vcenter.dropped == [30.0, inventory._TAIL_DISCONNECT_SECONDS, inventory._TAIL_DISCONNECT_SECONDS]
+    # 読み取りの全体の上限は 0.1T（T は 300 秒）、切断の全体の上限は 5 秒。元の時間切れの設定は変えない。
+    assert allowed == [30.0, 5.0] and set(vcenter.dropped) == {300}
     status = (await stored(center)).status
     assert status.state_pnic_object_count == 2 and status.state_pnic_last_error is None
 
@@ -190,7 +216,7 @@ def failing(error: BaseException) -> Callable[..., Any]:
         pytest.param("response", failing(vmodl.query.InvalidProperty(name="x")),
                      "vmodl.query.InvalidProperty", id="rejected"),
         pytest.param("request", failing(TypeError("x")), "TypeError", id="serialize"),
-        pytest.param("response", failing(TimeoutError()), "TimeoutError", id="socket-timeout"),
+        pytest.param("response", failing(TimeoutError()), "TailTimeout", id="socket-timeout"),
         pytest.param("response", failing(ConnectionResetError()), "ConnectionResetError", id="connection-reset"),
         pytest.param("response", failing(HTTPException("502")), "HTTPException", id="http-error"),
         pytest.param("response", failing(vim.fault.NotAuthenticated()), "vim.fault.NotAuthenticated",
@@ -198,9 +224,10 @@ def failing(error: BaseException) -> Callable[..., Any]:
         pytest.param("response", failing(KeyError("x")), "KeyError", id="unreadable-value"),
         pytest.param("response", failing(ExpatError("x")), "ExpatError", id="broken-xml"),
         pytest.param("response", lambda moids: Obj(), "AttributeError", id="response-of-another-shape"),
-        pytest.param("response", failing(SystemExit()), "TailMissing", id="reader-thread-dies"),
+        pytest.param("response", failing(SystemExit()), "TailMissing", id="system-exit"),
+        pytest.param("response", failing(asyncio.CancelledError()), "TailMissing", id="cancelled-error"),
         pytest.param("save", failing(RuntimeError("x")), "RuntimeError", id="save"),
-        pytest.param("connection", failing(RuntimeError("x")), "RuntimeError", id="shorten-timeout"),
+        pytest.param("connection", failing(RuntimeError("x")), "RuntimeError", id="set-the-deadline"),
     ],
 )
 @both_databases
@@ -227,7 +254,7 @@ async def test_any_tail_failure_keeps_every_other_record(incident_db, center, mo
 
         tail = replace(TAIL, persist=persist)
     else:
-        monkeypatch.setattr(inventory, "limit_socket_timeout", fail)
+        monkeypatch.setattr(inventory, "RequestDeadline", fail)
     await sync(monkeypatch, vcenter, tail)
     after = await stored(center)
 
@@ -247,7 +274,7 @@ async def test_any_tail_failure_keeps_every_other_record(incident_db, center, mo
 
 
 @both_databases
-async def test_a_stalled_tail_read_leaves_the_other_records_saved_first(incident_db, center, monkeypatch):
+async def test_a_stalled_tail_read_leaves_the_other_records_saved_first(incident_db, center, monkeypatch, caplog):
     """応答が返らないまま期限が来ても、状態と構成は、その前に保存されている。"""
     vcenter = FakeVCenter()
     entered, release, now = Event(), Event(), fixed_clock(monkeypatch)
@@ -268,11 +295,11 @@ async def test_a_stalled_tail_read_leaves_the_other_records_saved_first(incident
         return await wait(future, expires, *error)
 
     monkeypatch.setattr(inventory, "_wait_for_state", wait_past_the_deadline)
-    monkeypatch.setattr(inventory, "_tail_reads", lambda settings: [TAIL])
-    monkeypatch.setattr(
-        inventory, "connect_vcenter", lambda **_: vim.ServiceInstance("ServiceInstance", vcenter))
+    monkeypatch.setattr(inventory, "_TAIL_DISCONNECT_SECONDS", 0.1)
+    use_tails(monkeypatch, TAIL)
+    caplog.set_level("INFO", logger=inventory.__name__)
     try:
-        await asyncio.wait_for(inventory.sync_inventory(require_settings()), 60)
+        await run([vcenter], monkeypatch)
         assert not release.is_set() and inventory._reads[center.id].thread.is_alive()
         (saved,) = during
         assert {("vm-1", "vm.power", ""), ("host-1", "host.time", "")} <= saved.states.keys() and saved.config
@@ -283,6 +310,8 @@ async def test_a_stalled_tail_read_leaves_the_other_records_saved_first(incident
     finally:
         release.set()
         await join_reader()
+    # 誰も待たなくなった結果を入れても例外にならず、読み取りの後の処理まで進む。
+    assert "inventory tail read vcenter_id" in caplog.text and vcenter.names()[-1] == "Logout"
 
 
 async def test_tail_reads_share_the_remaining_time_and_fail_separately(center, monkeypatch):
@@ -344,38 +373,225 @@ async def test_mock_mode_saves_the_mock_of_a_tail_read(center, monkeypatch):
     assert status.state_pnic_object_count == 1 and status.state_pnic_last_error is None
 
 
-@pytest.mark.needs_loopback
-async def test_reader_thread_ends_when_the_vcenter_stops_answering(center, monkeypatch):
-    """応答しない相手（127.0.0.1）でも、短くした時間切れで読み取りと切断が終わり、次の同期を始められる。"""
-    # 共通の DNS の差し替え（conftest）は 127.0.0.1 も別の宛先にするので、この試験では元に戻す。
-    monkeypatch.setattr(socket, "getaddrinfo", REAL_GETADDRINFO)
-    receiver = socket.create_server(("127.0.0.1", 0))
-    vcenter = FakeVCenter(timeout=600)
-    silent = SoapAdapter.SoapStubAdapter(
-        "127.0.0.1", -receiver.getsockname()[1], httpConnectionTimeout=600, version="vim.version.v8_0_3_0")
-    # 同期の本体が変えた時間切れで、本物の接続を開く。
-    silent.schemeArgs = vcenter.schemeArgs
-    asked: list[float] = []
-
-    def ask(*args: Any) -> Any:
-        asked.append(vcenter.schemeArgs["timeout"])
-        return vim.ServiceInstance("ServiceInstance", silent).CurrentTime()
-
-    def stop_answering(moids: list[str]) -> Any:
-        # ここから先は、切断の要求（RetrieveContent）にも応答しない。
-        vcenter._RetrieveContent = ask  # type: ignore[method-assign]
-        return ask()
-
-    vcenter.on_request[PATH] = stop_answering
-    monkeypatch.setattr(inventory, "_TAIL_READ_FRACTION", 0.001)
-    monkeypatch.setattr(inventory, "_TAIL_DISCONNECT_SECONDS", 0.2)
-    try:
-        await sync(monkeypatch, vcenter, TAIL)
-    finally:
-        receiver.close()
+async def test_an_aborted_tail_read_does_not_skip_the_next_one(center, monkeypatch):
+    seen: list[str] = []
+    aborted = replace(TAIL, read=failing(SystemExit()))
+    following = replace(TAIL, read=lambda *args: seen.append("read") or ["host-1"])
+    vcenter = FakeVCenter()
+    await sync(monkeypatch, vcenter, aborted, following)
     status = (await stored(center)).status
-    assert status.state_pnic_last_error == "TimeoutError: collector execution failed"
-    assert status.state_last_error is None and status.state_last_success_at is not None
-    # 読み取り（0.001T）と切断の、どちらの要求も短い時間切れで終わっている。
-    assert asked == [pytest.approx(0.3, abs=0.01), 0.2]
+    assert seen == ["read"] and status.state_pnic_object_count == 1
+    assert status.state_pnic_last_error == "TailMissing: collector execution failed"
+    assert vcenter.names()[-1] == "Logout"
+
+
+async def test_the_reader_thread_never_leaves_a_tail_read_unanswered(center, monkeypatch):
+    monkeypatch.setattr(inventory, "_log_host_read", failing(RuntimeError("x")))
+    await sync(monkeypatch, FakeVCenter(), TAIL)
+    status = (await stored(center)).status
+    assert status.state_pnic_last_error == "TailMissing: collector execution failed"
+    assert (status.state_last_error, status.config_last_error) == (None, None)
+
+
+async def test_base_states_without_any_object_are_not_zero_connected_hosts(center, monkeypatch):
+    seen: list[Any] = []
+    spy = replace(TAIL, read=lambda content, observation, hosts, deadline: seen.append(hosts) or [])
+    vcenter = FakeVCenter()
+    vcenter.values = {(moid, "runtime.connectionState"): "disconnected" for moid in vcenter.hosts}
+    await sync(monkeypatch, vcenter, spy)
+    # 関係では見えたのに基本の状態が 0 件の回は、状態も失敗になる。接続中のホストが 0 台とは区別する。
+    vcenter.on_request["overallStatus"] = lambda moids: Obj(token=None, objects=[])
+    await sync(monkeypatch, vcenter, spy)
+    assert seen == [[], None]
+    assert (await stored(center)).status.state_last_error.startswith("EntityStateReadMissing")
+
+
+async def test_a_failed_preparation_is_a_failure_of_that_tail_read_only(center, monkeypatch, caplog):
+    """用意（D1b は保存済みの行を DB から読む）が失敗しても、同期とほかの読み取りは続く。"""
+    prepared: list[Any] = []
+
+    async def broken(settings: Any, vcenter_id: Any) -> Any:
+        raise LookupError
+
+    async def disabled(settings: Any, vcenter_id: Any) -> Any:
+        return None
+
+    async def ready(settings: Any, vcenter_id: Any) -> Any:
+        prepared.append(vcenter_id)
+        return replace(TAIL, persist=save_nothing)
+
+    async def save_nothing(*args: Any) -> None:
+        prepared.append("saved")
+
+    monkeypatch.setattr(
+        inventory, "_TAIL_SOURCES", {"state_pnic": broken, "disabled": disabled, "no_such_column": ready})
+    await run([FakeVCenter()], monkeypatch)
+    await join_reader()
+    status = (await stored(center)).status
+    assert status.state_pnic_last_error == "LookupError: collector execution failed"
+    assert (status.last_error, status.state_last_error, status.config_last_error) == (None,) * 3
+    assert prepared == [center.id, "saved"]
+    # 列の無い接頭辞の失敗は、黙って消えずにログに残る。
+    await inventory.record_entity_state_failure(
+        require_settings(), center.id, LookupError(), prefix="no_such_column")
+    assert "inventory no_such_column failure record failed" in caplog.text
+
+
+def test_every_tail_source_has_its_result_columns():
+    for prefix in inventory._TAIL_SOURCES:
+        assert {f"{prefix}_last_failure_at", f"{prefix}_last_error"} <= InventorySyncState.__table__.columns.keys()
+
+
+# --- 締め切り（127.0.0.1 の受け側と、pyVmomi の本物の接続の経路） ---
+
+
+class Receiver:
+    """応答の仕方の悪い受け側。``silent`` は何も返さず、ほかは終わらない応答を少しずつ送り続ける。
+
+    ``dribble-status`` は最初の行、``dribble-body`` は本文、``dribble-tls`` は TLS の握手の途中で遅くなる。
+    """
+
+    def __init__(self, mode: str, context: ssl.SSLContext | None) -> None:
+        self.mode, self.context = mode, context
+        self.closed = Event()
+        self.server = socket.create_server(("127.0.0.1", 0))
+        self.port = self.server.getsockname()[1]
+        Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self) -> None:
+        with suppress(OSError):
+            while True:
+                conn, _ = self.server.accept()
+                Thread(target=self._answer, args=(conn,), daemon=True).start()
+
+    def _answer(self, conn: Any) -> None:
+        with suppress(OSError):
+            if self.mode == "dribble-tls":
+                conn.recv(65536)
+                # 長さ 16 KB の握手のレコードの、頭だけを送って続きを遅らせる。
+                conn.sendall(b"\x16\x03\x03\x40\x00\x02\x00\x3f\xfc")
+            elif self.context is not None:
+                conn = self.context.wrap_socket(conn, server_side=True)
+            if self.mode != "dribble-tls":
+                conn.recv(65536)
+            if self.mode == "dribble-body":
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\n\r\n<")
+            while not self.closed.wait(0.02):
+                if self.mode != "silent":
+                    conn.sendall(b"a")
+        conn.close()
+
+    def close(self) -> None:
+        self.closed.set()
+        self.server.close()
+
+
+@pytest.fixture(scope="module")
+def tls(tmp_path_factory) -> tuple[ssl.SSLContext, ssl.SSLContext]:
+    """自己署名の証明書の、受け側と、検証しないつなぐ側の設定。"""
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "vc.example")])
+    now = utcnow()
+    certificate = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(1).not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+        .sign(key, hashes.SHA256()))
+    path = tmp_path_factory.mktemp("tls") / "server.pem"
+    path.write_bytes(certificate.public_bytes(Encoding.PEM) + key.private_bytes(
+        Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.load_cert_chain(path)
+    return server, build_ssl_context(verify_ssl=False)
+
+
+@pytest.fixture
+def receiver(request, monkeypatch, tls):
+    scheme, mode = request.param.split(":")
+    # 共通の DNS の差し替え（conftest）は 127.0.0.1 も別の宛先にするので、ここでは元に戻す。
+    monkeypatch.setattr(socket, "getaddrinfo", REAL_GETADDRINFO)
+    found = Receiver(mode, tls[0] if scheme == "https" else None)
+    found.fake = lambda: FakeVCenter(timeout=600, port=found.port, context=tls[1] if scheme == "https" else None)
+    yield found
+    found.close()
+
+
+SLOW = ["http:silent", "http:dribble-status", "http:dribble-body", "https:silent", "https:dribble-tls",
+        "https:dribble-status", "https:dribble-body"]
+
+
+@pytest.mark.needs_loopback
+@pytest.mark.parametrize("receiver", SLOW, indirect=True)
+async def test_a_request_and_its_cleanup_end_at_one_deadline(receiver, monkeypatch):
+    """締め切りは要求ごとではなく全体にかかる。過ぎた後の要求は、接続を開かずに時間切れになる。
+
+    pyVmomi の中の作り（``scheme`` で接続を開く、``DropConnections``）に頼るので、版が上がって効かなくなると、
+    この試験が 60 秒で落ちる。
+    """
+    vcenter = receiver.fake()
+    vcenter.wire = True
+    scheme, opened, connect = vcenter.scheme, [], socket.create_connection
+    monkeypatch.setattr(socket, "create_connection", lambda *args: opened.append(args) or connect(*args))
+
+    def ask() -> None:
+        with RequestDeadline(vcenter, 0.5):
+            try:
+                vim.ServiceInstance("ServiceInstance", vcenter).CurrentTime()
+            finally:
+                assert len(opened) == 1
+                opened.clear()
+                for _ in range(3):  # 失敗の後の片付けの要求（View の破棄など）
+                    with pytest.raises(TimeoutError):
+                        vim.ServiceInstance("ServiceInstance", vcenter).CurrentTime()
+
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(asyncio.to_thread(ask), 60)
+    assert opened == []
+    # 抜けた後は、元の開き方と時間切れに戻り、溜めた接続も残らない。
+    assert vcenter.scheme is scheme and vcenter.schemeArgs["timeout"] == 600 and vcenter.pool == []
+
+
+@pytest.mark.parametrize("seconds", [0, -1])
+def test_no_time_left_is_a_plain_timeout(seconds):
+    vcenter = FakeVCenter()
+    vcenter.wire = True
+    with pytest.raises(TimeoutError) as caught, RequestDeadline(vcenter, seconds):
+        vim.ServiceInstance("ServiceInstance", vcenter).CurrentTime()
+    assert caught.type is TimeoutError
+
+
+def test_errors_before_the_deadline_are_left_as_they_are():
+    with pytest.raises(KeyError), RequestDeadline(FakeVCenter(), 60):
+        raise KeyError
+
+
+@pytest.mark.needs_loopback
+@pytest.mark.parametrize("phase", ["tail-read", "disconnect"])
+@pytest.mark.parametrize("receiver", ["http:dribble-body", "https:dribble-body"], indirect=True)
+async def test_slow_answers_never_cost_another_vcenter_its_records(center, monkeypatch, receiver, phase):
+    """遅く届き続ける応答でもスレッドが残らず、同じ回の別の vCenter も、次の回も、状態を失わない。"""
+    async with session_scope() as session:
+        others = [VCenter(name=f"vd-{i}", host="vc.example", username="u", password="p") for i in (1, 2)]
+        session.add_all(others)
+    vcenters = [receiver.fake() for _ in range(6)]
+
+    def read(content: Any, observation: Any, hosts: Any, deadline: float) -> Any:
+        content.propertyCollector._stub.wire = True
+        if phase == "tail-read":
+            return read_hosts(content, observation, hosts, deadline)
+        return ["host-1"]
+
+    use_tails(monkeypatch, replace(TAIL, read=read))
+    monkeypatch.setattr(inventory, "_TAIL_READ_FRACTION", 0.01)
+    monkeypatch.setattr(inventory, "_TAIL_DISCONNECT_SECONDS", 1.5)
+    # 読み取りの枠は 2 つで、vCenter は 3 台。締め切りが効かなければ、T（50 秒）まで待って落ちる。
+    settings = {"inventory_sync_timeout_seconds": 50}
+    for vcenter_set in (vcenters[:3], vcenters[3:]):
+        await run(vcenter_set, monkeypatch, **settings)
+        for row in (center, *others):
+            status = (await stored(row)).status
+            assert (status.last_error, status.state_last_error, status.config_last_error) == (None,) * 3
+            assert status.state_last_success_at is not None
+            assert status.state_pnic_last_error == (
+                "TailTimeout: collector execution failed" if phase == "tail-read" else None)
+    await join_reader()
     assert not any(future.thread.is_alive() for future in inventory._reads.values())

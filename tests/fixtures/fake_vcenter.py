@@ -1,11 +1,12 @@
-"""同期の本体を、要求の直列化まで本物で流すための偽の vCenter（Issue #567 の PR C1）。
+"""同期の本体を、要求の直列化まで本物で流すための偽の vCenter（Issue #567 の PR C1a）。
 
 ``SoapStubAdapter`` の送受信（``InvokeMethod``）だけを差し替える。要求は本物の ``SerializeRequest`` で XML に
-組み立てるので、組み立てられない要求（配列のタプルなど。PR #399）はここで例外になる。通信はしない。
+組み立てるので、組み立てられない要求（配列のタプルなど。PR #399）はここで例外になる。``wire`` を立てるまで通信はしない。
 """
 
 from __future__ import annotations
 
+import ssl
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as Obj
@@ -23,10 +24,15 @@ class FakeVCenter(SoapAdapter.SoapStubAdapter):
     ``calls`` に ``(メソッド, 読むパスの並び, XML)`` を送った順に残す。``values`` は ``(moid, パス)`` ごとの
     値（既定の値より優先する）。``on_request`` は、読むパスごとに応答を差し替える関数で、要求の対象の moid を
     受け取り、例外を投げるか、None 以外を返す。``dropped`` は接続を閉じたときの時間切れの設定。
+    ``wire`` を真にすると、そこから後の要求は、pyVmomi の本物の経路で 127.0.0.1 の ``port`` へ送る。
     """
 
-    def __init__(self, hosts: int = 2, *, uuid: str = "vc-1", timeout: float = 300) -> None:
-        super().__init__("127.0.0.1", 1, httpConnectionTimeout=timeout, version="vim.version.v8_0_3_0")
+    def __init__(self, hosts: int = 2, *, uuid: str = "vc-1", timeout: float = 300, port: int = 1,
+                 context: ssl.SSLContext | None = None) -> None:
+        # 負のポートは平文 HTTP（pyVmomi の決まり）。
+        super().__init__("127.0.0.1", port if context else -port, httpConnectionTimeout=timeout,
+                         sslContext=context, version="vim.version.v8_0_3_0")
+        self.wire = False
         self.hosts = [f"host-{index}" for index in range(1, hosts + 1)]
         self.uuid = uuid
         self.disconnected: set[str] = set()
@@ -49,6 +55,12 @@ class FakeVCenter(SoapAdapter.SoapStubAdapter):
         specs = args[0] if info.name == "RetrievePropertiesEx" else []
         paths = tuple(path for spec in specs for prop in spec.propSet for path in prop.pathSet)
         self.calls.append((info.name, paths, xml))
+        if specs:
+            replaced = self._replaced(specs[0], paths)
+            if replaced is not None:
+                return replaced
+        if self.wire:
+            return super().InvokeMethod(mo, info, args, outerStub)
         if specs:
             return self._retrieve(specs[0], paths)
         return getattr(self, f"_{info.name}", lambda mo, args: None)(mo, args)
@@ -79,6 +91,11 @@ class FakeVCenter(SoapAdapter.SoapStubAdapter):
 
     _QueryDateTime = _CurrentTime
 
+    def _replaced(self, spec: Any, paths: tuple[str, ...]) -> Any:
+        moids = [item.obj._moId for item in spec.objectSet]
+        answers = (self.on_request[path](moids) for path in paths if path in self.on_request)
+        return next((answer for answer in answers if answer is not None), None)
+
     def _retrieve(self, spec: Any, paths: tuple[str, ...]) -> Any:
         first = spec.objectSet[0].obj
         if isinstance(first, vim.view.ContainerView):
@@ -88,11 +105,6 @@ class FakeVCenter(SoapAdapter.SoapStubAdapter):
             ]
         else:
             objects = [item.obj for item in spec.objectSet]
-        for path in paths:
-            if path in self.on_request:
-                replaced = self.on_request[path]([obj._moId for obj in objects])
-                if replaced is not None:
-                    return replaced
         wanted = {prop.type: prop.pathSet for prop in spec.propSet}
         return PC.RetrieveResult(objects=[
             self._row(obj, wanted[type(obj)]) for obj in objects if type(obj) in wanted
