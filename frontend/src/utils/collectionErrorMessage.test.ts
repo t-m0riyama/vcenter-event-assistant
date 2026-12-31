@@ -10,6 +10,9 @@ it.each([
   ['EntityStateReadMissing: 状態の読み取り結果を受け取れませんでした。', /受け取れませんでした。次の収集で自動的にやり直します。続く場合は管理者に連絡してください。/],
   ['PnicReadTimeout: 物理 NIC の読み取りの時間が足りませんでした。', /足りませんでした。.*インベントリの収集のタイムアウト設定（INVENTORY_SYNC_TIMEOUT_SECONDS）/],
   ['PnicReadMissing: 物理 NIC の値を 1 台も読めませんでした。', /読めませんでした。次の収集で自動的にやり直します。続く場合は管理者に連絡してください。/],
+  ['DvsReadTimeout: 分散スイッチの読み取りの時間が足りませんでした。', /足りませんでした。.*INVENTORY_SYNC_TIMEOUT_SECONDS/],
+  ['DvsReadMissing: 分散スイッチの、見えた 3 件の値を 1 つも読めませんでした。', /見えた 3 件の値を 1 つも読めませんでした。次の収集で自動的にやり直します。/],
+  ['DvsObjectsGone: 前回あった分散スイッチか分散ポートグループが 1 つも返りませんでした。', /返りませんでした。次の収集で自動的にやり直します。/],
 ])('構成や状態にも記録される %s に案内を出す', (record, advice) => {
   expect(collectionErrorMessage(record)).toMatch(advice)
 })

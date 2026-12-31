@@ -9,7 +9,10 @@
     "EntityStateReadTimeout: 状態の読み取りがタイムアウトしました。",
     "EntityStateReadMissing: 状態の読み取り結果を受け取れませんでした。",
     "PnicReadTimeout: 物理 NIC の読み取りの時間が足りませんでした。",
-    "PnicReadMissing: 物理 NIC の値を 1 台も読めませんでした。"
+    "PnicReadMissing: 物理 NIC の値を 1 台も読めませんでした。",
+    "DvsReadTimeout: 分散スイッチの読み取りの時間が足りませんでした。",
+    "DvsReadMissing: 分散スイッチの値を 1 つも読めませんでした。",
+    "DvsObjectsGone: 前回あった分散スイッチか分散ポートグループが 1 つも返りませんでした。"
   ],
   "worker": [
     "ResponseTooLarge: collector execution failed",

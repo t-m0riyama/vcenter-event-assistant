@@ -1,6 +1,6 @@
 """分散スイッチ（DVS）と分散ポートグループ（DVPG）の構成を読み、比べる値にする（Issue #567）。
 
-**実機では未確認の読み取りで、まだ同期からは呼ばない。** 値の返り方の推測と、外れたときに直す場所は、
+**実機では未確認の読み取りで、同期から呼ぶのは ``INVENTORY_CONFIG_DVS_ENABLED`` を有効にしたときだけ。** 値の返り方の推測と、外れたときに直す場所は、
 計画書 ``docs/plans/2026-12-31-dvs-config-and-nic-link-speed.md`` の 2.2 と 3.2 にある。
 """
 
@@ -30,11 +30,22 @@ DVS_PATHS: dict[Any, tuple[str, ...]] = {
 # 継承している項目の印。None（vCenter が値を返さなかった）とは分ける。
 INHERITED = "inherited"
 
+# 関係の観測での、分散ポートグループの種類の名前。
+DVS_PORTGROUP_TYPE = "DistributedVirtualPortgroup"
+
 _VMW = vim.dvs.VmwareDistributedVirtualSwitch
 
 
 class DvsReadTimeout(TimeoutError):
     """分散スイッチの構成の読み取りの締め切りを過ぎた。"""
+
+
+class DvsReadMissing(Exception):
+    """値を 1 つも読めなかった。引数があれば、見えた対象の数。"""
+
+
+class DvsObjectsGone(Exception):
+    """前回あった分散スイッチか分散ポートグループが、1 つも返らなかった。"""
 
 
 class _UnknownType(Exception):

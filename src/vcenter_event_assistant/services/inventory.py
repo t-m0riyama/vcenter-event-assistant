@@ -25,6 +25,13 @@ from vcenter_event_assistant.collectors.connection import (
     connect_vcenter,
     disconnect,
 )
+from vcenter_event_assistant.collectors.dvs_config import (
+    DVS_PORTGROUP_TYPE,
+    DvsObjectsGone,
+    DvsReadMissing,
+    DvsReadTimeout,
+    read_dvs_config,
+)
 from vcenter_event_assistant.collectors.inventory import (
     InventoryObservation,
     read_inventory,
@@ -67,6 +74,7 @@ from vcenter_event_assistant.db.models import (
 )
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.mocks.mock_inventory import (
+    mock_dvs_config,
     mock_entity_states,
     mock_host_pnics,
     mock_inventory,
@@ -84,6 +92,8 @@ from vcenter_event_assistant.services.entity_state import (
 )
 from vcenter_event_assistant.services.inventory_config import (
     config_baselines,
+    dvs_config_recorded,
+    persist_dvs_config,
     persist_inventory_config,
 )
 from vcenter_event_assistant.services.pnic_state import persist_host_pnics
@@ -184,11 +194,34 @@ async def _host_pnic_tail(settings: Settings, vcenter_id: UUID) -> TailRead | No
     )
 
 
+async def _dvs_config_tail(settings: Settings, vcenter_id: UUID) -> TailRead | None:
+    """分散スイッチと分散ポートグループの構成。既定で無効。
+
+    分散ポートグループが 1 つも見えず、保存済みの行も無い回は、何も送らない（計画書 2.1 の「送る条件」）。
+    """
+    if not (settings.inventory_config_enabled and settings.inventory_config_dvs_enabled):
+        return None
+    async with session_scope(settings=settings) as session:
+        stored, recorded = await dvs_config_recorded(session, vcenter_id)
+    return TailRead(
+        timeout_error=DvsReadTimeout,
+        missing_error=DvsReadMissing,
+        read=lambda content, observation, hosts, deadline: read_dvs_config(content, deadline=deadline),
+        mock=mock_dvs_config,
+        persist=persist_dvs_config,
+        wanted=lambda observation: stored or any(
+            obj.entity_type == DVS_PORTGROUP_TYPE for obj in observation.objects.values()
+        ),
+        record_relation_failure=recorded,
+    )
+
+
 # 成否の列の接頭辞（``inventory_sync_states`` の ``{prefix}_last_error`` など。ログの名前にも使う）から、その回の
 # 読み取りを用意する関数（無効なら None を返す。同期の始めに vCenter ごとに呼ぶので、DB を読んでよい）への対応。
-# 並びの順に読む。分散スイッチの構成（PR D1b）は、物理 NIC のリンクの後に足す。
+# 並びの順に読む。
 _TAIL_SOURCES: Mapping[str, Callable[[Settings, UUID], Awaitable[TailRead | None]]] = {
     "state_pnic": _host_pnic_tail,
+    "config_dvs": _dvs_config_tail,
 }
 
 
@@ -250,6 +283,9 @@ _READ_ERRORS = {
     EntityStateReadMissing: "状態の読み取り結果を受け取れませんでした。",
     PnicReadTimeout: "物理 NIC の読み取りの時間が足りませんでした。",
     PnicReadMissing: "物理 NIC の値を 1 台も読めませんでした。",
+    DvsReadTimeout: "分散スイッチの読み取りの時間が足りませんでした。",
+    DvsReadMissing: "分散スイッチの値を 1 つも読めませんでした。",
+    DvsObjectsGone: "前回あった分散スイッチか分散ポートグループが 1 つも返りませんでした。",
 }
 
 
@@ -459,6 +495,8 @@ async def persist_inventory(
 
 def _failure_text(exc: Exception) -> str:
     detail = _READ_ERRORS.get(type(exc))
+    if isinstance(exc, DvsReadMissing) and exc.args:
+        detail = f"分散スイッチの、見えた {exc.args[0]} 件の値を 1 つも読めませんでした。"
     return f"{type(exc).__name__}: {detail}" if detail else _safe_error(exc)
 
 

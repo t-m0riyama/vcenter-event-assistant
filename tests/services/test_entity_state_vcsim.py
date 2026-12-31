@@ -26,6 +26,8 @@ from sqlalchemy import select
 from tests.fixtures.pnic_samples import SAMPLES
 from vcenter_event_assistant.auth.timeutil import utcnow
 from vcenter_event_assistant.db.models import (
+    InventoryConfigDiff,
+    InventoryConfigState,
     InventoryEntityState,
     InventoryEntityStateChange,
     InventorySyncState,
@@ -56,9 +58,9 @@ def reads(monkeypatch):
 
 
 @pytest.fixture
-def vcsim():
+def vcsim(request):
     proc = subprocess.Popen(
-        [shutil.which("vcsim"), "-l", "127.0.0.1:0"],
+        [shutil.which("vcsim"), "-l", "127.0.0.1:0", *getattr(request, "param", ())],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -363,3 +365,45 @@ async def test_physical_nic_links_are_recorded_through_the_sync(vcsim, monkeypat
     assert not [change for change in changes if change.key == "host.pnic"]
     # 接続を開き直しても、宛先は 127.0.0.1 の vcsim だけである。
     assert set(peers) == {("127.0.0.1", vcsim.port)}
+
+
+@pytest.mark.parametrize(("vcsim", "added"), [
+    pytest.param((), ["CreateContainerView", "RetrievePropertiesEx", "Destroy"], id="one-switch"),
+    pytest.param(("-pg", "0"), [], id="without-dvs"),
+], indirect=["vcsim"])
+async def test_dvs_config_is_recorded_through_the_sync(vcsim, monkeypatch, added):
+    """分散スイッチの構成（Issue #567 の PR D1b）。vcsim は DVS の既定の値を返さないので、DVS は必ず持ち越しになる。"""
+    calls = []
+
+    def connect(**_):
+        si = SmartConnect(host="127.0.0.1", port=vcsim.port, user=vcsim.user, pwd=vcsim.pwd,
+                          sslContext=ssl._create_unverified_context(), httpConnectionTimeout=600)
+        invoke = si._stub.InvokeMethod
+        monkeypatch.setattr(si._stub, "InvokeMethod", lambda mo, info, args, outer=None: (
+            calls.append(info.name), invoke(mo, info, args, outer))[1])
+        return si
+
+    monkeypatch.setattr(inventory, "connect_vcenter", connect)
+    async with session_scope() as session:
+        session.add(VCenter(name="vcsim", host="vc.example", port=443, username="u", password="p"))
+    seen = []
+    for enabled in (False, False, True):
+        calls.clear()
+        await inventory.sync_inventory(require_settings().model_copy(update={"inventory_config_dvs_enabled": enabled}))
+        # 時刻の問い合わせの回数は、往復の速さで変わる。
+        seen.append([name for name in calls if name not in {"CurrentTime", "QueryDateTime"}])
+    # 1 回目は VM の詳細も読むので、比べるのは 2 回目から。RetrieveContent と Logout は切断のときの要求。
+    _, disabled, enabled = seen
+    assert enabled == [*disabled[:-2], *added, *disabled[-2:]]
+    async with session_scope() as session:
+        rows = (await session.scalars(
+            select(InventoryConfigState).where(InventoryConfigState.category.like("dvs%")))).all()
+        assert (await session.scalars(select(InventoryConfigDiff))).all() == []
+    _, _, status = await stored()
+    assert status.config_dvs_last_error is None and status.config_last_error is None
+    assert [row.category for row in rows] == ["dvs_portgroup"] * (2 if added else 0)
+    if added:
+        assert {row.value["vlan"] for row in rows} == {"0", "trunk 0-4094"}
+        assert status.config_dvs_last_warning.startswith("値を読めなかった対象が 1 件ありました（うち知らない型が 0 件）。")
+    else:
+        assert status.config_dvs_last_success_at is None

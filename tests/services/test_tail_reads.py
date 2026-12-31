@@ -513,7 +513,7 @@ async def test_a_failed_preparation_is_a_failure_of_that_tail_read_only(center, 
 
 
 def test_every_tail_source_has_its_result_columns():
-    assert list(inventory._TAIL_SOURCES) == ["state_pnic"]
+    assert list(inventory._TAIL_SOURCES) == ["state_pnic", "config_dvs"]
     for prefix in inventory._TAIL_SOURCES:
         assert {f"{prefix}_last_failure_at", f"{prefix}_last_error"} <= set(InventorySyncState.__table__.columns.keys())
 
