@@ -441,9 +441,22 @@
   min-width: 0;
 }
 
-/* 物理 NIC の表（Issue #567）。装置名は長ければ折り返し、短い名前は 1 行で読ませる。速度と二重は「・」でだけ折り返す */
-.entity-states__table .entity-states__device {
+/* 物理 NIC の表（Issue #567）。装置名は長ければ折り返し、短い名前は 1 行で読ませる。速度と二重は「・」でだけ折り返す。
+   装置名は行の見出し（th）だが、見た目はほかの列とそろえる */
+.entity-states__table th.entity-states__device {
+  width: auto;
   min-width: 5.5rem;
+  border-bottom-color: var(--color-border);
+  font-size: inherit;
+  font-weight: inherit;
+  letter-spacing: normal;
+  color: inherit;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.entity-states__table tr:last-child th.entity-states__device {
+  border-bottom: none;
 }
 
 .entity-states__table .entity-states__link {

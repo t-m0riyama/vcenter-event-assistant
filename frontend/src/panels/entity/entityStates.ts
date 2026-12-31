@@ -55,6 +55,10 @@ export const UNDESCRIBED_VALUE = '（この画面では値を出していませ�
 /** 収集を止めた環境で、保存した変化を出すときの注記。 */
 export const DISABLED_CHANGES_NOTE = '状態の収集を止めているので、止めた後の変化は記録していません。'
 export const NOT_RECORDED_CHANGES_NOTE = 'まだ状態を収集していないので、変化の記録はありません。'
+/** 値の読み方の注記（Issue #567）。実機で確かめたら外す（計画書の PR F）。 */
+export const PNIC_UNVERIFIED_NOTE = 'この値の読み方は、実機で確かめていません。vSphere Client の表示と見比べてください。'
+/** 状態の記録は、前の値と比べて変化を作るので、初めて見つかった要素は変化にならない。 */
+export const PNIC_CHANGES_SCOPE_NOTE = '新しく見つかった NIC は、変化に出ません。'
 export const PNIC_NOT_RECORDED_CHANGES_NOTE = '物理 NIC のリンクをまだ読めていないので、変化は分かりません。'
 
 /** 要素の表示名（区画の小見出し）。 */
@@ -88,14 +92,15 @@ export function recordingNotice({ status, last_success_at: success, last_failure
 
 /**
  * 物理 NIC のリンクの記録の説明（Issue #567）。無効・まだ読めていない・最後の読み取りの失敗を、「リンクなし」と読めないように
- * 分けて書く。設定の名前を挙げるのは、ほかの状態を収集している（``baseStatus`` が無効でない）ときだけ。
+ * 分けて書く。無効の理由は ``baseStatus``（ほかの状態の収集の記録）で分かれるので、それを読めていない間は書かない。
  */
 export function pnicNotice(
   { status, last_success_at: success, last_failure_at: failure }: Recording, baseStatus: Recording['status'] | undefined, timeZone: string,
 ): string | null {
   const time = (iso: string) => formatIsoInTimeZone(iso, timeZone)
   if (status === 'disabled') {
-    return `物理 NIC のリンクの記録は無効です（${baseStatus === 'disabled' ? '状態の収集を止めているため' : 'INVENTORY_STATE_PNIC_ENABLED'}）。`
+    const reason = baseStatus === undefined ? '' : baseStatus === 'disabled' ? '（状態の収集を止めているため）' : '（INVENTORY_STATE_PNIC_ENABLED）'
+    return `物理 NIC のリンクの記録は無効です${reason}。`
   }
   if (status === 'not_recorded') {
     return `物理 NIC のリンクはまだ読めていません。${failure ? `最後の読み取り（${time(failure)}）は失敗しました。` : ''}`
@@ -173,21 +178,24 @@ const REASONS: Record<string, string> = {
   not_reported: 'vCenter から報告がありません',
 }
 
-/** Mbps の整数を「10 Gbps」「2.5 Gbps」「100 Mbps」と書く（数と単位の間で折り返さない）。 */
+const isSpeed = (mbps: unknown): mbps is number => typeof mbps === 'number' && mbps > 0
+
+/** Mbps の整数を「10 Gbps」「2.5 Gbps」「100 Mbps」と書く（数と単位の間で折り返さない）。0 以下は速度とみなさない。 */
 export function formatLinkSpeed(mbps: unknown): string {
-  if (typeof mbps !== 'number') return '不明'
+  if (!isSpeed(mbps)) return '不明'
   return mbps >= 1000 ? `${mbps / 1000}\u00a0Gbps` : `${mbps}\u00a0Mbps`
 }
 
 function linkText(speedMb: unknown, duplex: unknown): string {
-  const speed = typeof speedMb === 'number' ? formatLinkSpeed(speedMb) : '速度は不明'
+  const speed = isSpeed(speedMb) ? formatLinkSpeed(speedMb) : '速度は不明'
   return `${speed}・${typeof duplex === 'boolean' ? (duplex ? '全二重' : '半二重') : '二重は不明'}`
 }
 
 /** 手で決めた速度と二重。値が無ければ自動（オートネゴシエーション）。 */
 export function formatConfiguredLink(value: unknown): string {
   if (!isObj(value) || value.configured_speed_mb === undefined) return '不明'
-  return value.configured_speed_mb === null ? '自動' : linkText(value.configured_speed_mb, value.configured_duplex)
+  if (value.configured_speed_mb === null) return '自動'
+  return !isSpeed(value.configured_speed_mb) ? '不明' : linkText(value.configured_speed_mb, value.configured_duplex)
 }
 
 /** リンクの有無。``up``・``down`` 以外（切り詰めた値など）は、リンクなしとみなさず null。 */
@@ -201,7 +209,7 @@ export function pnicLinkState(value: unknown): 'up' | 'down' | null {
  */
 export function pnicMarks(value: unknown): string[] {
   if (!isObj(value) || value.link !== 'up') return []
-  const slow = typeof value.speed_mb === 'number' && typeof value.max_speed_mb === 'number' && value.speed_mb < value.max_speed_mb
+  const slow = isSpeed(value.speed_mb) && isSpeed(value.max_speed_mb) && value.speed_mb < value.max_speed_mb
   return [...(slow ? ['最大より低速'] : []), ...(value.duplex === false ? ['要確認'] : [])]
 }
 

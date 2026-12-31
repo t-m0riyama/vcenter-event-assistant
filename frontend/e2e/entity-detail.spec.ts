@@ -656,7 +656,9 @@ test('物理 NIC のリンク: 速度の低下と変化を文字で出し、NIC 
   const longName = `vmnic-${'long-device-name'.repeat(7)}`
   pnicRecording = stateRecording
   hostPnics = [...Array.from({ length: 16 }, (_, i) => `vmnic${i}`), longName].map((element, i) =>
-    stateItem('host.pnic', '物理 NIC のリンク', i === 1 ? { ...pnicLink, speed_mb: 1000 } : pnicLink, { element }))
+    stateItem('host.pnic', '物理 NIC のリンク', i === 1 ? { ...pnicLink, speed_mb: 1000 }
+      : i === 2 ? { ...pnicLink, speed_mb: 100, duplex: false, configured_speed_mb: 100, configured_duplex: false }
+        : pnicLink, { element }))
   hostPnicChanges = [{
     id: 9, vcenter_id: VC, entity_moid: 'host-10', entity_type: 'HostSystem', entity_name: 'esx-01',
     key: 'host.pnic', key_label: '物理 NIC のリンク', element: 'vmnic1', kind: 'change',
@@ -673,11 +675,14 @@ test('物理 NIC のリンク: 速度の低下と変化を文字で出し、NIC 
   await expect(page.getByRole('region', { name: '期間の物理 NIC のリンクの変化' })).toContainText('（vmnic1）: 10 Gbps・全二重 → 1 Gbps・全二重')
   // ほかの区画を外して、この区画だけの幅を見る
   await page.addStyleTag({ content: '.entity-detail__section:not(:has(.entity-states)) { display: none }' })
+  // 表は枠の中で横に動かし、区画を押し広げない（ページの余白に収まる分は、ページの幅に出ない）
+  const frame = (await table.locator('..').boundingBox())!
+  const states = (await page.locator('.entity-states').boundingBox())!
+  expect(frame.x + frame.width).toBeLessThanOrEqual(states.x + states.width)
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0)
   // 長い装置名があっても、今のリンクは表を横に動かさずに読める
-  const link = await table.getByRole('row', { name: /^vmnic1 / }).getByRole('cell').nth(1).boundingBox()
-  const frame = await table.locator('..').boundingBox()
-  expect(link!.x + link!.width).toBeLessThanOrEqual(frame!.x + frame!.width)
+  const link = (await table.getByRole('row', { name: /^vmnic1 / }).getByRole('cell').first().boundingBox())!
+  expect(link.x + link.width).toBeLessThanOrEqual(frame.x + frame.width)
 })
 
 test('読めない URL では問い合わせず、理由を出す', async ({ page }) => {

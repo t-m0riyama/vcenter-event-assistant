@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiGet } from '../../api'
 import { TimeZoneContext } from '../../datetime/timeZoneContext'
 import { EntityStateSection } from './EntityStateSection'
+import { PNIC_UNVERIFIED_NOTE } from './entityStates'
 import type { EntityKind } from '../../routing/entityHash'
 
 vi.mock('../../api', async (importOriginal) => ({ ...await importOriginal<typeof import('../../api')>(), apiGet: vi.fn() }))
@@ -29,13 +30,15 @@ const change = (old_value: unknown, new_value: unknown, overrides: Record<string
   occurred_at: null, changed_after: '2026-12-09T02:00:00Z', observed_at: '2026-12-09T02:10:00Z', ...overrides,
 })
 
-type Pnic = { rec?: Record<string, unknown>; items?: unknown[] | Error; changes?: unknown[]; base?: Record<string, unknown> }
+type Pnic = { rec?: Record<string, unknown>; items?: unknown[] | Error; changes?: unknown[]; base?: Record<string, unknown> | Error | 'pending' }
 /** 物理 NIC の要求だけに答える。ほかのキーの記録は、いつも正常で空（``base`` で上書き）。 */
 function route({ rec = recording(), items = [], changes = [], base = recording() }: Pnic) {
   vi.mocked(apiGet).mockImplementation(async (path: string) => {
     const url = new URL(String(path), 'http://x')
     const pnic = url.searchParams.get('key') === 'host.pnic'
-    const common = { ...(pnic ? rec : base), target }
+    if (!pnic && base instanceof Error) throw base
+    if (!pnic && base === 'pending') return new Promise(() => {})
+    const common = { ...(pnic ? rec : base as Record<string, unknown>), target }
     if (url.pathname.endsWith('/entity-state-changes')) {
       const rows = pnic ? changes : []
       return { ...common, recorded_since: common.first_success_at, items: rows, total: rows.length, next_cursor: null }
@@ -44,11 +47,12 @@ function route({ rec = recording(), items = [], changes = [], base = recording()
     return { ...common, items: pnic ? items : [] }
   })
 }
-const renderSection = (kind: EntityKind = 'host') => render(
+const section = (kind: EntityKind = 'host', refreshRevision = 0) => (
   <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>
-    <EntityStateSection vcenterId={VC} moid="host-10" kind={kind} inInventory range="6h" active period={PERIOD} refreshRevision={0} />
-  </TimeZoneContext.Provider>,
+    <EntityStateSection vcenterId={VC} moid="host-10" kind={kind} inInventory range="6h" active period={PERIOD} refreshRevision={refreshRevision} />
+  </TimeZoneContext.Provider>
 )
+const renderSection = (kind: EntityKind = 'host') => render(section(kind))
 const table = () => screen.findByRole('table', { name: '物理 NIC のリンク' })
 const changesRegion = () => screen.findByRole('region', { name: '期間の物理 NIC のリンクの変化' })
 /** 折り返さない空白を、ふつうの空白にそろえる。 */
@@ -70,7 +74,7 @@ describe('the current links', () => {
       nic('vmnic2', DOWN), nic('vmnic3', link({ speed_mb: 100, duplex: false, configured_speed_mb: 100, configured_duplex: false, max_speed_mb: 100 })),
     ] })
     renderSection()
-    const rows = within(await table()).getAllByRole('row').slice(1).map((r) => within(r).getAllByRole('cell').map((c) => plain(c.textContent)))
+    const rows = within(await table()).getAllByRole('row').slice(1).map((r) => [...r.children].map((c) => plain(c.textContent)))
     expect(rows).toEqual([
       ['vmnic0', '10 Gbps・全二重', '自動', '10 Gbps'],
       ['vmnic1', '最大より低速1 Gbps・全二重', '自動', '10 Gbps'],
@@ -83,10 +87,32 @@ describe('the current links', () => {
     expect(within(await table()).getByText('リンクなし').querySelector('.badge')).toBeNull()
   })
 
+  it('writes a speed of 0 as unknown, and marks neither it nor a link faster than the maximum', async () => {
+    route({ items: [
+      nic('vmnic0', link({ configured_speed_mb: 0, configured_duplex: false, max_speed_mb: 0 })),
+      nic('vmnic1', link({ speed_mb: 25_000 })),
+      nic('vmnic2', link({ speed_mb: 0 })),
+    ] })
+    renderSection()
+    const rows = within(await table()).getAllByRole('row').slice(1).map((r) => [...r.children].map((c) => plain(c.textContent)))
+    expect(rows).toEqual([
+      ['vmnic0', '10 Gbps・全二重', '不明', '不明'],
+      ['vmnic1', '25 Gbps・全二重', '自動', '10 Gbps'],
+      ['vmnic2', '速度は不明・全二重', '自動', '10 Gbps'],
+    ])
+  })
+
+  it('names each row by the device, and says the reading has not been verified on a real host', async () => {
+    route({ items: [nic('vmnic0')] })
+    renderSection()
+    expect(within(await table()).getByRole('rowheader', { name: 'vmnic0' })).toBeInTheDocument()
+    expect(within((await table()).closest('section')!).getByText(PNIC_UNVERIFIED_NOTE)).toBeInTheDocument()
+  })
+
   it('does not take a value it cannot read for "no link"', async () => {
     route({ items: [nic('vmnic0', { truncated: true, bytes: 5000, hash: 'ab' }, { truncated: true }), nic('vmnic1', { link: 'other' }), nic('vmnic2', link({ speed_mb: null, duplex: null }))] })
     renderSection()
-    const cells = within(await table()).getAllByRole('row').slice(1).map((r) => within(r).getAllByRole('cell')[1].textContent)
+    const cells = within(await table()).getAllByRole('row').slice(1).map((r) => r.children[1].textContent)
     expect(cells).toEqual(['（値が大きいため省略）', '不明', '速度は不明・二重は不明'])
     expect(screen.getByText('物理 NIC: 3 件（リンクあり 1・不明 2）')).toBeInTheDocument()
     expect(await table()).not.toHaveTextContent('リンクなし')
@@ -119,6 +145,19 @@ describe('the states of the record are kept apart from "no link" and "no change"
     renderSection()
     expect(await screen.findByText('物理 NIC のリンクの記録は無効です（状態の収集を止めているため）。')).toBeInTheDocument()
     expect(screen.queryByText(/INVENTORY_STATE_PNIC_ENABLED/)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['are still loading', 'pending' as const],
+    ['cannot be fetched', new Error('boom')],
+  ])('gives no reason for the disabled record while the other states %s', async (_name, base) => {
+    route({ rec: recording({ status: 'disabled', ...NEVER }), base })
+    renderSection()
+    expect(await screen.findByText('物理 NIC のリンクの記録は無効です。')).toBeInTheDocument()
+    await settle()
+    expect(screen.queryByText(/INVENTORY_STATE_PNIC_ENABLED|状態の収集を止めている/)).not.toBeInTheDocument()
+    // 値を出していないので、読み方の注記も出さない
+    expect(screen.queryByText(PNIC_UNVERIFIED_NOTE)).not.toBeInTheDocument()
   })
 
   it.each([
@@ -159,6 +198,27 @@ describe('the states of the record are kept apart from "no link" and "no change"
 })
 
 describe('the changes of the period', () => {
+  it('stops saying "no change" when only the re-read of the current links fails (the kept rows are old)', async () => {
+    route({ items: [nic('vmnic0')] })
+    const view = renderSection()
+    expect(await screen.findByText('この期間に記録した物理 NIC のリンクの変化はありません。')).toBeInTheDocument()
+    route({ items: new Error('boom') })
+    view.rerender(section('host', 1))
+    expect(await screen.findByRole('button', { name: '物理 NIC のリンクを再試行' })).toBeInTheDocument()
+    expect(within(await table()).getByText('vmnic0')).toBeInTheDocument()
+    expect(await within(await changesRegion()).findByText('物理 NIC の今の値を取得できないので、変化が無かったかは分かりません。')).toBeInTheDocument()
+    expect(screen.queryByText(/物理 NIC のリンクの変化はありません/)).not.toBeInTheDocument()
+  })
+
+  it('says from when the changes are recorded, and that a new NIC does not appear in them', async () => {
+    route({ rec: recording({ first_success_at: '2026-12-09T01:00:00Z' }), items: [nic('vmnic0')] })
+    renderSection()
+    const region = within(await changesRegion())
+    expect(await region.findByText('物理 NIC のリンクの変化の記録は 12/9/26, 1:00:00 AM からです。それより前の変化は分かりません。')).toBeInTheDocument()
+    expect(region.getByText('新しく見つかった NIC は、変化に出ません。')).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: '期間の状態の変化' })).queryByText(/新しく見つかった/)).not.toBeInTheDocument()
+  })
+
   it('writes the values before and after, apart from the other state changes', async () => {
     route({ items: [nic('vmnic0', link({ speed_mb: 1000 }))], changes: [
       change(link(), link({ speed_mb: 1000 }), { id: 4 }),

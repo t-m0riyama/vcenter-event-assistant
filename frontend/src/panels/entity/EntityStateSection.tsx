@@ -21,6 +21,7 @@ import {
   healthOf,
   LICENSE_ELSEWHERE_NOTE,
   NOT_RECORDED_CHANGES_NOTE,
+  PNIC_CHANGES_SCOPE_NOTE,
   PNIC_NOT_RECORDED_CHANGES_NOTE,
   pnicChangesGap,
   recordingNotice,
@@ -177,6 +178,7 @@ export function EntityStateSection({
           read={pnicChanges}
           noun="物理 NIC のリンクの変化"
           notRecordedNote={PNIC_NOT_RECORDED_CHANGES_NOTE}
+          scopeNote={PNIC_CHANGES_SCOPE_NOTE}
           // 読み直しに失敗した今の値は古いので、このホストを読めているかの根拠にしない
           gap={pnicChanges.data && pnicChangesGap(pnicChanges.data, pnic.list.status === 'error' ? null : pnic.data?.items ?? null, timeZone)}
           periodFrom={period.from}
@@ -256,12 +258,14 @@ const INLINE_CHANGES = 20
 
 /**
  * 期間の状態の変化。記録の始まりより前の期間を「変化なし」と書かない。新しい 20 件を出し、残りは折りたたむ。
- * 続き（200 件より後）は読まずに数だけ出す。``gap`` は、見ていない時間があることの注記（あれば「変化はありません」と書かない）。
+ * 続き（200 件より後）は読まずに数だけ出す。``gap`` は、見ていない時間があることの注記
+ * （あれば「変化はありません」と書かない）。``scopeNote`` は、変化に出ないものの注記。
  */
-function ChangeList({ read, noun, notRecordedNote, gap = null, periodFrom, timeZone, nowMs }: {
+function ChangeList({ read, noun, notRecordedNote, scopeNote, gap = null, periodFrom, timeZone, nowMs }: {
   read: Read<EntityStateChangesResponse>
   noun: string
   notRecordedNote: string
+  scopeNote?: string
   gap?: string | null
   periodFrom: string
   timeZone: string
@@ -289,6 +293,7 @@ function ChangeList({ read, noun, notRecordedNote, gap = null, periodFrom, timeZ
             {startsLater && (
               <p className="hint">{`${noun}の記録は ${formatIsoInTimeZone(since, timeZone)} からです。それより前の変化は分かりません。`}</p>
             )}
+            {scopeNote && <p className="hint">{scopeNote}</p>}
             {gap && <p className="hint">{gap}</p>}
             {data.items.length === 0
               ? !gap && <p className="hint">{`この期間に記録した${noun}はありません。`}</p>

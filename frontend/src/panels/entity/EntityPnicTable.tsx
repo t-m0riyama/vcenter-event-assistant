@@ -2,7 +2,8 @@ import type { EntityStatesResponse } from '../../api/schemas'
 import { ListState } from '../../components/ListState'
 import type { ListLoad } from '../../hooks/useListLoad'
 import {
-  carriedOverElementsNote, formatConfiguredLink, formatLinkSpeed, formatStateValue, pnicLinkState, pnicMarks, pnicNotice,
+  carriedOverElementsNote, formatConfiguredLink, formatLinkSpeed, formatStateValue, PNIC_UNVERIFIED_NOTE, pnicLinkState,
+  pnicMarks, pnicNotice,
 } from './entityStates'
 
 const TITLE = '物理 NIC のリンク'
@@ -34,6 +35,7 @@ export function EntityPnicTable({ list, data, baseStatus, timeZone }: {
         {recorded && items.length === 0 && <p className="hint">このホストの物理 NIC は読めていません。NIC が無いという意味ではありません。</p>}
         {items.length > 0 && (
           <>
+            <p className="hint">{PNIC_UNVERIFIED_NOTE}</p>
             <p className="entity-states__count">
               {`物理 NIC: ${items.length} 件（${breakdown.filter(([, n]) => n > 0).map(([label, n]) => `${label} ${n}`).join('・')}）`}
             </p>
@@ -44,10 +46,10 @@ export function EntityPnicTable({ list, data, baseStatus, timeZone }: {
                 <tbody>
                   {items.map((item) => (
                     <tr key={item.element}>
-                      <td className="entity-states__device">
+                      <th scope="row" className="entity-states__device">
                         {item.element}
                         {item.carried_over && <span className="hint entity-states__carried">前回の値</span>}
-                      </td>
+                      </th>
                       <td className="entity-states__link">
                         {pnicMarks(item.value).map((mark) => <span key={mark} className="badge badge--warning">{mark}</span>)}
                         {/* 時刻を含まない値なので、期限の計算に使う今の時刻は要らない */}

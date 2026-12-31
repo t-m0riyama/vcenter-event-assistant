@@ -307,7 +307,7 @@ describe('VCentersPanel protocol selector', () => {
     }
 
     it.each([
-      ['設定が無効（既定）', { pnic_enabled: false }, {}, '無効（INVENTORY_STATE_PNIC_ENABLED の設定が無効のため収集しません）'],
+      ['設定が無効（既定）', { pnic_enabled: false }, {}, '無効（INVENTORY_STATE_PNIC_ENABLED）'],
       ['状態の読み取りが無効', { pnic_enabled: false, state_enabled: false }, {}, '無効（スケジューラ、関係の収集、または状態の読み取りが無効のため収集しません）'],
       ['接続が無効', { pnic_enabled: true }, { is_enabled: false }, '無効（接続が無効のため収集しません）'],
     ])('無効の理由を出す（%s）', async (_name, status, vcenter, text) => {
@@ -315,6 +315,10 @@ describe('VCentersPanel protocol selector', () => {
       expect(section.getByText(text)).toBeInTheDocument()
       // 一度も読んでいなければ、無効の 1 行だけにする（一覧の行を高くしない）
       expect(section.queryByText(/最後の成功/)).not.toBeInTheDocument()
+      // ほかの読み取りは、無効でも「未収集」を省かない
+      for (const name of ['構成の読み取り', '状態の読み取り']) {
+        expect(within(screen.getByRole('group', { name })).getByText('最後の成功 未収集')).toBeInTheDocument()
+      }
     })
 
     it('止める前に読めた時刻は、無効でも出す', async () => {
