@@ -1,7 +1,8 @@
 """構成の今の値と差分を同じトランザクションで更新する。"""
 
 from collections import Counter
-from dataclasses import asdict
+from collections.abc import Set
+from dataclasses import asdict, dataclass
 from itertools import batched
 from typing import Any
 from uuid import UUID
@@ -11,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vcenter_event_assistant.auth.timeutil import as_utc
 from vcenter_event_assistant.collectors.config_values import (
+    DVS_CATEGORIES,
     FORMATS,
     ConfigValue,
     diff_config,
@@ -50,22 +52,44 @@ async def config_baselines(
     }
 
 
-async def persist_inventory_config(
-    session: AsyncSession,
-    vcenter_id: UUID,
-    observation: ConfigObservation,
-) -> None:
+@dataclass(frozen=True, slots=True)
+class _Saved:
+    """種類ごとの、比較した数・変わった数・消した行の数。"""
+
+    compared: Counter[str]
+    changed: Counter[str]
+    removed: Counter[str]
+
+    def warnings(self) -> list[str]:
+        return [
+            f"{category} の構成が比較した {count} 件のうち {self.changed[category]} 件で変わりました。"
+            for category, count in sorted(self.compared.items())
+            if count >= 20 and self.changed[category] * 2 >= count
+        ]
+
+
+async def _sync_state(session: AsyncSession, vcenter_id: UUID) -> InventorySyncState:
     state = await session.get(InventorySyncState, vcenter_id)
     if state is None:
         state = InventorySyncState(vcenter_id=vcenter_id)
         session.add(state)
+    return state
 
+
+async def _save_values(
+    session: AsyncSession,
+    vcenter_id: UUID,
+    observation: ConfigObservation,
+    categories: Set[str],
+    *,
+    reset: bool,
+) -> _Saved:
+    """``categories`` の行だけを、観測に合わせて更新する。ほかの種類の行は読みも消しもしない。
+
+    ``reset`` なら先にすべて消す。``observation.objects`` に無い対象の行は消す。成否の列は呼び出し元が書く。
+    """
     table = InventoryConfigState.__table__
-    target = table.c.vcenter_id == vcenter_id
-    reset = (
-        state.config_instance_uuid is not None
-        and state.config_instance_uuid != observation.instance_uuid
-    )
+    target = (table.c.vcenter_id == vcenter_id) & table.c.category.in_(sorted(categories))
     if reset:
         await session.execute(delete(table).where(target))
 
@@ -189,14 +213,12 @@ async def persist_inventory_config(
                 for diff in diff_config(details["category"], old_value, value)
             )
 
-    removed = [
-        {"row_id": row.id}
-        for row in existing.values()
-        if row.moid not in observation.objects
-    ]
+    gone = [row for row in existing.values() if row.moid not in observation.objects]
     by_id = table.c.id == bindparam("row_id")
-    if removed:
-        await session.execute(delete(table).where(by_id), removed)
+    if gone:
+        await session.execute(
+            delete(table).where(by_id), [{"row_id": row.id} for row in gone]
+        )
     if new_rows:
         await session.execute(insert(table), new_rows)
     if value_updates:
@@ -225,23 +247,35 @@ async def persist_inventory_config(
         )
     if diffs:
         await session.execute(insert(InventoryConfigDiff.__table__), diffs)
+    return _Saved(compared, changed, Counter(row.category for row in gone))
 
-    success_at = observed_at
+
+async def persist_inventory_config(
+    session: AsyncSession,
+    vcenter_id: UUID,
+    observation: ConfigObservation,
+) -> None:
+    """ホスト・クラスタ・VM の構成を保存し、成功を ``config_*`` の列に残す。"""
+    state = await _sync_state(session, vcenter_id)
+    reset = (
+        state.config_instance_uuid is not None
+        and state.config_instance_uuid != observation.instance_uuid
+    )
+    saved = await _save_values(
+        session, vcenter_id, observation, FORMATS.keys() - DVS_CATEGORIES, reset=reset
+    )
+    success_at = as_utc(observation.observed_at)
     if state.config_last_success_at is not None:
         success_at = max(success_at, as_utc(state.config_last_success_at))
     if reset or state.config_first_success_at is None:
         state.config_first_success_at = success_at
     state.config_instance_uuid = observation.instance_uuid
-    state.config_last_started_at = started_at
+    state.config_last_started_at = as_utc(observation.started_at)
     state.config_last_success_at = success_at
     state.config_object_count = len(observation.objects)
     state.config_deferred_count = len(observation.deferred_vms)
 
-    warnings = [
-        f"{category} の構成が比較した {count} 件のうち {changed[category]} 件で変わりました。"
-        for category, count in sorted(compared.items())
-        if count >= 20 and changed[category] * 2 >= count
-    ]
+    warnings = saved.warnings()
     warnings.extend(
         f"{category} の構成に同じ名前の要素がありました。"
         for category in sorted(observation.duplicate_categories)
