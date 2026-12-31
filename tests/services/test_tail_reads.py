@@ -355,8 +355,20 @@ async def test_reader_thread_ends_when_the_vcenter_stops_answering(center, monke
         "127.0.0.1", -receiver.getsockname()[1], httpConnectionTimeout=600, version="vim.version.v8_0_3_0")
     # 同期の本体が変えた時間切れで、本物の接続を開く。
     silent.schemeArgs = vcenter.schemeArgs
-    vcenter.on_request[PATH] = lambda moids: vim.ServiceInstance("ServiceInstance", silent).CurrentTime()
+    asked: list[float] = []
+
+    def ask(*args: Any) -> Any:
+        asked.append(vcenter.schemeArgs["timeout"])
+        return vim.ServiceInstance("ServiceInstance", silent).CurrentTime()
+
+    def stop_answering(moids: list[str]) -> Any:
+        # ここから先は、切断の要求（RetrieveContent）にも応答しない。
+        vcenter._RetrieveContent = ask  # type: ignore[method-assign]
+        return ask()
+
+    vcenter.on_request[PATH] = stop_answering
     monkeypatch.setattr(inventory, "_TAIL_READ_FRACTION", 0.001)
+    monkeypatch.setattr(inventory, "_TAIL_DISCONNECT_SECONDS", 0.2)
     try:
         await sync(monkeypatch, vcenter, TAIL)
     finally:
@@ -364,4 +376,6 @@ async def test_reader_thread_ends_when_the_vcenter_stops_answering(center, monke
     status = (await stored(center)).status
     assert status.state_pnic_last_error == "TimeoutError: collector execution failed"
     assert status.state_last_error is None and status.state_last_success_at is not None
+    # 読み取り（0.001T）と切断の、どちらの要求も短い時間切れで終わっている。
+    assert asked == [pytest.approx(0.3, abs=0.01), 0.2]
     assert not any(future.thread.is_alive() for future in inventory._reads.values())
