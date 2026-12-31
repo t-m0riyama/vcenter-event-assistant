@@ -1,0 +1,41 @@
+{
+  "note": "パッケージの版 0.3.0（24182f77。manifest の版は 0.2.0）のコードが作った位置と、続けて集めたときの行と位置",
+  "cursor": {"version": 1, "streams": {
+    "esxi-1:vmkernel": {"files": [
+      {"generation": "generation-2", "identity": "vmkernel.1", "offset": 0, "prefix_length": 0, "prefix_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "done": true, "disk_size": 35, "modified": 1796000001, "metadata_only": true},
+      {"generation": "generation-3", "identity": "vmkernel.log", "offset": 28, "prefix_length": 56, "prefix_hash": "b3b58d2ebf1ccc9088ffdd749f49a899b2378df4a9d8ce2dd207d2b50e8072b7", "done": false, "disk_size": 56, "modified": 1796000002, "metadata_only": false, "checkpoint_length": 28, "checkpoint_hash": "8b13f3cfdbc8d27e08559ecc8ad10eec227e249750f5861590277f0c03b078cd"}
+    ]},
+    "esxi-1:hostd": {"files": [
+      {"generation": "generation-4", "identity": "hostd.log", "offset": 28, "prefix_length": 56, "prefix_hash": "b3b58d2ebf1ccc9088ffdd749f49a899b2378df4a9d8ce2dd207d2b50e8072b7", "done": false, "disk_size": 56, "modified": 1796000003, "metadata_only": false, "checkpoint_length": 28, "checkpoint_hash": "8b13f3cfdbc8d27e08559ecc8ad10eec227e249750f5861590277f0c03b078cd"}
+    ]},
+    "esxi-1:vpxa": {"files": [
+      {"generation": "generation-5", "identity": "vpxa.log", "offset": 28, "prefix_length": 56, "prefix_hash": "b3b58d2ebf1ccc9088ffdd749f49a899b2378df4a9d8ce2dd207d2b50e8072b7", "done": false, "disk_size": 56, "modified": 1796000004, "metadata_only": false, "checkpoint_length": 28, "checkpoint_hash": "8b13f3cfdbc8d27e08559ecc8ad10eec227e249750f5861590277f0c03b078cd"}
+    ]},
+    "vcenter:vpxd": {"files": [
+      {"generation": "generation-1", "identity": "vpxd.log", "offset": 28, "prefix_length": 56, "prefix_hash": "b3b58d2ebf1ccc9088ffdd749f49a899b2378df4a9d8ce2dd207d2b50e8072b7", "done": false, "disk_size": 56, "modified": 1796000001, "metadata_only": false, "checkpoint_length": 28, "checkpoint_hash": "8b13f3cfdbc8d27e08559ecc8ad10eec227e249750f5861590277f0c03b078cd"}
+    ]}
+  }},
+  "next_rows": [
+    ["esxi-1", "vmkernel", "generation-3", 28, "2026-12-01T01:01:00Z info b", "info"],
+    ["esxi-1", "vmkernel", "generation-3", 56, "2026-12-01T01:02:00Z info c", "info"],
+    ["esxi-1", "vmkernel", "new-generation", 0, "2026-12-01T01:03:00Z info d", "info"],
+    ["esxi-1", "hostd", "generation-4", 28, "2026-12-01T01:01:00Z info b", "info"],
+    ["vcenter", "vpxd", "generation-1", 28, "2026-12-01T01:01:00Z info b", "info"]
+  ],
+  "next_cursor": {"version": 1, "streams": {
+    "esxi-1:vmkernel": {"files": [
+      {"generation": "generation-2", "identity": "vmkernel.1", "offset": 0, "prefix_length": 0, "prefix_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "done": true, "disk_size": 35, "modified": 1796000001, "metadata_only": true},
+      {"generation": "generation-3", "identity": "vmkernel.log", "offset": 84, "prefix_length": 56, "prefix_hash": "b3b58d2ebf1ccc9088ffdd749f49a899b2378df4a9d8ce2dd207d2b50e8072b7", "done": true, "disk_size": 84, "modified": 1796000005, "metadata_only": false, "checkpoint_length": 64, "checkpoint_hash": "9d292dc6334a5de3d96b0c9d9d04f1b566042a9ad35ff7937f9000b9dd4f27c5"},
+      {"generation": "new-generation", "identity": "new vmkernel.log", "offset": 28, "prefix_length": 56, "prefix_hash": "12c482e6d9d8b61b586d611d4884716519db3cdc6061055eda93cba6ef0fa057", "done": false, "disk_size": 56, "modified": 1796000006, "metadata_only": false, "checkpoint_length": 28, "checkpoint_hash": "190ca8539eeb8e03357f0c12fd9b886fdbbbd18eead736690552cf796791245d"}
+    ]},
+    "esxi-1:hostd": {"files": [
+      {"generation": "generation-4", "identity": "hostd.log", "offset": 56, "prefix_length": 56, "prefix_hash": "b3b58d2ebf1ccc9088ffdd749f49a899b2378df4a9d8ce2dd207d2b50e8072b7", "done": false, "disk_size": 84, "modified": 1796000007, "metadata_only": false, "checkpoint_length": 56, "checkpoint_hash": "b3b58d2ebf1ccc9088ffdd749f49a899b2378df4a9d8ce2dd207d2b50e8072b7"}
+    ]},
+    "esxi-1:vpxa": {"files": [
+      {"generation": "generation-5", "identity": "vpxa.log", "offset": 28, "prefix_length": 56, "prefix_hash": "b3b58d2ebf1ccc9088ffdd749f49a899b2378df4a9d8ce2dd207d2b50e8072b7", "done": false, "disk_size": 56, "modified": 1796000004, "metadata_only": false, "checkpoint_length": 28, "checkpoint_hash": "8b13f3cfdbc8d27e08559ecc8ad10eec227e249750f5861590277f0c03b078cd"}
+    ]},
+    "vcenter:vpxd": {"files": [
+      {"generation": "generation-1", "identity": "vpxd.log", "offset": 56, "prefix_length": 56, "prefix_hash": "b3b58d2ebf1ccc9088ffdd749f49a899b2378df4a9d8ce2dd207d2b50e8072b7", "done": false, "disk_size": 84, "modified": 1796000002, "metadata_only": false, "checkpoint_length": 56, "checkpoint_hash": "b3b58d2ebf1ccc9088ffdd749f49a899b2378df4a9d8ce2dd207d2b50e8072b7"}
+    ]}
+  }}
+}

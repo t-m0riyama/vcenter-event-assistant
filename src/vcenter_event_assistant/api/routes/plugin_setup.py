@@ -77,8 +77,11 @@ def definition(r):
     }
 
 
-def draft_read(d):
-    return {"config_values": d.config_values, "revision": d.revision, "tests": d.tests}
+def draft_read(d, r):
+    # 版の違うプラグインでの結果は、適用と有効化で使えない。返すと、画面がやり直しの手順を出さない。
+    version = r.plugin.manifest.version
+    tests = {name: test for name, test in d.tests.items() if test.get("version") == version}
+    return {"config_values": d.config_values, "revision": d.revision, "tests": tests}
 
 
 class DraftInput(BaseModel):
@@ -116,7 +119,7 @@ async def get_configuration(
 ):
     r = registration(plugin_id)
     d = await session.get(PluginConfigurationDraft, plugin_id)
-    return {**definition(r), "draft": draft_read(d) if d else None}
+    return {**definition(r), "draft": draft_read(d, r) if d else None}
 
 
 @router.put("/collectors/{plugin_id}/draft", dependencies=[Depends(mutation_gate)])
@@ -136,7 +139,7 @@ async def put_draft(
         d.revision += 1
         d.tests = {}
     await session.flush()
-    return draft_read(d)
+    return draft_read(d, r)
 
 
 @router.post(
@@ -175,7 +178,7 @@ async def import_configuration(
     strip(values, r.plugin.manifest.configuration_schema)
     d = await get_draft(session, plugin_id)
     d.config_values, d.tests, d.revision = values, {}, d.revision + 1
-    return draft_read(d)
+    return draft_read(d, r)
 
 
 @router.post("/collectors/{plugin_id}/draft/validate")
@@ -237,7 +240,7 @@ async def execute_action(
         action: {"ok": ok, "digest": digest, "version": r.plugin.manifest.version},
     }
     await session.flush()
-    return {**result, "ok": ok, "draft": draft_read(d)}
+    return {**result, "ok": ok, "draft": draft_read(d, r)}
 
 
 @router.post(

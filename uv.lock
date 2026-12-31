@@ -2161,7 +2161,7 @@ provides-extras = ["vmware"]
 
 [[package]]
 name = "vea-remote-log-collector"
-version = "0.3.0"
+version = "0.4.0"
 source = { editable = "packages/remote-log-collector" }
 dependencies = [
     { name = "asyncssh" },

@@ -372,7 +372,9 @@ async def update_collector(
                     or test.get("version") != current.plugin.manifest.version
                 ):
                     raise HTTPException(
-                        422, "現在の設定で接続テストを完了してください。"
+                        422,
+                        "現在の設定で接続テストを完了してください。「設定を始める」を開き、"
+                        "「テストと開始」で接続テストをして「収集を開始」を押すと、有効になります。",
                     )
         elif current.config is None or not current.config.values:
             raise HTTPException(

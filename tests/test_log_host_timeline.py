@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import itertools
+import json
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
@@ -29,12 +31,16 @@ from vcenter_event_assistant.db.models import (
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.plugins.config import CollectorConfig
 from vcenter_event_assistant.plugins.registry import CollectorRegistration, CollectorRegistry, set_collector_registry
+from vcenter_event_assistant.plugins.runtime import run_collector_for_vcenter
 from vcenter_event_assistant.services import log_host_links
 from vcenter_event_assistant.services.baseline import compare
 from vcenter_event_assistant.services.log_host_links import load_read_links
 from vcenter_event_assistant.services.log_patterns.masking import MASK_VERSION
 from vcenter_event_assistant.services.sql_like import contains_case_insensitive, equals_case_insensitive
+from vcenter_event_assistant.settings import get_settings
+import vea_remote_log_collector as remote_logs
 from vea_remote_log_collector import RemoteLogCollector
+from vea_remote_log_collector.transport import RemoteFile
 
 BOTH_DATABASES = pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
 HOUR = datetime(2026, 12, 28, 3, tzinfo=timezone.utc)
@@ -456,3 +462,47 @@ async def test_links_are_read_once_and_logs_stay_on_the_index(client):
         for sql, values in rows:
             plan = str((await connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {sql}", values)).fetchall())
             assert "SEARCH log_records USING INDEX ix_log_records_vcenter_severity_norm_effective" in plan, plan
+
+
+async def test_problem_line_of_vobd_reaches_the_timeline_of_its_linked_host(client, monkeypatch):
+    """vobd の障害の行を集めて保存し、API で付けた対応の moid で絞ると、エラーのログとして出る（PR A2）。"""
+    vid = await add_vcenter()
+    path = Path(__file__).parents[1] / "packages/remote-log-collector/tests/fixtures/esxi_log_lines.json"
+    raw = next(s["raw"] for s in json.loads(path.read_text(encoding="utf-8")) if s["id"] == "vobd-problem-marked-info")
+    # 続きの無い 2 件目を置き、1 件目を確定させる。
+    data = f"{raw}\n{raw}\n".encode()
+
+    class Reader:
+        async def files(self, kind, previous=None):
+            log = data if kind == "vobd" else b""
+            return [RemoteFile(f"/var/run/log/{kind}.log", kind, len(log), 1, log[:256], True, len(log))]
+
+        async def read(self, path, offset, length):
+            return data[offset:offset + length] if "vobd" in path else b""
+
+        async def verify(self, file):
+            pass
+
+    @asynccontextmanager
+    async def open_reader(source):
+        yield Reader()
+
+    monkeypatch.setattr(remote_logs, "open_reader", open_reader)
+    key = Path(__file__)
+    plugin = RemoteLogCollector()
+    source = {
+        "id": "esxi-1", "vcenter_id": str(vid), "product": "esxi", "host": IP, "username": "reader",
+        "private_key_file": str(key), "known_hosts_file": str(key), "collect_vobd": True,
+    }
+    registration = CollectorRegistration(
+        plugin.manifest.id, plugin, "example", CollectorConfig(True, 60, values={"sources": [source]}), "enabled",
+    )
+    result = await run_collector_for_vcenter(get_settings(), registration, vid)
+    assert (result.status, result.logs_inserted) == ("ok", 1)
+
+    linked = await client.put("/api/log-hosts/links", json={"vcenter_id": str(vid), "host": IP, "host_moid": "host-1"})
+    assert linked.status_code == 201, linked.text
+    period = {"from": "2026-12-01T01:00:00Z", "to": "2026-12-01T02:00:00Z", "vcenter_id": vid}
+    [item] = log_items(await view(client, **period, entity_moid="host-1"))
+    assert (item["ref"]["log_kind"], item["ref"]["log_host"], item["detail"]) == ("vobd", IP, raw)
+    assert not log_items(await view(client, **period, entity_moid="host-2"))

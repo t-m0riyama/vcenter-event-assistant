@@ -11,7 +11,8 @@ from vea_remote_log_collector.parser import records
 from vea_remote_log_collector.transport import RemoteFile, RemoteOutputLimitExceeded
 
 NOW = datetime.now(timezone.utc)
-SOURCE = SimpleNamespace(id="esxi-1", host="esxi.local", product="esxi")
+KINDS = ("vmkernel", "hostd", "vpxa")
+SOURCE = SimpleNamespace(id="esxi-1", host="esxi.local", product="esxi", kinds=KINDS)
 A = b"2026-10-02T01:00:00Z error A\n"
 B = b"2026-10-02T01:01:00Z info B\n"
 C = b"2026-10-02T01:02:00Z warning C\n"
@@ -37,9 +38,10 @@ class Reader:
 
 
 async def stream(reader, state=None, allowance=1024 * 1024, wire=None):
-    return await RemoteLogCollector()._stream(
+    rows, state, _ = await RemoteLogCollector()._stream(
         reader, SOURCE, "vmkernel", state, allowance, NOW, wire
     )
+    return rows, state
 
 
 def test_parser_preserves_multiline_and_partial_bytes():
@@ -196,10 +198,10 @@ async def test_failure_cancels_sibling_connections_and_returns_no_batch(monkeypa
     target_id = uuid4()
     sources = [
         SimpleNamespace(
-            id="good", host="esxi-good", product="esxi", vcenter_id=target_id
+            id="good", host="esxi-good", product="esxi", vcenter_id=target_id, kinds=KINDS
         ),
         SimpleNamespace(
-            id="bad", host="esxi-bad", product="esxi", vcenter_id=target_id
+            id="bad", host="esxi-bad", product="esxi", vcenter_id=target_id, kinds=KINDS
         ),
     ]
     monkeypatch.setattr(module, "sources_from_config", lambda _: sources)
@@ -258,7 +260,7 @@ async def test_collect_retries_changed_snapshot_without_duplicating_records(monk
     from vea_remote_log_collector.transport import LogFileChanged
 
     target_id = uuid4()
-    selected = SimpleNamespace(id="s", host="vc", product="vcenter", vcenter_id=target_id)
+    selected = SimpleNamespace(id="s", host="vc", product="vcenter", vcenter_id=target_id, kinds=("vpxd",))
     monkeypatch.setattr(module, "sources_from_config", lambda _: [selected])
 
     class RotatingReader(Reader):
@@ -297,7 +299,7 @@ async def test_snapshot_retry_stops_when_read_budget_is_exhausted(monkeypatch):
     from vea_remote_log_collector.transport import LogFileChanged
 
     target_id = uuid4()
-    selected = SimpleNamespace(id="s", host="vc", product="vcenter", vcenter_id=target_id)
+    selected = SimpleNamespace(id="s", host="vc", product="vcenter", vcenter_id=target_id, kinds=("vpxd",))
     monkeypatch.setattr(module, "sources_from_config", lambda _: [selected])
     monkeypatch.setattr(module, "MAX_READ_BYTES", len(A + B))
 

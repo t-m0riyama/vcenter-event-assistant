@@ -3,12 +3,14 @@
 import asyncio
 from contextlib import asynccontextmanager
 import gzip
+import json
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
-from vea_remote_log_collector import transport
+from vea_remote_log_collector import RemoteLogCollector, transport
 from vea_remote_log_collector.config import Source
 from vea_remote_log_collector.transport import RemoteOutputLimitExceeded, open_reader
 
@@ -211,3 +213,59 @@ async def test_server_cannot_require_ssh_transport_compression(tmp_path, monkeyp
         with pytest.raises(asyncssh.KeyExchangeFailed):
             async with open_reader(source):
                 pytest.fail("SSH transport compression must be disabled")
+
+
+async def test_host_without_an_optional_file_is_collected_with_the_others(tmp_path, monkeypatch, shell_env):
+    """fdm.log のあるホストと無いホストを、本物の SSH の接続で、同じ回に集める（Issue #569）。"""
+    line = "2026-12-01T01:0{}:00Z In(166) {}\n"
+    kinds = ("vmkernel", "hostd", "vpxa", "vobd", "fdm")
+    ports = {}
+
+    def serve(root):
+        async def run(process):
+            # 2 台とも同じパスを読むので、サーバーごとのフォルダに読み替える。
+            child = await asyncio.create_subprocess_shell(
+                process.command.replace("/var/run/log", str(root)), env=shell_env,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, stderr = await child.communicate()
+            process.stdout.write(stdout.replace(str(root).encode(), b"/var/run/log"))
+            process.stderr.write(stderr)
+            process.exit(child.returncode)
+
+        return run
+
+    def host(name, *existing):
+        root = tmp_path / name
+        root.mkdir()
+        for kind in existing:
+            (root / f"{kind}.log").write_text(line.format(0, kind) + line.format(1, "held"))
+        return ssh_source(root, monkeypatch, process_factory=serve(root))
+
+    async def resolve(name, port):
+        assert (name, port) in ports
+        return "127.0.0.1"
+
+    vcenter_id = uuid4()
+    async with host("with-ha", *kinds) as first, host("without-ha", *kinds[:-1]) as second:
+        monkeypatch.setattr(transport, "resolve_ssh_address", resolve)
+        sources = []
+        for name, source in (("with-ha", first), ("without-ha", second)):
+            ports[source.host, source.port] = name
+            sources.append({
+                **{key: getattr(source, key) for key in (
+                    "product", "host", "port", "username", "private_key_file", "known_hosts_file",
+                )},
+                "id": name, "vcenter_id": str(vcenter_id), "collect_vobd": True, "collect_fdm": True,
+            })
+        context = SimpleNamespace(
+            mock_mode=False, config={"sources": sources}, target=SimpleNamespace(id=vcenter_id), previous_cursor=None,
+        )
+        tested = await RemoteLogCollector().setup(context, "test_connection")
+        batch = await RemoteLogCollector().collect(context)
+    assert all(check.ok for check in tested.checks)
+    [warning] = tested.warnings
+    assert "fdm.log がありません" in warning
+    collected = sorted((row.source_id, row.message.split()[-1]) for row in batch.logs)
+    assert collected == sorted([("with-ha", kind) for kind in kinds] + [("without-ha", kind) for kind in kinds[:-1]])
+    assert json.loads(batch.next_cursor)["absent"] == ["without-ha:fdm"]

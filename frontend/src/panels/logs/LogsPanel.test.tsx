@@ -430,7 +430,15 @@ describe('LogsPanel', () => {
     fireEvent.click(summary)
     expect(details).toHaveAttribute('open')
     fireEvent.change(screen.getByLabelText('接続先ID'), { target: { value: 'esxi-1' } })
-    fireEvent.change(screen.getByLabelText('ログ種別'), { target: { value: 'hostd' } })
+    const kindSelect = screen.getByLabelText('ログ種別')
+    expect(within(kindSelect).getAllByRole('option').map((o) => o.textContent)).toEqual([
+      'すべて', 'vmkernel', 'hostd', 'vpxa', 'vobd', 'fdm', 'vpxd',
+    ])
+    for (const kind of ['vobd', 'fdm']) {
+      fireEvent.change(kindSelect, { target: { value: kind } })
+      await waitFor(() => expect(lastLogRequest().searchParams.get('log_kind')).toBe(kind))
+    }
+    fireEvent.change(kindSelect, { target: { value: 'hostd' } })
     // 選択肢は語で出し、値は英語のまま（Issue #550）
     const severitySelect = screen.getByLabelText('重大度')
     expect(within(severitySelect).getAllByRole('option').map((o) => [(o as HTMLOptionElement).value, o.textContent])).toEqual([
