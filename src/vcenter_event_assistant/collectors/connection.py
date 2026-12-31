@@ -180,6 +180,7 @@ class RequestDeadline:
     出入りで溜めてある接続を閉じ、次の要求で開き直させる（ログインは Cookie で続く。**実機では未確認**）。
     締め切りを過ぎた後の例外は、切られた接続の読み残しなど形がさまざまなので、``TimeoutError`` に揃える。
     ホスト名の問い合わせ（``getaddrinfo``）は途中で止められず、締め切りの外にある。
+    入れ子にせず、1 つの stub を 1 つのスレッドだけで使う。
     """
 
     def __init__(self, stub: Any, seconds: float) -> None:
@@ -240,7 +241,11 @@ class RequestDeadline:
                 if self._expired:
                     opened.close()
                     raise TimeoutError
-                self._opened.append(opened.dup())
+                try:
+                    self._opened.append(opened.dup())
+                except OSError:
+                    opened.close()
+                    raise
             return opened
         raise error
 

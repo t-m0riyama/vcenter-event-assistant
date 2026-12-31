@@ -180,7 +180,7 @@ async def test_sync_without_tail_reads_sends_the_same_requests_as_before(center,
     assert {value for name, value in vars(status).items() if name.startswith("state_pnic_")} == {None}
 
 
-async def test_a_tail_read_comes_after_every_other_read_and_changes_nothing_else(center, monkeypatch):
+async def test_a_tail_read_comes_after_every_other_read_and_changes_nothing_else(center, monkeypatch, caplog):
     fixed_clock(monkeypatch)
     allowed: list[float] = []
     deadline = inventory.RequestDeadline
@@ -200,6 +200,7 @@ async def test_a_tail_read_comes_after_every_other_read_and_changes_nothing_else
     assert vcenter.names() == [*REQUESTS_BEFORE[:-2], f"RetrievePropertiesEx {PATH}", *REQUESTS_BEFORE[-2:]]
     # 読み取りの全体の上限は 0.1T（T は 300 秒）、切断の全体の上限は 5 秒。元の時間切れの設定は変えない。
     assert allowed == [30.0, 5.0] and set(vcenter.dropped) == {300}
+    assert "disconnect" not in caplog.text
     status = (await stored(center)).status
     assert status.state_pnic_object_count == 2 and status.state_pnic_last_error is None
 
@@ -372,6 +373,54 @@ async def test_mock_mode_saves_the_mock_of_a_tail_read(center, monkeypatch):
     await sync(monkeypatch, None, TAIL, mock_mode=True)
     status = (await stored(center)).status
     assert status.state_pnic_object_count == 1 and status.state_pnic_last_error is None
+
+
+def raise_after_the_deadline(fault: Exception, deadline: float) -> None:
+    for _ in range(6000):
+        if inventory.monotonic() > deadline:
+            raise fault
+        Event().wait(0.01)
+
+
+def raise_in_a_cleanup_cut_by_the_deadline(fault: Exception, deadline: float) -> None:
+    try:
+        raise fault
+    finally:
+        raise TimeoutError
+
+
+def raise_at_once(fault: Exception, deadline: float) -> None:
+    raise fault
+
+
+@pytest.mark.parametrize(
+    "fail", [raise_at_once, raise_after_the_deadline, raise_in_a_cleanup_cut_by_the_deadline],
+    ids=lambda fail: fail.__name__)
+async def test_logs_name_the_fault_but_never_its_contents(center, monkeypatch, caplog, fail):
+    """fault の本文・対象・権限の名前は、ホスト名や moid を含むので、型の名前だけを残す。"""
+    fault = vim.fault.NoPermission(
+        msg="secret-message", object=vim.HostSystem("host-77", None), privilegeId="Secret.Privilege")
+    monkeypatch.setattr(inventory, "_TAIL_READ_FRACTION", 0.001)
+    caplog.set_level("DEBUG")
+    await sync(monkeypatch, FakeVCenter(), replace(TAIL, read=lambda *args: fail(fault, args[-1])))
+    assert "vim.fault.NoPermission" in caplog.text
+    for secret in ("secret-message", "host-77", "Secret.Privilege"):
+        assert secret not in caplog.text
+    recorded = "vim.fault.NoPermission" if fail is raise_at_once else "TailTimeout"
+    assert (await stored(center)).status.state_pnic_last_error == f"{recorded}: collector execution failed"
+
+
+async def test_the_wait_for_the_disconnect_does_not_hold_the_vcenter_lock(center, monkeypatch):
+    """ロックを持ったまま待つと、ストレージのジョブの保存（``save_under_lock``）がその分だけ遅れる。"""
+    held, wait = [], inventory._wait_for_disconnect
+
+    async def spy(future: Any) -> None:
+        held.append(inventory._locks[center.id].locked())
+        await wait(future)
+
+    monkeypatch.setattr(inventory, "_wait_for_disconnect", spy)
+    await sync(monkeypatch, FakeVCenter(), TAIL)
+    assert held == [False]
 
 
 async def test_an_aborted_tail_read_does_not_skip_the_next_one(center, monkeypatch):
@@ -575,6 +624,17 @@ def test_connections_kept_from_before_are_not_used_under_the_deadline():
     kept.close.assert_called_once_with()
 
 
+def test_a_connection_that_cannot_be_copied_is_closed(monkeypatch):
+    opened = Mock()
+    opened.dup.side_effect = OSError("too many open files")
+    monkeypatch.setattr(socket, "create_connection", lambda *args: opened)
+    vcenter = FakeVCenter()
+    vcenter.wire = True
+    with pytest.raises(OSError, match="too many open files"), RequestDeadline(vcenter, 60):
+        vim.ServiceInstance("ServiceInstance", vcenter).CurrentTime()
+    opened.close.assert_called_once_with()
+
+
 def test_errors_before_the_deadline_are_left_as_they_are():
     with pytest.raises(KeyError), RequestDeadline(FakeVCenter(), 60):
         raise KeyError
@@ -583,7 +643,7 @@ def test_errors_before_the_deadline_are_left_as_they_are():
 @pytest.mark.needs_loopback
 @pytest.mark.parametrize("phase", ["tail-read", "disconnect"])
 @pytest.mark.parametrize("receiver", ["http:dribble-body", "https:dribble-body"], indirect=True)
-async def test_slow_answers_never_cost_another_vcenter_its_records(center, monkeypatch, receiver, phase):
+async def test_slow_answers_never_cost_another_vcenter_its_records(center, monkeypatch, caplog, receiver, phase):
     """遅く届き続ける応答でもスレッドが残らず、同じ回の別の vCenter も、次の回も、状態を失わない。"""
     async with session_scope() as session:
         others = [VCenter(name=f"vd-{i}", host="vc.example", username="u", password="p") for i in (1, 2)]
@@ -610,4 +670,8 @@ async def test_slow_answers_never_cost_another_vcenter_its_records(center, monke
             assert status.state_pnic_last_error == (
                 "TailTimeout: collector execution failed" if phase == "tail-read" else None)
     await join_reader()
+    # pyVim の Disconnect は中の例外を捨てるので、切れたログアウトは警告で分かるようにする。
+    for row in (center, *others):
+        assert caplog.text.count(
+            f"inventory disconnect timed out vcenter_id={row.id} limit_seconds=1.5") == 2
     assert not any(future.thread.is_alive() for future in inventory._reads.values())

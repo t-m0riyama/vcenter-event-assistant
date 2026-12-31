@@ -265,6 +265,7 @@ def read_vcenter_inventory(
             after_relations(observation, observed_at, content)
         return observation
     finally:
+        disconnect_started = monotonic()
         try:
             with (
                 nullcontext()
@@ -278,6 +279,17 @@ def read_vcenter_inventory(
                 vcenter.id,
                 _safe_error(exc),
             )
+        else:
+            # pyVim の Disconnect は中の例外を捨てるので、ログアウトが切れたことは経過で見分ける。
+            if (
+                disconnect_seconds is not None
+                and monotonic() - disconnect_started >= disconnect_seconds
+            ):
+                logger.warning(
+                    "inventory disconnect timed out vcenter_id=%s limit_seconds=%.1f",
+                    vcenter.id,
+                    disconnect_seconds,
+                )
 
 
 async def persist_inventory(
@@ -741,7 +753,13 @@ async def _read_with_timeout(
                     with RequestDeadline(content.propertyCollector._stub, limit - tail_started):
                         result = tail.spec.read(content, observation, hosts, limit)
                 except TimeoutError as exc:
-                    logger.info("inventory tail read timed out read=%s", tail.prefix, exc_info=True)
+                    # fault の本文はホスト名や moid を含むので、もとの例外も型の名前だけを残す。
+                    logger.info(
+                        "inventory tail read timed out vcenter_id=%s read=%s error=%s",
+                        vcenter.id,
+                        tail.prefix,
+                        type(exc.__cause__ or exc.__context__ or exc).__name__,
+                    )
                     known = isinstance(exc, tail.spec.timeout_error)
                     tail.future.set_exception(exc if known else tail.spec.timeout_error())
                 except Exception as exc:
@@ -1275,11 +1293,13 @@ async def _sync_enabled_vcenters(settings: Settings) -> None:
                 # 最後の読み取りは、ほかの保存がすべて終わってから待つ。
                 for tail in tails:
                     await _save_tail(settings, vcenter, observation, tail, expires)
-                if tails and future is not None:
-                    await _wait_for_disconnect(future)
             finally:
                 if future is not None and not future.thread.is_alive():
                     _reads.pop(vcenter.id, None)
+        # ロックの外で待つ。持ったままだと、ストレージのジョブの保存がその分だけ遅れる。同期のジョブは
+        # 重ねて動かない（max_instances=1）ので、待つ間に同じ vCenter の次の読み取りは始まらない。
+        if tails and future is not None:
+            await _wait_for_disconnect(future)
 
 
 async def purge_old_inventory(session: AsyncSession, *, settings: Settings) -> None:
