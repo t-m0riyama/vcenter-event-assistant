@@ -136,6 +136,15 @@ const inventoryVCenterStatusSchema = z.object({
   state_last_warning: z.string().nullable().optional(),
   state_last_warning_at: observationSchema.optional(),
   state_object_count: countSchema.nullable().optional(),
+  // 物理 NIC のリンクの読み取り（Issue #567）。項目の無い古い応答も読む。
+  state_pnic_first_success_at: observationSchema.optional(),
+  state_pnic_last_started_at: observationSchema.optional(),
+  state_pnic_last_success_at: observationSchema.optional(),
+  state_pnic_last_failure_at: observationSchema.optional(),
+  state_pnic_last_error: z.string().nullable().optional(),
+  state_pnic_last_warning: z.string().nullable().optional(),
+  state_pnic_last_warning_at: observationSchema.optional(),
+  state_pnic_object_count: countSchema.nullable().optional(),
   // マウントの記録と、データストアと LUN の対応の記録（Issue #562）。項目の無い古い応答も読む。
   mount_first_success_at: observationSchema.optional(),
   mount_last_started_at: observationSchema.optional(),
@@ -160,6 +169,8 @@ export const inventoryStatusResponseSchema = z.object({
   config_enabled: z.boolean(),
   // 無い応答（古いサーバー）では、状態の読み取りの表示を出さない。
   state_enabled: z.boolean().optional(),
+  // 無い応答（古いサーバー）では、物理 NIC の読み取りの表示を出さない（Issue #567）。
+  pnic_enabled: z.boolean().optional(),
   // 無い応答（古いサーバー）では、マウントと対応の記録の表示を出さない（Issue #562）。
   mount_enabled: z.boolean().optional(),
   mapping_enabled: z.boolean().optional(),

@@ -476,7 +476,10 @@ def mock_entity_states(
 
 
 def mock_host_pnics(observation: InventoryObservation) -> PnicRead:
-    """ホストごとに、10 Gbps でつながった NIC と、使っていない NIC を 1 つずつ（Issue #567）。時刻で変えない。"""
+    """ホストごとに、10 Gbps でつながった NIC と、使っていない NIC を 1 つずつ（Issue #567）。時刻で変えない。
+
+    最後のホストは、1 つ目が最大より遅く、手で半二重に決めた NIC を 1 つ持つ（画面の印の例）。
+    """
     now = utcnow()
     common: dict[str, Value] = {"configured_speed_mb": None, "configured_duplex": None, "max_speed_mb": 10_000}
     nics: dict[str, dict[str, Value]] = {
@@ -484,7 +487,12 @@ def mock_host_pnics(observation: InventoryObservation) -> PnicRead:
         "vmnic1": {"link": "down", "speed_mb": None, "duplex": None, **common},
     }
     hosts = [moid for moid, item in observation.objects.items() if item.entity_type == "HostSystem"]
-    return PnicRead(now, now, {moid: nics for moid in hosts})
+    slow: dict[str, dict[str, Value]] = {
+        **nics,
+        "vmnic0": {**nics["vmnic0"], "speed_mb": 1_000},
+        "vmnic2": {**nics["vmnic0"], "speed_mb": 100, "duplex": False, "configured_speed_mb": 100, "configured_duplex": False},
+    }
+    return PnicRead(now, now, {moid: slow if moid == hosts[-1] else nics for moid in hosts})
 
 
 def mock_storage_mounts(now: datetime, *, vcenter_name: str = "") -> StorageMountRead:

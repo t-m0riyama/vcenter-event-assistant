@@ -258,9 +258,9 @@ describe('EntityDetailPanel', () => {
     expect(count('/api/alarms/history')).toBe(2)
     // 見出しも 1 回だけ読み直す（消えた・戻ったを関係の区画に渡すため）
     expect(count('/api/entities/summary')).toBe(2)
-    // 現在の状態の区画（ホスト）は 5 本ずつ（今の値・センサー・ハードウェア・ライセンスの 4 本と変化の 1 本）
-    await waitFor(() => expect(count('/api/inventory/entity-states')).toBe(8))
-    expect(count('/api/inventory/entity-state-changes')).toBe(2)
+    // 現在の状態の区画（ホスト）は 7 本ずつ（今の値・センサー・ハードウェア・ライセンス・物理 NIC の 5 本と、変化・物理 NIC の変化の 2 本）
+    await waitFor(() => expect(count('/api/inventory/entity-states')).toBe(10))
+    expect(count('/api/inventory/entity-state-changes')).toBe(4)
     // 要求の期間が、見えるようになった時刻まで進んでいる（見出しの「対象の期間」と同じ窓）
     expect(lastWindow('/api/alarms/history')).toEqual({
       from: new Date(shownAt - 6 * 3_600_000).toISOString(), to: new Date(shownAt).toISOString(),
@@ -293,8 +293,8 @@ describe('EntityDetailPanel', () => {
     expect(count('/api/alarms/active')).toBe(2)
     expect(count('/api/alarms/history')).toBe(2)
     expect(count('/api/entities/summary')).toBe(2)
-    expect(count('/api/inventory/entity-states')).toBe(8)
-    expect(count('/api/inventory/entity-state-changes')).toBe(2)
+    expect(count('/api/inventory/entity-states')).toBe(10)
+    expect(count('/api/inventory/entity-state-changes')).toBe(4)
     expect(lastWindow('/api/alarms/history').to).toBe(new Date(shownAt).toISOString())
     vi.useRealTimers()
   })
@@ -673,8 +673,8 @@ describe('EntityDetailPanel', () => {
       expect(await screen.findByText(/^前回の値（今回は読めませんでした。/)).toBeInTheDocument()
       await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
       expect(count('/api/entities/summary')).toBe(1)
-      expect(count('/api/inventory/entity-states')).toBe(4)
-      expect(count('/api/inventory/entity-state-changes')).toBe(1)
+      expect(count('/api/inventory/entity-states')).toBe(5)
+      expect(count('/api/inventory/entity-state-changes')).toBe(2)
 
       carried = false
       await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000) })
@@ -686,8 +686,8 @@ describe('EntityDetailPanel', () => {
       expect(screen.queryByText(/現在の状態を読み込み中/)).not.toBeInTheDocument()
       // 見出しの読み直しで区画を作り直さない（状態の区画は自分の読み直しの 1 回だけ）
       expect(count('/api/entities/summary')).toBe(2)
-      expect(count('/api/inventory/entity-states')).toBe(8)
-      expect(count('/api/inventory/entity-state-changes')).toBe(2)
+      expect(count('/api/inventory/entity-states')).toBe(10)
+      expect(count('/api/inventory/entity-state-changes')).toBe(4)
     })
 
     it('開いている間に対象が消えたら、現在の状態の区画は 1 行の注記に切り替わり、その後は状態を読まない', async () => {
@@ -708,16 +708,16 @@ describe('EntityDetailPanel', () => {
       setHash(`#/entity/${VC}/host-10?range=6h`)
       renderPanel({ sections: ENTITY_SECTIONS.filter((s) => s.id === 'states') })
       await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
-      expect(count('/api/inventory/entity-states')).toBe(4)
-      expect(count('/api/inventory/entity-state-changes')).toBe(1)
+      expect(count('/api/inventory/entity-states')).toBe(5)
+      expect(count('/api/inventory/entity-state-changes')).toBe(2)
 
       await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000) })
       expect(await screen.findByText(REMOVED_STATES_NOTE)).toBeInTheDocument()
       // 同じ自動更新で区画も並んで読み直す。見出しが消えたと知らせた後は読まない
       const states = count('/api/inventory/entity-states')
       const changes = count('/api/inventory/entity-state-changes')
-      expect(states).toBe(8)
-      expect(changes).toBe(2)
+      expect(states).toBe(10)
+      expect(changes).toBe(4)
       await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000) })
       expect(count('/api/entities/summary')).toBe(3)
       expect(count('/api/inventory/entity-states')).toBe(states)

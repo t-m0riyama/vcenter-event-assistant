@@ -703,7 +703,7 @@ vCenter を順に収集するため、1 回のジョブの読み取り待ち時�
     read1 license property_evaluation true=0 false=2 other_types=-
     ```
 - `INVENTORY_STATE_SNAPSHOT_AGE_DAYS`（既定 7、最小 1）は、要注意の VM の一覧（`GET /api/inventory/attention/vms` の `snapshot_old`）で、最も古いスナップショットがこの日数より前に作られた VM を拾う日数。既定はイベントの保持日数の既定と同じで、作成のイベントが消えた後も残っているスナップショットを見つけるためのもの。判定は API の要求のたびに行い、記録の内容は変えない。
-- **物理 NIC のリンクの状態と速度（Issue #567。既定で無効。実機では未確認）:** 接続中のホストの物理 NIC ごとに、リンクの有無・速度・二重を読み、`host.pnic` に記録する。どれかが変わると、前後の値を持つ変化の行を 1 行作る。手で決めた速度と最大の速度は、今の値だけを毎回新しくする。読めるのは `GET /api/inventory/entity-states`・`entity-state-changes` に `key=host.pnic` を渡したときだけで、画面にはまだ出ない。
+- **物理 NIC のリンクの状態と速度（Issue #567。既定で無効。実機では未確認）:** 接続中のホストの物理 NIC ごとに、リンクの有無・速度・二重を読み、`host.pnic` に記録する。どれかが変わると、前後の値を持つ変化の行を 1 行作る。手で決めた速度と最大の速度は、今の値だけを毎回新しくする。読めるのは `GET /api/inventory/entity-states`・`entity-state-changes` に `key=host.pnic` を渡したときだけである。画面では、対象の詳細（ホスト）の [物理 NIC のリンク](../userguide/entity-detail.md#物理-nic-のリンク) と、**設定 → vCenter** の「物理 NIC の読み取り」に出る。
   - `INVENTORY_STATE_PNIC_ENABLED`（既定 `false`）を `true` にして再起動すると読む。`SCHEDULER_ENABLED`・`INVENTORY_SYNC_ENABLED`・`INVENTORY_STATE_ENABLED` も必要。`false` に戻すと要求を送らず、記録した値は残す。
   - **実機で確かめていないので、値が正しいとは限らない。** 速度の値が無い NIC をリンクなしと読むのは推測である。有効にしたら、vSphere Client の表示と見比べる。
   - **ほかの記録には影響しない。** 同期の一番最後に、別の要求で読んで別に保存する。どう失敗しても、その回の VM・ホスト・データストアの状態、センサー、証明書、ライセンス、時刻、構成の記録とその成否は変わらない。例外は次の回で、vCenter のホスト名の問い合わせ（DNS）が返らないと、読み取りを上限で止められず、次の回の収集が「前回の読み取りがまだ実行中です。」で失敗することがある。使うのはほかの読み取りが使い残した時間だけで、上限は `INVENTORY_SYNC_TIMEOUT_SECONDS` の 1 割（既定 30 秒）。その分、同期は長くなりうる。
