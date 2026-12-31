@@ -873,10 +873,11 @@ async def _read_with_timeout(
                 config_future.set_result(config)
 
         # 切断が返らずにスレッドが残ると、次の回か、同じ回の別の vCenter の読み取りの枠が足りなくなる。
-        # 上限を付けると接続を開き直すので、読むものが無い回には付けない。
+        # 上限を付けると接続を開き直すので、読むものが無い回には付けない。関係の読み取りが失敗した回は、読むかが
+        # 決まっていないので付ける。
         disconnect_limit: dict[str, Any] = (
             {"disconnect_limit": lambda: min(_TAIL_DISCONNECT_SECONDS, timeout * _TAIL_DISCONNECT_FRACTION)
-             if wanted_tails else None}
+             if wanted_tails or not relation_future.done() else None}
             if tails
             else {}
         )

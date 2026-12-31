@@ -383,6 +383,17 @@ async def test_a_relation_failure_is_recorded_only_where_asked(center, monkeypat
     assert status.last_error and status.state_pnic_last_error is None and status.state_pnic_last_failure_at is None
 
 
+async def test_the_disconnect_is_limited_even_after_a_relation_failure(center, monkeypatch):
+    """読むかが決まる前に失敗した回も、遅い切断でスレッドを残さない。"""
+    allowed: list[float] = []
+    deadline = inventory.RequestDeadline
+    monkeypatch.setattr(inventory, "RequestDeadline", lambda stub, seconds: (
+        allowed.append(seconds), deadline(stub, seconds))[1])
+    monkeypatch.setattr(inventory, "read_inventory", failing(KeyError("x")))
+    await sync(monkeypatch, FakeVCenter(), TAIL)
+    assert allowed == [5.0]
+
+
 async def test_a_failure_returned_by_the_save_keeps_what_was_saved(center, monkeypatch):
     async def persist(*args: Any) -> Exception:
         await save_hosts(*args)
