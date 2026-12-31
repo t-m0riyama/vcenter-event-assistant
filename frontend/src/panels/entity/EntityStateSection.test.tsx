@@ -61,6 +61,10 @@ function route(responses: Responses = {}) {
       if (value instanceof Error) throw value
       return value
     }
+    // 物理 NIC のリンク（既定で無効）は EntityPnicSection.test.tsx で確かめる
+    if (p.get('key') === 'host.pnic') {
+      return { ...recording({ status: 'disabled', first_success_at: null, last_success_at: null }), target, recorded_since: null, items: [], total: 0, next_cursor: null }
+    }
     if (url.pathname === '/api/inventory/entity-state-changes') return pick(responses.changes ?? changes())
     if (p.get('key') === 'host.sensor') return pick(responses.sensor ?? { ...recording(), target, items: [] })
     if (p.get('key') === 'host.hardware_status') return pick(responses.hardware ?? { ...recording(), target, items: [] })
@@ -94,11 +98,11 @@ beforeEach(() => {
 })
 afterEach(() => vi.useRealTimers())
 
-it('reads the host state with 5 requests: the plain keys, the changes of the period, the sensors, the hardware and the assigned license', async () => {
+it('reads the host state with 7 requests: the plain keys, the changes of the period, the sensors, the hardware, the assigned license, and the links of the NICs with their changes', async () => {
   route()
   renderSection()
   await screen.findByRole('rowheader', { name: 'ホストの起動時刻' })
-  await waitFor(() => expect(calls()).toHaveLength(5))
+  await waitFor(() => expect(calls()).toHaveLength(7))
   const queries = calls().map(query)
   expect(queries).toContainEqual({ vcenter_id: VC, entity_moid: 'host-10' })
   expect(queries).toContainEqual({ vcenter_id: VC, entity_moid: 'host-10', from: PERIOD.from, to: PERIOD.to })
@@ -204,7 +208,7 @@ it('says the sensors have no record without guessing a reason, and lists the sen
   })
   renderSection()
   expect(await screen.findByText('センサーの記録はありません。')).toBeInTheDocument()
-  expect(screen.queryByText(/物理|仮想/)).not.toBeInTheDocument()
+  expect(screen.queryByText(/物理(?! NIC)|仮想/)).not.toBeInTheDocument()
   expect(screen.getByText('ハードウェアの状態: 2 件（正常 1・異常 1）')).toBeInTheDocument()
   const abnormal = screen.getByRole('table', { name: '正常でないハードウェアの状態' })
   expect(within(abnormal).getByText('DIMM 1')).toBeInTheDocument()
@@ -226,7 +230,7 @@ it('does not read the license and points to the overview when the table turns it
   route()
   renderSection({ reads: { ...ENTITY_STATE_READS.host, assignedLicense: false } })
   await screen.findByRole('rowheader', { name: 'ホストの起動時刻' })
-  await waitFor(() => expect(calls()).toHaveLength(4))
+  await waitFor(() => expect(calls()).toHaveLength(6))
   expect(calls().some((p) => p.includes('vcenter.license'))).toBe(false)
   expect(screen.getByText(LICENSE_ELSEWHERE_NOTE)).toBeInTheDocument()
 })
@@ -242,13 +246,13 @@ it('reads each request once when the detail tab comes back with an advanced peri
   route()
   const { update } = renderSection()
   await screen.findByRole('rowheader', { name: 'ホストの起動時刻' })
-  await waitFor(() => expect(calls()).toHaveLength(5))
+  await waitFor(() => expect(calls()).toHaveLength(7))
   update({ active: false })
   update({ active: true, period: { from: '2026-12-09T00:10:00.000Z', to: '2026-12-09T06:10:00.000Z' }, refreshRevision: 1 })
-  await waitFor(() => expect(calls()).toHaveLength(10))
+  await waitFor(() => expect(calls()).toHaveLength(14))
   await act(async () => { await new Promise((r) => setTimeout(r, 50)) })
-  expect(calls()).toHaveLength(10)
-  expect(calls().slice(5).map(query)).toContainEqual({ vcenter_id: VC, entity_moid: 'host-10', from: '2026-12-09T00:10:00.000Z', to: '2026-12-09T06:10:00.000Z' })
+  expect(calls()).toHaveLength(14)
+  expect(calls().slice(7).map(query)).toContainEqual({ vcenter_id: VC, entity_moid: 'host-10', from: '2026-12-09T00:10:00.000Z', to: '2026-12-09T06:10:00.000Z' })
 })
 
 it('does not request anything while the detail tab is hidden', () => {
@@ -310,7 +314,7 @@ describe('carried-over sensors and hardware (Codex review of PR #641)', () => {
 
 describe('review fixes (PR G)', () => {
   const NEXT = { from: '2026-12-09T00:05:00.000Z', to: '2026-12-09T06:05:00.000Z' }
-  const changePaths = () => calls().filter((p) => p.startsWith('/api/inventory/entity-state-changes'))
+  const changePaths = () => calls().filter((p) => p.startsWith('/api/inventory/entity-state-changes') && !p.includes('key=host.pnic'))
 
   /** 2 本目以降の変化の要求を ``second`` で返す（保留・失敗を作る）。 */
   function routeChanges(first: unknown, second: () => Promise<unknown>) {
@@ -318,7 +322,7 @@ describe('review fixes (PR G)', () => {
     const base = vi.mocked(apiGet).getMockImplementation()!
     let n = 0
     vi.mocked(apiGet).mockImplementation(async (path: string, ...rest: unknown[]) => {
-      if (String(path).startsWith('/api/inventory/entity-state-changes') && n++ > 0) return second()
+      if (String(path).startsWith('/api/inventory/entity-state-changes') && !String(path).includes('key=host.pnic') && n++ > 0) return second()
       return (base as (p: string, ...r: unknown[]) => Promise<unknown>)(path, ...rest)
     })
   }

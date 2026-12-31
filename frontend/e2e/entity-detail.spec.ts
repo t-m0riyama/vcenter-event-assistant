@@ -61,11 +61,17 @@ async function mockApis(page: Page) {
     const key = params.get('key')
     const items = key === 'host.sensor' ? hostSensors
       : key === 'host.hardware_status' ? []
+        : key === 'host.pnic' ? hostPnics
         : key === 'vcenter.license' ? (params.get('element') === 'host-10' ? [hostLicense] : [])
           : params.get('entity_moid') === 'host-10' ? hostStates : []
-    return route.fulfill({ json: { ...stateRecording, target: { moid: params.get('entity_moid'), entity_type: 'HostSystem', name: 'esx-01' }, items } })
+    return route.fulfill({ json: { ...(key === 'host.pnic' ? pnicRecording : stateRecording), target: { moid: params.get('entity_moid'), entity_type: 'HostSystem', name: 'esx-01' }, items } })
   })
-  await page.route('**/api/inventory/entity-state-changes?*', (route) => route.fulfill({ json: {
+  await page.route('**/api/inventory/entity-state-changes?*', (route) => (new URL(route.request().url()).searchParams.get('key') === 'host.pnic'
+    ? route.fulfill({ json: {
+      ...pnicRecording, target: { moid: 'host-10', entity_type: 'HostSystem', name: 'esx-01' }, recorded_since: pnicRecording.first_success_at,
+      items: hostPnicChanges, total: hostPnicChanges.length, next_cursor: null,
+    } })
+    : route.fulfill({ json: {
     ...stateRecording, target: { moid: 'host-10', entity_type: 'HostSystem', name: 'esx-01' }, recorded_since: '2026-12-01T00:00:00Z',
     items: [{
       id: 1, vcenter_id: VC, entity_moid: 'host-10', entity_type: 'HostSystem', entity_name: 'esx-01',
@@ -74,7 +80,7 @@ async function mockApis(page: Page) {
       occurred_at: '2026-12-09T01:00:00Z', changed_after: '2026-12-09T00:55:00Z', observed_at: '2026-12-09T01:05:00Z',
     }],
     total: 1, next_cursor: null,
-  } }))
+  } })))
 }
 
 const stateRecording = {
@@ -93,6 +99,17 @@ const hostSensors = [
   stateItem('host.sensor', 'センサー', { name: 'Fan 1', type: 'fan', health: 'green' }, { element: 'fan-1' }),
   stateItem('host.sensor', 'センサー', { name: 'PSU 2', type: 'power', health: 'red' }, { element: 'psu-2' }),
 ]
+// 物理 NIC のリンク（Issue #567）。成否の記録がほかのキーと別で、既定では無効
+const pnicLink = { link: 'up', speed_mb: 10_000, duplex: true, configured_speed_mb: null, configured_duplex: null, max_speed_mb: 10_000 }
+const pnicDisabled = { ...stateRecording, status: 'disabled', first_success_at: null, last_started_at: null, last_success_at: null }
+let pnicRecording: Record<string, unknown> = pnicDisabled
+let hostPnics: unknown[] = []
+let hostPnicChanges: unknown[] = []
+test.beforeEach(() => {
+  pnicRecording = pnicDisabled
+  hostPnics = []
+  hostPnicChanges = []
+})
 const hostLicense = stateItem('vcenter.license', 'ライセンス', {
   license_name: 'vSphere 8 Enterprise Plus', edition_key: 'esx.enterprisePlus.cpuPackage', evaluation: false, target: 'host',
   entity_name: 'esx-01', expires_at: null, expiration: 'none',
@@ -590,10 +607,10 @@ test('関係とインシデントの区画: 関係する対象から別の対象
   await expect(incidents.getByRole('row', { name: /esx-01 の切断/ })).toContainText('イベント 2・通知 1')
   const facts = page.getByRole('group', { name: '対象の情報' })
   await expect(facts.getByText('紐付くインシデント').locator('xpath=following-sibling::dd')).toHaveText('1 件')
-  // 区画の初回の要求: 見出し 1・アラーム 3・イベント 2・メトリクス 9・関係 1・インシデント 1・現在の状態 5
-  await expect.poll(() => sectionRequests.length).toBe(22)
+  // 区画の初回の要求: 見出し 1・アラーム 3・イベント 2・メトリクス 9・関係 1・インシデント 1・現在の状態 7（物理 NIC の今の値と変化を含む）
+  await expect.poll(() => sectionRequests.length).toBe(24)
   await page.waitForTimeout(500)
-  expect(sectionRequests).toHaveLength(22)
+  expect(sectionRequests).toHaveLength(24)
   const impact = sectionRequests.find((u) => u.pathname === '/api/inventory/impact')!
   expect(Object.fromEntries(impact.searchParams)).toEqual({ vcenter_id: VC, entity_moid: 'host-10' })
 
@@ -630,6 +647,42 @@ test('現在の状態の区画: ホストの今の値・持ち越し・センサ
   await expect(sensors.getByRole('table', { name: '正常でないセンサー' }).getByRole('row', { name: /PSU 2/ })).toBeVisible()
   await expect(states.getByRole('region', { name: 'ハードウェアの状態' })).toContainText('ハードウェアの状態の記録はありません。')
   await expect(states.getByRole('region', { name: '期間の状態の変化' })).toContainText('ホストの再起動（ホストの時計で')
+  // 物理 NIC のリンクの記録は既定で無効。無効とだけ出し、変化の欄は出さない
+  await expect(states).toContainText('物理 NIC のリンクの記録は無効です（INVENTORY_STATE_PNIC_ENABLED）。')
+  await expect(states.getByRole('region', { name: '期間の物理 NIC のリンクの変化' })).toHaveCount(0)
+})
+
+test('物理 NIC のリンク: 速度の低下と変化を文字で出し、NIC が多く装置名が長くても、狭い画面でこの区画が横にはみ出さない', async ({ page }) => {
+  const longName = `vmnic-${'long-device-name'.repeat(7)}`
+  pnicRecording = stateRecording
+  hostPnics = [...Array.from({ length: 16 }, (_, i) => `vmnic${i}`), longName].map((element, i) =>
+    stateItem('host.pnic', '物理 NIC のリンク', i === 1 ? { ...pnicLink, speed_mb: 1000 }
+      : i === 2 ? { ...pnicLink, speed_mb: 100, duplex: false, configured_speed_mb: 100, configured_duplex: false }
+        : pnicLink, { element }))
+  hostPnicChanges = [{
+    id: 9, vcenter_id: VC, entity_moid: 'host-10', entity_type: 'HostSystem', entity_name: 'esx-01',
+    key: 'host.pnic', key_label: '物理 NIC のリンク', element: 'vmnic1', kind: 'change',
+    old_value: pnicLink, new_value: { ...pnicLink, speed_mb: 1000 }, truncated: false,
+    occurred_at: null, changed_after: '2026-12-09T00:55:00Z', observed_at: '2026-12-09T01:05:00Z',
+  }]
+  await mockApis(page)
+  await mockMetrics(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(`/${ENTITY_HASH}?range=6h`)
+  const table = page.getByRole('table', { name: '物理 NIC のリンク' })
+  await expect(table.getByRole('row')).toHaveCount(18)
+  await expect(table.getByRole('row', { name: /^vmnic1 / })).toContainText('最大より低速1 Gbps・全二重')
+  await expect(page.getByRole('region', { name: '期間の物理 NIC のリンクの変化' })).toContainText('（vmnic1）: 10 Gbps・全二重 → 1 Gbps・全二重')
+  // ほかの区画を外して、この区画だけの幅を見る
+  await page.addStyleTag({ content: '.entity-detail__section:not(:has(.entity-states)) { display: none }' })
+  // 表は枠の中で横に動かし、区画を押し広げない（ページの余白に収まる分は、ページの幅に出ない）
+  const frame = (await table.locator('..').boundingBox())!
+  const states = (await page.locator('.entity-states').boundingBox())!
+  expect(frame.x + frame.width).toBeLessThanOrEqual(states.x + states.width)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0)
+  // 長い装置名があっても、今のリンクは表を横に動かさずに読める
+  const link = (await table.getByRole('row', { name: /^vmnic1 / }).getByRole('cell').first().boundingBox())!
+  expect(link.x + link.width).toBeLessThanOrEqual(frame.x + frame.width)
 })
 
 test('読めない URL では問い合わせず、理由を出す', async ({ page }) => {

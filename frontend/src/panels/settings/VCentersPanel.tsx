@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { z } from 'zod'
 import { ApiError, apiDelete, apiGet, apiPatch, apiPost, formatValidationDetail, validationIssues } from '../../api'
 import { getInventoryStatus } from '../../api/inventory'
@@ -620,6 +620,15 @@ export function VCentersPanel({ onError, active = true }: { onError: (e: string 
                           timeZone={timeZone}
                         />
                       )}
+                      {inventory && inventory !== 'error' && inventory.pnic_enabled !== undefined && (
+                        <PnicReadStatus
+                          status={inventoryById.get(v.id)}
+                          collectionEnabled={inventory.pnic_enabled}
+                          stateEnabled={inventory.state_enabled ?? true}
+                          connectionEnabled={v.is_enabled}
+                          timeZone={timeZone}
+                        />
+                      )}
                       {inventory && inventory !== 'error' &&
                         (inventory.mount_enabled !== undefined || inventory.mapping_enabled !== undefined) && (
                         <StorageRecordStatus
@@ -766,6 +775,8 @@ function ConfigReadStatus({ status, collectionEnabled, connectionEnabled, timeZo
   )
 }
 
+const STATE_FLAGS = 'スケジューラ、関係の収集、または状態の読み取り'
+
 /** VM とホストの状態の読み取り（Issue #564）。対象ごとの状態は Issue #553 の詳細画面で出す。 */
 function StateReadStatus({ status, collectionEnabled, connectionEnabled, timeZone }: {
   status?: InventoryVCenterStatus
@@ -778,7 +789,7 @@ function StateReadStatus({ status, collectionEnabled, connectionEnabled, timeZon
     <ReadStatus
       label="状態の読み取り"
       className="vcenter-state-status"
-      flagsLabel="スケジューラ、関係の収集、または状態の読み取り"
+      flagsLabel={STATE_FLAGS}
       status={status}
       record={{
         success: status?.state_last_success_at ?? null,
@@ -791,6 +802,39 @@ function StateReadStatus({ status, collectionEnabled, connectionEnabled, timeZon
       connectionEnabled={connectionEnabled}
       timeZone={timeZone}
       extra={count != null ? <div>VM とホスト {count} 件</div> : null}
+    />
+  )
+}
+
+/** ホストの物理 NIC のリンクの読み取り（Issue #567。既定で無効）。成否は状態の読み取りと別に記録する。 */
+function PnicReadStatus({ status, collectionEnabled, stateEnabled, connectionEnabled, timeZone }: {
+  status?: InventoryVCenterStatus
+  collectionEnabled: boolean
+  stateEnabled: boolean
+  connectionEnabled: boolean
+  timeZone: string
+}) {
+  const count = status?.state_pnic_object_count
+  return (
+    <ReadStatus
+      label="物理 NIC の読み取り"
+      className="vcenter-pnic-status"
+      flagsLabel={STATE_FLAGS}
+      // 既定で無効なので、有効のときより行を高くしないよう、設定の名前だけにする
+      disabledSetting={stateEnabled ? 'INVENTORY_STATE_PNIC_ENABLED' : undefined}
+      briefWhenDisabled
+      status={status}
+      record={{
+        success: status?.state_pnic_last_success_at ?? null,
+        failure: status?.state_pnic_last_failure_at ?? null,
+        error: status?.state_pnic_last_error ?? null,
+        warning: status?.state_pnic_last_warning ?? null,
+        warningAt: status?.state_pnic_last_warning_at ?? null,
+      }}
+      collectionEnabled={collectionEnabled}
+      connectionEnabled={connectionEnabled}
+      timeZone={timeZone}
+      extra={count != null ? <div>物理 NIC {count} 件</div> : null}
     />
   )
 }
@@ -878,9 +922,14 @@ function StorageJobLine({ job, status, timeZone }: {
   )
 }
 
-/** 関係の収集の下に並べる読み取り（構成・状態・マウント・対応）の最後の成功・失敗・警告。 */
+/** 設定の名前。狭い欄では「_」の後で折り返す（語の途中で切らず、行の数も減らす）。 */
+function SettingName({ name }: { name: string }) {
+  return name.split(/(?<=_)/).map((part, i) => <Fragment key={part}>{i > 0 && <wbr />}{part}</Fragment>)
+}
+
+/** 関係の収集の下に並べる読み取り（構成・状態・物理 NIC）の最後の成功・失敗・警告。 */
 function ReadStatus({
-  label, className, flagsLabel, status, record, collectionEnabled, connectionEnabled, timeZone, extra,
+  label, className, flagsLabel, status, record, collectionEnabled, connectionEnabled, timeZone, extra, disabledSetting, briefWhenDisabled = false,
 }: {
   label: string
   className: string
@@ -897,11 +946,15 @@ function ReadStatus({
   connectionEnabled: boolean
   timeZone: string
   extra: ReactNode
+  /** 収集が無効のとき、``flagsLabel`` の文の代わりに出す設定の名前 */
+  disabledSetting?: string
+  /** 無効で一度も読めていなければ「最後の成功 未収集」を省く（既定で無効の読み取りで、一覧の行を高くしない） */
+  briefWhenDisabled?: boolean
 }) {
   const { success, failure, error, warning, warningAt } = record
   const enabled = status?.is_enabled ?? connectionEnabled
   const disabledReason = !enabled ? '接続が無効のため収集しません' : !collectionEnabled
-    ? `${flagsLabel}が無効のため収集しません`
+    ? disabledSetting ? <SettingName name={disabledSetting} /> : `${flagsLabel}が無効のため収集しません`
     : null
   const failureState = getCollectionFailureState(success, failure)
   const showTime = (at: string) => <time dateTime={at}>{formatIsoInTimeZone(at, timeZone)}</time>
@@ -911,7 +964,7 @@ function ReadStatus({
       <strong>{label}</strong>
       {disabledReason && <div>無効（{disabledReason}）</div>}
       {!disabledReason && failureState === 'current' && <CurrentCollectionFailure />}
-      <div>最後の成功 {success ? showTime(success) : '未収集'}</div>
+      {(success || !disabledReason || !briefWhenDisabled) && <div>最後の成功 {success ? showTime(success) : '未収集'}</div>}
       <CollectionFailure
         state={failureState}
         targetName={`${status?.vcenter_name ?? ''} の${label}`}
