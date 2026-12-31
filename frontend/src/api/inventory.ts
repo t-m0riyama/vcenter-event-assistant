@@ -81,14 +81,17 @@ export async function getEntityStates(query: {
   return entityStatesResponseSchema.parse(raw)
 }
 
-/** 期間に重なる状態の変化（新しい順に 200 件まで。続きは読まない）。 */
+/** 期間に重なる状態の変化（新しい順に 200 件まで。続きは読まない）。`key` を渡すとそのキーの変化だけ。 */
 export async function getEntityStateChanges(query: {
   vcenter_id: string
   entity_moid: string
   from: string
   to: string
+  key?: string
 }, signal?: AbortSignal): Promise<EntityStateChangesResponse> {
-  const raw = await apiGet<unknown>(`/api/inventory/entity-state-changes?${new URLSearchParams(query)}`, signal)
+  const params = new URLSearchParams()
+  for (const [name, value] of Object.entries(query)) if (value !== undefined) params.set(name, value)
+  const raw = await apiGet<unknown>(`/api/inventory/entity-state-changes?${params}`, signal)
   return entityStateChangesResponseSchema.parse(raw)
 }
 

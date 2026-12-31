@@ -5,6 +5,7 @@ import type { EntityStateChangesResponse, EntityStatesResponse } from '../../api
 import { ListState } from '../../components/ListState'
 import { formatIsoInTimeZone, parseApiUtcInstantMs } from '../../datetime/formatIsoInTimeZone'
 import { useTimeZone } from '../../datetime/useTimeZone'
+import { EntityPnicTable } from './EntityPnicTable'
 import type { EntitySectionProps } from './entitySections'
 import {
   carriedOverElementsNote,
@@ -20,6 +21,8 @@ import {
   healthOf,
   LICENSE_ELSEWHERE_NOTE,
   NOT_RECORDED_CHANGES_NOTE,
+  PNIC_NOT_RECORDED_CHANGES_NOTE,
+  pnicChangesGap,
   recordingNotice,
   REMOVED_STATES_NOTE,
   stateBadge,
@@ -54,6 +57,7 @@ function StateValue({ item, timeZone, nowMs }: { item: Pick<StateItem, 'key' | '
  *   センサーとハードウェアの状態（``key`` を付けて別に読む）と、割り当てたライセンスも読む（読み方は
  *   ``ENTITY_STATE_READS`` の表で決める）。要求ごとに読み込みと失敗を分け、センサーが失敗しても今の値は出す。
  * - 収集の記録（無効・未収集・最後の収集の失敗）と、行ごとの持ち越しを分けて書く。
+ * - 物理 NIC のリンク（``host.pnic``）は成否の記録が別なので、今の値と変化を別に読み、別の欄に出す（Issue #567）。
  * - パネルが期間を進めたら、前の結果を残したまま読み直す（``useEntitySectionLoad``）。
  */
 export function EntityStateSection({
@@ -93,6 +97,16 @@ export function EntityStateSection({
     (signal) => getEntityStates({ vcenter_id: vcenterId, entity_moid: 'ServiceInstance', key: 'vcenter.license', element: moid }, signal),
     refreshRevision,
   )
+  const pnic = useStateRead(
+    on('host.pnic', reads?.pnic),
+    (signal) => getEntityStates({ vcenter_id: vcenterId, entity_moid: moid, key: 'host.pnic' }, signal),
+    refreshRevision,
+  )
+  const pnicChanges = useStateRead(
+    on('host.pnic changes', reads?.pnic),
+    (signal) => getEntityStateChanges({ vcenter_id: vcenterId, entity_moid: moid, from: period.from, to: period.to, key: 'host.pnic' }, signal),
+    refreshRevision,
+  )
 
   if (reads === null) return null
   if (removedAt) {
@@ -105,6 +119,9 @@ export function EntityStateSection({
   const plainItems = data && data.status !== 'not_recorded' ? data.items : []
   // ライセンスは別の要求なので、今の値の要求が失敗しても、読めた行は出す
   const licenseItems = license.data?.items ?? []
+  // 無効なら変化の欄は出さない（今の値の欄の 1 行で伝える）。無効かが分かるまでは出さず、今の値を取得できなければ変化だけ出す
+  const showPnicChanges = pnicChanges.data?.status !== 'disabled' &&
+    (pnic.data ? pnic.data.status !== 'disabled' : pnic.list.status === 'error')
 
   return (
     <div className="entity-states">
@@ -153,7 +170,20 @@ export function EntityStateSection({
           <ElementSummary title={ELEMENT_KEY_TITLES['host.hardware_status']} elementKey="host.hardware_status" read={hardware} timeZone={timeZone} />
         </div>
       )}
-      <ChangeList read={changes} periodFrom={period.from} timeZone={timeZone} nowMs={nowMs} />
+      {reads.pnic && <EntityPnicTable list={pnic.list} data={pnic.data} baseStatus={data?.status} timeZone={timeZone} />}
+      <ChangeList read={changes} noun="状態の変化" notRecordedNote={NOT_RECORDED_CHANGES_NOTE} periodFrom={period.from} timeZone={timeZone} nowMs={nowMs} />
+      {showPnicChanges && (
+        <ChangeList
+          read={pnicChanges}
+          noun="物理 NIC のリンクの変化"
+          notRecordedNote={PNIC_NOT_RECORDED_CHANGES_NOTE}
+          // 読み直しに失敗した今の値は古いので、このホストを読めているかの根拠にしない
+          gap={pnicChanges.data && pnicChangesGap(pnicChanges.data, pnic.list.status === 'error' ? null : pnic.data?.items ?? null, timeZone)}
+          periodFrom={period.from}
+          timeZone={timeZone}
+          nowMs={nowMs}
+        />
+      )}
     </div>
   )
 }
@@ -226,10 +256,13 @@ const INLINE_CHANGES = 20
 
 /**
  * 期間の状態の変化。記録の始まりより前の期間を「変化なし」と書かない。新しい 20 件を出し、残りは折りたたむ。
- * 続き（200 件より後）は読まずに数だけ出す。
+ * 続き（200 件より後）は読まずに数だけ出す。``gap`` は、見ていない時間があることの注記（あれば「変化はありません」と書かない）。
  */
-function ChangeList({ read, periodFrom, timeZone, nowMs }: {
+function ChangeList({ read, noun, notRecordedNote, gap = null, periodFrom, timeZone, nowMs }: {
   read: Read<EntityStateChangesResponse>
+  noun: string
+  notRecordedNote: string
+  gap?: string | null
   periodFrom: string
   timeZone: string
   nowMs: number
@@ -243,24 +276,26 @@ function ChangeList({ read, periodFrom, timeZone, nowMs }: {
       {'　'}{formatChange(change, timeZone, nowMs)}
     </li>
   ))
+  const title = `期間の${noun}`
   const older = data ? data.items.slice(INLINE_CHANGES) : []
   return (
-    <section className="entity-states__changes" aria-label="期間の状態の変化">
-      <h4 className="entity-states__subtitle">期間の状態の変化</h4>
-      <ListState list={read.list} noun="状態の変化" hasRows={data !== null} timeZone={timeZone} retryLabel="状態の変化を再試行" empty="">
-        {data && data.status === 'not_recorded' && <p className="hint">{NOT_RECORDED_CHANGES_NOTE}</p>}
+    <section className="entity-states__changes" aria-label={title}>
+      <h4 className="entity-states__subtitle">{title}</h4>
+      <ListState list={read.list} noun={noun} hasRows={data !== null} timeZone={timeZone} retryLabel={`${noun}を再試行`} empty="">
+        {data && data.status === 'not_recorded' && <p className="hint">{notRecordedNote}</p>}
         {data && data.status !== 'not_recorded' && since !== null && (
           <>
             {data.status === 'disabled' && <p className="hint">{DISABLED_CHANGES_NOTE}</p>}
             {startsLater && (
-              <p className="hint">{`状態の変化の記録は ${formatIsoInTimeZone(since, timeZone)} からです。それより前の変化は分かりません。`}</p>
+              <p className="hint">{`${noun}の記録は ${formatIsoInTimeZone(since, timeZone)} からです。それより前の変化は分かりません。`}</p>
             )}
+            {gap && <p className="hint">{gap}</p>}
             {data.items.length === 0
-              ? <p className="hint">この期間に記録した状態の変化はありません。</p>
+              ? !gap && <p className="hint">{`この期間に記録した${noun}はありません。`}</p>
               : (
                 <>
                   <p className="hint">時刻は変化に気づいた観測の時刻です。実際の変化は、その前の観測との間に起きています。</p>
-                  <ul className="entity-states__change-list" aria-label="期間の状態の変化">
+                  <ul className="entity-states__change-list" aria-label={title}>
                     {rows(data.items.slice(0, INLINE_CHANGES))}
                   </ul>
                   {older.length > 0 && (

@@ -287,6 +287,67 @@ describe('VCentersPanel protocol selector', () => {
     })
   })
 
+  describe('物理 NIC の読み取り（Issue #567）', () => {
+    const success = '2026-04-24T00:00:00Z'
+    const failure = '2026-04-24T00:05:00Z'
+    const base = {
+      vcenter_id: center.id, vcenter_name: center.name, is_enabled: true, first_success_at: null, last_started_at: null,
+      last_success_at: null, last_failure_at: null, last_error: null, last_warning: null, last_warning_at: null,
+      object_count: null, relation_count: null,
+    }
+    async function renderPnic(status: Record<string, unknown>, vcenter: Record<string, unknown> = {}) {
+      const row = { ...base, ...vcenter }
+      localStorage.setItem(DISPLAY_TIME_ZONE_STORAGE_KEY, 'UTC')
+      vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/inventory/status'
+        ? jsonResponse({ ...inventory, state_enabled: true, ...status, vcenters: [row] })
+        : jsonResponse([{ ...center, is_enabled: row.is_enabled }])))
+      render(<TimeZoneProvider><VCentersPanel onError={vi.fn()} /></TimeZoneProvider>)
+      await screen.findByRole('group', { name: '状態の読み取り' })
+      return screen.queryByRole('group', { name: '物理 NIC の読み取り' })
+    }
+
+    it.each([
+      ['設定が無効（既定）', { pnic_enabled: false }, {}, '無効（INVENTORY_STATE_PNIC_ENABLED の設定が無効のため収集しません）'],
+      ['状態の読み取りが無効', { pnic_enabled: false, state_enabled: false }, {}, '無効（スケジューラ、関係の収集、または状態の読み取りが無効のため収集しません）'],
+      ['接続が無効', { pnic_enabled: true }, { is_enabled: false }, '無効（接続が無効のため収集しません）'],
+    ])('無効の理由を出す（%s）', async (_name, status, vcenter, text) => {
+      const section = within((await renderPnic(status, vcenter))!)
+      expect(section.getByText(text)).toBeInTheDocument()
+      // 一度も読んでいなければ、無効の 1 行だけにする（一覧の行を高くしない）
+      expect(section.queryByText(/最後の成功/)).not.toBeInTheDocument()
+    })
+
+    it('止める前に読めた時刻は、無効でも出す', async () => {
+      const section = within((await renderPnic({ pnic_enabled: false }, { state_pnic_last_success_at: success }))!)
+      expect(section.getByText('最後の成功')).toHaveTextContent(formatIsoInTimeZone(success, 'UTC'))
+    })
+
+    it('一度も読めずに失敗が続いているときは、失敗中と未収集を出す', async () => {
+      const error = 'PnicReadMissing: 物理 NIC の値を 1 台も読めませんでした。'
+      const section = within((await renderPnic({ pnic_enabled: true }, { state_pnic_last_failure_at: failure, state_pnic_last_error: error }))!)
+      expect(section.getByText('失敗中')).toBeInTheDocument()
+      expect(section.getByText('最後の成功 未収集')).toBeInTheDocument()
+      expect(section.getByText(error)).toBeInTheDocument()
+      // 状態の読み取りの欄には、物理 NIC の失敗を出さない
+      expect(within(screen.getByRole('group', { name: '状態の読み取り' })).queryByText('失敗中')).not.toBeInTheDocument()
+    })
+
+    it('成功・件数・警告を出す', async () => {
+      const warning = '物理 NIC を読めなかったホストが 1 台あり、前回の値を引き継ぎました（値なし）。'
+      const section = within((await renderPnic({ pnic_enabled: true }, {
+        state_pnic_last_success_at: success, state_pnic_object_count: 8, state_pnic_last_warning: warning, state_pnic_last_warning_at: success,
+      }))!)
+      expect(section.getByText('最後の成功')).toHaveTextContent(formatIsoInTimeZone(success, 'UTC'))
+      expect(section.getByText('物理 NIC 8 件')).toBeInTheDocument()
+      expect(section.getByText(warning)).toBeInTheDocument()
+      expect(section.queryByText(/無効|失敗/)).not.toBeInTheDocument()
+    })
+
+    it('pnic_enabled の無い古い応答では出さない', async () => {
+      expect(await renderPnic({})).toBeNull()
+    })
+  })
+
   it('state_enabled の無い古い応答では状態の読み取りを出さない', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/inventory/status'
       ? jsonResponse({ ...inventory, vcenters: [] })

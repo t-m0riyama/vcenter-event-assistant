@@ -436,6 +436,21 @@
   min-width: 0;
 }
 
+/* 表の幅で区画を押し広げず、表の枠の中で横にスクロールさせる */
+.entity-states__element > .list-state {
+  min-width: 0;
+}
+
+/* 物理 NIC の表（Issue #567）。装置名は長ければ折り返し、短い名前は 1 行で読ませる。速度と二重は「・」でだけ折り返す */
+.entity-states__table .entity-states__device {
+  min-width: 5.5rem;
+}
+
+.entity-states__table .entity-states__link {
+  word-break: keep-all;
+  overflow-wrap: normal;
+}
+
 .entity-states__count {
   font-size: var(--font-size-footnote);
   color: var(--color-text-primary);

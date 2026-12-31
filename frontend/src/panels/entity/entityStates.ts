@@ -25,16 +25,18 @@ export type EntityStateReads = {
    * ホストの moid と等しいもので絞るので、2 つ目以降の割り当ては出ない（計画書 6.7）。
    */
   readonly assignedLicense: boolean
+  /** 物理 NIC のリンク（``host.pnic``。Issue #567）の今の値と変化を読むか。成否の記録がほかのキーと別なので、欄も分ける。 */
+  readonly pnic: boolean
 }
 
 /**
- * 種類ごとの読み方の表（ここだけを変える）。ホストは 5 本（ライセンスを読まなければ 4 本）、VM とデータストアは 2 本。
+ * 種類ごとの読み方の表（ここだけを変える）。ホストは 7 本（ライセンスを読まなければ 6 本）、VM とデータストアは 2 本。
  * 表に無い種類（クラスタ・ネットワークなど）は、何も読まない。
  */
 export const ENTITY_STATE_READS: Readonly<Record<EntityStateKind, EntityStateReads>> = {
-  host: { elementKeys: ['host.sensor', 'host.hardware_status'], assignedLicense: true },
-  vm: { elementKeys: [], assignedLicense: false },
-  datastore: { elementKeys: [], assignedLicense: false },
+  host: { elementKeys: ['host.sensor', 'host.hardware_status'], assignedLicense: true, pnic: true },
+  vm: { elementKeys: [], assignedLicense: false, pnic: false },
+  datastore: { elementKeys: [], assignedLicense: false, pnic: false },
 }
 
 /**
@@ -53,6 +55,7 @@ export const UNDESCRIBED_VALUE = '（この画面では値を出していませ�
 /** 収集を止めた環境で、保存した変化を出すときの注記。 */
 export const DISABLED_CHANGES_NOTE = '状態の収集を止めているので、止めた後の変化は記録していません。'
 export const NOT_RECORDED_CHANGES_NOTE = 'まだ状態を収集していないので、変化の記録はありません。'
+export const PNIC_NOT_RECORDED_CHANGES_NOTE = '物理 NIC のリンクをまだ読めていないので、変化は分かりません。'
 
 /** 要素の表示名（区画の小見出し）。 */
 export const ELEMENT_KEY_TITLES: Readonly<Record<EntityStateReads['elementKeys'][number], string>> = {
@@ -83,6 +86,41 @@ export function recordingNotice({ status, last_success_at: success, last_failure
   return null
 }
 
+/**
+ * 物理 NIC のリンクの記録の説明（Issue #567）。無効・まだ読めていない・最後の読み取りの失敗を、「リンクなし」と読めないように
+ * 分けて書く。設定の名前を挙げるのは、ほかの状態を収集している（``baseStatus`` が無効でない）ときだけ。
+ */
+export function pnicNotice(
+  { status, last_success_at: success, last_failure_at: failure }: Recording, baseStatus: Recording['status'] | undefined, timeZone: string,
+): string | null {
+  const time = (iso: string) => formatIsoInTimeZone(iso, timeZone)
+  if (status === 'disabled') {
+    return `物理 NIC のリンクの記録は無効です（${baseStatus === 'disabled' ? '状態の収集を止めているため' : 'INVENTORY_STATE_PNIC_ENABLED'}）。`
+  }
+  if (status === 'not_recorded') {
+    return `物理 NIC のリンクはまだ読めていません。${failure ? `最後の読み取り（${time(failure)}）は失敗しました。` : ''}`
+  }
+  if (!success || !failure || getCollectionFailureState(success, failure) !== 'current') return null
+  return `最後の物理 NIC の読み取り（${time(failure)}）は失敗しました。値は最後に成功した読み取り（${time(success)}）のものです。`
+}
+
+/**
+ * 物理 NIC の変化を、いつまで見ているかの注記。null のときだけ「変化はありません」と書ける。記録の状態は vCenter の
+ * 単位なので、このホストを読めているかは今の値の行（``items``。取得できなければ null）で確かめる。
+ */
+export function pnicChangesGap(
+  { last_success_at: success, last_failure_at: failure }: Omit<Recording, 'status'>, items: EntityStatesResponse['items'] | null, timeZone: string,
+): string | null {
+  if (items === null) return '物理 NIC の今の値を取得できないので、変化が無かったかは分かりません。'
+  if (items.length === 0) return 'このホストの物理 NIC を読めていないので、変化は分かりません。'
+  const oldest = oldestCarriedOver(items)
+  if (oldest) return `このホストの物理 NIC を最後に確かめた時刻（${formatIsoInTimeZone(oldest.verified_at, timeZone)}）より後の変化は分かりません。`
+  if (success && getCollectionFailureState(success, failure) === 'current') {
+    return `最後に成功した読み取り（${formatIsoInTimeZone(success, timeZone)}）より後の変化は分かりません。`
+  }
+  return null
+}
+
 /** 時刻の書き方。既定は画面の書き方で、発火時の材料の区画は報告書の書き方（``formatReportTime``）を渡す。 */
 export type TimeFormatter = (iso: string, timeZone: string) => string
 const screenTime: TimeFormatter = (iso, timeZone) => formatIsoInTimeZone(iso, timeZone)
@@ -91,16 +129,23 @@ export function carriedOverNote(verifiedAt: string, timeZone: string, formatTime
   return `前回の値（今回は読めませんでした。最後に確かめた時刻: ${formatTime(verifiedAt, timeZone)}）`
 }
 
+type Carried = { carried_over: boolean; verified_at: string }
+
+/** 持ち越した要素のうち、確かめた時刻がいちばん古いもの。 */
+function oldestCarriedOver(items: readonly Carried[]): Carried | null {
+  return items.filter((item) => item.carried_over)
+    .reduce<Carried | null>((a, b) => (a && parseApiUtcInstantMs(a.verified_at) <= parseApiUtcInstantMs(b.verified_at) ? a : b), null)
+}
+
 /**
  * センサー・ハードウェアの状態の内訳に添える持ち越しの注記。要素ごとに確かめた時刻が違いうるので、件数と、いちばん古い
  * 時刻を 1 つ書く（正常な要素だけが持ち越しで、正常でない要素の表に行が無いときも、内訳の側で分かるように）。
  * 持ち越した要素が無ければ null。
  */
-export function carriedOverElementsNote(items: readonly { carried_over: boolean; verified_at: string }[], timeZone: string): string | null {
-  const carried = items.filter((item) => item.carried_over)
-  if (carried.length === 0) return null
-  const oldest = carried.reduce((a, b) => (parseApiUtcInstantMs(b.verified_at) < parseApiUtcInstantMs(a.verified_at) ? b : a))
-  return `うち ${carried.length} 件は前回の値です（今回は読めませんでした。最も古いものを最後に確かめた時刻: ${formatIsoInTimeZone(oldest.verified_at, timeZone)}）`
+export function carriedOverElementsNote(items: readonly Carried[], timeZone: string): string | null {
+  const oldest = oldestCarriedOver(items)
+  if (!oldest) return null
+  return `うち ${items.filter((item) => item.carried_over).length} 件は前回の値です（今回は読めませんでした。最も古いものを最後に確かめた時刻: ${formatIsoInTimeZone(oldest.verified_at, timeZone)}）`
 }
 
 /** 健全性の色の名前（vSphere の ``ManagedEntityStatus`` とセンサーの ``healthState`` の key）。 */
@@ -126,6 +171,38 @@ const CONNECTION: Record<string, string> = { connected: '接続中', disconnecte
 const REASONS: Record<string, string> = {
   powered_off: '電源オフのため確かめていません',
   not_reported: 'vCenter から報告がありません',
+}
+
+/** Mbps の整数を「10 Gbps」「2.5 Gbps」「100 Mbps」と書く（数と単位の間で折り返さない）。 */
+export function formatLinkSpeed(mbps: unknown): string {
+  if (typeof mbps !== 'number') return '不明'
+  return mbps >= 1000 ? `${mbps / 1000}\u00a0Gbps` : `${mbps}\u00a0Mbps`
+}
+
+function linkText(speedMb: unknown, duplex: unknown): string {
+  const speed = typeof speedMb === 'number' ? formatLinkSpeed(speedMb) : '速度は不明'
+  return `${speed}・${typeof duplex === 'boolean' ? (duplex ? '全二重' : '半二重') : '二重は不明'}`
+}
+
+/** 手で決めた速度と二重。値が無ければ自動（オートネゴシエーション）。 */
+export function formatConfiguredLink(value: unknown): string {
+  if (!isObj(value) || value.configured_speed_mb === undefined) return '不明'
+  return value.configured_speed_mb === null ? '自動' : linkText(value.configured_speed_mb, value.configured_duplex)
+}
+
+/** リンクの有無。``up``・``down`` 以外（切り詰めた値など）は、リンクなしとみなさず null。 */
+export function pnicLinkState(value: unknown): 'up' | 'down' | null {
+  return isObj(value) && (value.link === 'up' || value.link === 'down') ? value.link : null
+}
+
+/**
+ * 物理 NIC の印。最大より遅い速度と半二重に付ける。リンクなしには付けない（使っていない NIC は、いつもリンクなし
+ * だから。Issue #567 の計画書 2.5）。
+ */
+export function pnicMarks(value: unknown): string[] {
+  if (!isObj(value) || value.link !== 'up') return []
+  const slow = typeof value.speed_mb === 'number' && typeof value.max_speed_mb === 'number' && value.speed_mb < value.max_speed_mb
+  return [...(slow ? ['最大より低速'] : []), ...(value.duplex === false ? ['要確認'] : [])]
 }
 
 type Obj = Record<string, unknown>
@@ -212,6 +289,10 @@ function describe(key: string, v: Obj, timeZone: string, nowMs: number, formatTi
     case 'host.hardware_status': {
       const health = elementHealth(key, v)
       return health === null ? null : healthOf(health).label
+    }
+    case 'host.pnic': {
+      const link = pnicLinkState(v)
+      return link === null ? '不明' : link === 'down' ? 'リンクなし' : linkText(v.speed_mb, v.duplex)
     }
     default:
       return null
