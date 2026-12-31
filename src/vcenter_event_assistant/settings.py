@@ -72,6 +72,9 @@ class DatabaseSettingsMixin(BaseModel):
         description="Running tasks older than this many minutes since start are flagged as long-running.",
     )
     inventory_config_enabled: bool = True
+    # 分散スイッチと分散ポートグループの構成（Issue #567）。実機で確かめるまで既定で無効。
+    # 同期の最後に、ほかの読み取りが使い残した時間だけで読む。無効の間は前の値を残す。
+    inventory_config_dvs_enabled: bool = False
     inventory_config_retention_days: int = Field(default=30, ge=1)
     inventory_state_enabled: bool = True
     # ホストのセンサー（runtime.healthSystemRuntime）だけを読まない（Issue #561）。無効の間は前の値を持ち越す。

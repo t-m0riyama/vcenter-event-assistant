@@ -275,6 +275,19 @@ class InventorySyncState(Base):
     state_pnic_last_warning_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     state_pnic_object_count: Mapped[int | None] = mapped_column(Integer)
 
+    # 分散スイッチの構成（Issue #567）。ホスト・クラスタ・VM の構成とは別に読んで保存するので、成否も別に持つ。
+    config_dvs_instance_uuid: Mapped[str | None] = mapped_column(String(256))
+    config_dvs_first_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    config_dvs_last_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    config_dvs_last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    config_dvs_last_failure_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    config_dvs_last_error: Mapped[str | None] = mapped_column(Text)
+    config_dvs_last_warning: Mapped[str | None] = mapped_column(Text)
+    config_dvs_last_warning_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    config_dvs_object_count: Mapped[int | None] = mapped_column(Integer)
+    # 前回あったのに 1 つも返らず、行を残した種類（カンマ区切り）。次の回も返らなければ消す。
+    config_dvs_empty_held: Mapped[str | None] = mapped_column(String(64))
+
 
 class InventoryStorageSyncState(Base):
     """ストレージの状態のジョブの収集の状態（Issue #562）。

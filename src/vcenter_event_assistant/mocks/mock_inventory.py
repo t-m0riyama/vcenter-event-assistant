@@ -6,6 +6,11 @@ from datetime import datetime, timedelta, timezone
 from vcenter_event_assistant.auth.timeutil import utcnow
 from vcenter_event_assistant.collectors.entity_state import utc_text
 from vcenter_event_assistant.collectors.config_values import ConfigValue, Value, value_hash
+from vcenter_event_assistant.collectors.dvs_config import (
+    DVS_PORTGROUP_TYPE,
+    INHERITED,
+    DvsObservation,
+)
 from vcenter_event_assistant.collectors.inventory import (
     InventoryObjectData,
     InventoryObservation,
@@ -223,6 +228,36 @@ def mock_inventory_config(
     result.values.update({(moid, "vm_config"): vm_values[moid] for moid in selected})
     result.unchanged_vms = vm_values.keys() - set(selected)
     result.observed_at = utcnow()
+    return result
+
+
+def mock_dvs_config(observation: InventoryObservation, *, now: datetime | None = None) -> DvsObservation:
+    """分散スイッチ 1 つと、関係のモックにある分散ポートグループの構成。VLAN は 30 分ごとに変わる。"""
+    started_at = now or utcnow()
+    slot = int(started_at.timestamp()) // MOCK_INVENTORY_SLOT_SECONDS
+    defaults: ConfigValue = {
+        "vlan": "0",
+        "teaming_policy": "loadbalance_srcid",
+        "active_uplinks": ["Uplink 1", "Uplink 2"],
+        "standby_uplinks": [],
+        "allow_promiscuous": False,
+        "mac_changes": False,
+        "forged_transmits": False,
+        "blocked": False,
+    }
+    result = DvsObservation(observation.instance_uuid, started_at, started_at)
+    result.objects["dvs-mock-01"] = InventoryObjectData("VmwareDistributedVirtualSwitch", "mock-dvs")
+    result.values["dvs-mock-01", "dvs"] = {
+        "mtu": 1500,
+        "uplinks": ["Uplink 1", "Uplink 2"],
+        **{f"default_{key}": value for key, value in defaults.items()},
+    }
+    for moid, obj in observation.objects.items():
+        if obj.entity_type == DVS_PORTGROUP_TYPE:
+            result.objects[moid] = obj
+            result.values[moid, "dvs_portgroup"] = {
+                **dict.fromkeys(defaults, INHERITED), "vlan": "20" if slot % 2 else "10"
+            }
     return result
 
 

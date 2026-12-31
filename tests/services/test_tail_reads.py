@@ -351,6 +351,60 @@ async def test_tail_reads_know_whether_the_base_states_were_read(center, monkeyp
     assert status.state_pnic_last_error == status.last_error == "KeyError: collector execution failed"
 
 
+async def test_an_unwanted_tail_read_costs_nothing(center, monkeypatch, caplog):
+    """関係の観測で読まないと決まった回は、要求も接続の開き直しも切断の待ちも無く、時間も分け合わない。"""
+    now, limits = fixed_clock(monkeypatch), []
+    unwanted = replace(TAIL, read=failing(AssertionError("読まない")), wanted=lambda observation: False)
+    following = replace(TAIL, read=lambda content, observation, hosts, deadline: limits.append(deadline - 7) or [])
+    waited, wait = [], inventory._wait_for_disconnect
+
+    async def spy(future: Any) -> None:
+        waited.append(future)
+        await wait(future)
+
+    monkeypatch.setattr(inventory, "_wait_for_disconnect", spy)
+    vcenter = FakeVCenter()
+    caplog.set_level("INFO", logger=inventory.__name__)
+    await sync(monkeypatch, vcenter, unwanted)
+    assert vcenter.names() == REQUESTS_BEFORE and vcenter.dropped == [300] and waited == []
+    assert "tail read" not in caplog.text
+    status = (await stored(center)).status
+    assert {value for name, value in vars(status).items() if name.startswith("state_pnic_")} == {None}
+    # 残りが 10 秒でも、読む 1 つが全部を使う。
+    monkeypatch.setattr(inventory, "_log_host_read", lambda *args: now.__setitem__(0, 7 + 275.0))
+    await sync(monkeypatch, FakeVCenter(), unwanted, following, inventory_sync_timeout_seconds=300)
+    assert limits == [285.0] and len(waited) == 1
+
+
+async def test_a_relation_failure_is_recorded_only_where_asked(center, monkeypatch):
+    monkeypatch.setattr(inventory, "read_inventory", failing(KeyError("x")))
+    await sync(monkeypatch, FakeVCenter(), replace(TAIL, record_relation_failure=False))
+    status = (await stored(center)).status
+    assert status.last_error and status.state_pnic_last_error is None and status.state_pnic_last_failure_at is None
+
+
+async def test_the_disconnect_is_limited_even_after_a_relation_failure(center, monkeypatch):
+    """読むかが決まる前に失敗した回も、遅い切断でスレッドを残さない。"""
+    allowed: list[float] = []
+    deadline = inventory.RequestDeadline
+    monkeypatch.setattr(inventory, "RequestDeadline", lambda stub, seconds: (
+        allowed.append(seconds), deadline(stub, seconds))[1])
+    monkeypatch.setattr(inventory, "read_inventory", failing(KeyError("x")))
+    await sync(monkeypatch, FakeVCenter(), TAIL)
+    assert allowed == [5.0]
+
+
+async def test_a_failure_returned_by_the_save_keeps_what_was_saved(center, monkeypatch):
+    async def persist(*args: Any) -> Exception:
+        await save_hosts(*args)
+        return TailMissing()
+
+    await sync(monkeypatch, FakeVCenter(), replace(TAIL, persist=persist))
+    status = (await stored(center)).status
+    assert status.state_pnic_object_count == 2
+    assert status.state_pnic_last_error == "TailMissing: collector execution failed"
+
+
 async def test_mock_mode_saves_the_mock_of_a_tail_read(center, monkeypatch):
     await sync(monkeypatch, None, TAIL, mock_mode=True)
     status = (await stored(center)).status
@@ -470,7 +524,7 @@ async def test_a_failed_preparation_is_a_failure_of_that_tail_read_only(center, 
 
 
 def test_every_tail_source_has_its_result_columns():
-    assert list(inventory._TAIL_SOURCES) == ["state_pnic"]
+    assert list(inventory._TAIL_SOURCES) == ["state_pnic", "config_dvs"]
     for prefix in inventory._TAIL_SOURCES:
         assert {f"{prefix}_last_failure_at", f"{prefix}_last_error"} <= set(InventorySyncState.__table__.columns.keys())
 
