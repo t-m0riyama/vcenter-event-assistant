@@ -160,7 +160,13 @@ class TailRead:
     # 締め切り。読み取りのスレッドで呼ぶ。失敗は例外にする。この中の要求は、締め切りの時刻に切られる。
     read: Callable[[Any, InventoryObservation, list[str] | None, float], Any]
     mock: Callable[[InventoryObservation], Any]
-    persist: Callable[[AsyncSession, UUID, InventoryObservation, Any], Awaitable[None]]
+    # 例外を投げると保存を巻き戻す。書いたものを残したまま失敗にするときは、その例外を返す。
+    persist: Callable[[AsyncSession, UUID, InventoryObservation, Any], Awaitable[Exception | None]]
+    # この回に読むか。関係の観測で決める（読み取りのスレッドと、保存の側の両方で呼ぶ）。偽なら要求を送らず、
+    # 時間も分け合わず、成否の列にも触れない。
+    wanted: Callable[[InventoryObservation], bool] = lambda observation: True
+    # 関係の読み取りが失敗した回に、同じ失敗を自分の列にも残すか。
+    record_relation_failure: bool = True
 
 
 async def _host_pnic_tail(settings: Settings, vcenter_id: UUID) -> TailRead | None:
@@ -269,9 +275,9 @@ def read_vcenter_inventory(
     *,
     after_relations: Callable[[InventoryObservation, datetime, object], None]
     | None = None,
-    disconnect_seconds: float | None = None,
+    disconnect_limit: Callable[[], float | None] | None = None,
 ) -> InventoryObservation:
-    """接続から切断までを専用スレッドで実行する。``disconnect_seconds`` は切断の全体の上限。"""
+    """接続から切断までを専用スレッドで実行する。``disconnect_limit`` は、切断の全体の上限の秒数を返す。"""
     si = connect_vcenter(
         host=vcenter.host,
         protocol=vcenter.protocol,
@@ -291,6 +297,7 @@ def read_vcenter_inventory(
             after_relations(observation, observed_at, content)
         return observation
     finally:
+        disconnect_seconds = None if disconnect_limit is None else disconnect_limit()
         disconnect_started = monotonic()
         try:
             with (
@@ -629,7 +636,7 @@ async def _read_with_timeout(
       ``ServiceInstance`` がそのキーを持ち越していれば、接続中のホストが 0 台でも読み、関係の観測の
       moid と種類を渡す。保存の側は 1.0T（``expires``）まで待ち、間に合わなければ
       そのキーを持ち越して警告に残す。構成が無効なら状態の直後に読む。
-    - ``tails``（``TailRead``）は、そのすべての後に読む。上限は、読み始めから 0.1T
+    - ``tails``（``TailRead``）のうち、この回に読むもの（``wanted``）は、そのすべての後に読む。上限は、読み始めから 0.1T
       （``_TAIL_READ_FRACTION``）と、0.95T までの残りをまだ読んでいない ``tails`` の数で割った時間の短い方。
       残りが無ければ読まない。上限の時刻に接続を切り（``RequestDeadline``）、切断にも上限を付けるので、
       返らない応答や遅く届き続ける応答でスレッドを残さない。
@@ -671,10 +678,14 @@ async def _read_with_timeout(
             + settings.inventory_sync_timeout_seconds * _CONFIG_DEADLINE_FRACTION
         )
 
+        # この回に読む ``tails``。関係の観測で決まる。
+        wanted_tails: list[_Tail] = []
+
         def publish(
             observation: InventoryObservation, observed_at: datetime, content: object
         ) -> None:
             relation_future.set_result((observation, observed_at))
+            wanted_tails.extend(tail for tail in tails if tail.spec.wanted(observation))
             hosts: dict[str, list[str]] = {}
             tail_hosts: list[str] | None = None
             entities: dict[str, dict[str, str]] = {}
@@ -708,7 +719,7 @@ async def _read_with_timeout(
                         for host_read, _ in states.extras
                         if not is_vcenter_read(host_read)
                     }
-                    if tails and not _no_base_states(base, observation):
+                    if wanted_tails and not _no_base_states(base, observation):
                         tail_hosts = connected_hosts(base, ())
                     vcenter_entity = base.entities.get(VCENTER_MOID)
                     entities = {
@@ -760,18 +771,18 @@ async def _read_with_timeout(
                         vcenter.id, host_read.name, outcome, forget_key=host_read.forget_key
                     )
                     extra.set_result(outcome)
-            if tails:
+            if wanted_tails:
                 read_tails(content, observation, tail_hosts)
 
         def read_tails(
             content: Any, observation: InventoryObservation, hosts: list[str] | None
         ) -> None:
             end = started + timeout * _HOST_READ_END_FRACTION
-            for index, tail in enumerate(tails):
+            for index, tail in enumerate(wanted_tails):
                 tail_started = monotonic()
                 limit = min(
                     tail_started + timeout * _TAIL_READ_FRACTION,
-                    tail_started + (end - tail_started) / (len(tails) - index),
+                    tail_started + (end - tail_started) / (len(wanted_tails) - index),
                 )
                 try:
                     if limit <= tail_started:
@@ -824,8 +835,10 @@ async def _read_with_timeout(
                 config_future.set_result(config)
 
         # 切断が返らずにスレッドが残ると、次の回か、同じ回の別の vCenter の読み取りの枠が足りなくなる。
-        disconnect_limit = (
-            {"disconnect_seconds": min(_TAIL_DISCONNECT_SECONDS, timeout * _TAIL_DISCONNECT_FRACTION)}
+        # 上限を付けると接続を開き直すので、読むものが無い回には付けない。
+        disconnect_limit: dict[str, Any] = (
+            {"disconnect_limit": lambda: min(_TAIL_DISCONNECT_SECONDS, timeout * _TAIL_DISCONNECT_FRACTION)
+             if wanted_tails else None}
             if tails
             else {}
         )
@@ -1130,7 +1143,9 @@ async def _save_tail(
         if result is None:
             raise tail.spec.missing_error
         async with session_scope(settings=settings) as session:
-            await tail.spec.persist(session, vcenter.id, observation, result)
+            failure = await tail.spec.persist(session, vcenter.id, observation, result)
+        if failure is not None:
+            raise failure
     except Exception as exc:
         await record_entity_state_failure(settings, vcenter.id, exc, prefix=tail.prefix)
 
@@ -1289,8 +1304,10 @@ async def _sync_enabled_vcenters(settings: Settings) -> None:
             except Exception as exc:
                 await _record_failure(settings, vcenter.id, started_at, exc)
                 for tail in tails:
-                    await record_entity_state_failure(settings, vcenter.id, exc, prefix=tail.prefix)
+                    if tail.spec.record_relation_failure:
+                        await record_entity_state_failure(settings, vcenter.id, exc, prefix=tail.prefix)
                 continue
+            tails = [tail for tail in tails if tail.spec.wanted(observation)]
 
             try:
                 # 関係を保存した後に、状態、構成の順に待つ。状態の失敗は構成を止めない。
