@@ -267,7 +267,7 @@ class RemoteLogCollector:
                             if size > len(data):
                                 data = data.partition(b"\n")[2]
                             for begin, end, text, timestamp, severity in records(
-                                data, 0, eof=True
+                                data, 0, eof=True, kind=kind
                             ):
                                 if len(samples) >= 20:
                                     break
@@ -391,6 +391,11 @@ class RemoteLogCollector:
                     state["skip_partial"] = preceding != b"\n"
             else:
                 state = dict(state)
+            # Compare with the previous pass before its values are overwritten.
+            unchanged = (
+                state.get("disk_size") == file.disk_size
+                and state.get("modified") == file.modified
+            )
             state["identity"] = file.identity
             state["disk_size"] = file.disk_size
             state["modified"] = file.modified
@@ -440,7 +445,19 @@ class RemoteLogCollector:
                 else:
                     data = b""
             eof = not file.active and offset + len(data) >= file.size
-            for begin, end, text, occurred_at, level in records(data, offset, eof=eof):
+            # vobd writes rarely, so its last record would wait long for the next one.
+            # Save it once the file has been idle for a whole pass and was read to its end.
+            # Keep this apart from eof, which also marks a rotated file as done.
+            finalize = (
+                kind == "vobd"
+                and file.active
+                and unchanged
+                and offset + len(data) >= file.size
+                and data.endswith(b"\n")
+            )
+            for begin, end, text, occurred_at, level in records(
+                data, offset, eof=eof or finalize, kind=kind
+            ):
                 record = LogRecordInput(
                     source.id,
                     source.host,
