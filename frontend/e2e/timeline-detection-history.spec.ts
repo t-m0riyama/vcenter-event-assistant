@@ -59,6 +59,8 @@ async function open(page: Page, width: number, withHistory: boolean) {
   await page.unroute('**/api/incident-timeline/view')
   await page.route('**/api/incident-timeline/view', (route) => route.fulfill({ json: view(withHistory) }))
   const params = new URLSearchParams({ from: response.from_utc, to: response.to_utc })
+  // 「前回」の日付は、今年でなければ年が付いて長くなる。実行した日に依らないよう、今を見本の期間に固定する。
+  await page.clock.setFixedTime(new Date(response.to_utc))
   await page.goto('about:blank')
   await page.goto(`/#/timeline?${params}`)
   const patterns = page.getByRole('region', { name: '検知した障害パターン' })
