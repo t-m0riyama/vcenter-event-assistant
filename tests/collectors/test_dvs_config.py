@@ -7,11 +7,12 @@
 from __future__ import annotations
 
 from collections import Counter
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as Obj
 from unittest.mock import Mock
 
 import pytest
-from pyVmomi import vim, vmodl
+from pyVmomi import SoapAdapter, VmomiSupport, vim, vmodl
 
 from tests.fixtures import dvs_samples as samples
 from vcenter_event_assistant.collectors.config_values import diff_config, value_hash
@@ -72,10 +73,10 @@ def diffs(category, before, after):
 
 def assert_sample(sample, observation, key):
     assert set(observation.objects) == {key[0]}, "持ち越す対象も、見えた対象として残す"
-    if sample.expected is None:
+    if isinstance(sample.expected, str):
         assert observation.values == {}
         assert observation.carry_over == {key}
-        assert observation.unknown_types == {key}
+        assert observation.unknown_types == ({key} if sample.expected == "unknown-type" else set())
     else:
         assert observation.values == {key: sample.expected}
         assert observation.carry_over == observation.unknown_types == set()
@@ -91,6 +92,26 @@ def test_portgroup_sample(sample):
 def test_switch_sample(sample):
     observation = read(switch_row(sample.build()))
     assert_sample(sample, observation, ("dvs-1", "dvs"))
+
+
+@pytest.mark.parametrize(
+    ("category", "sample"),
+    [
+        pytest.param(category, item, id=f"{category}-{item.id}")
+        for category, items in (("dvs_portgroup", samples.PORTGROUPS), ("dvs", samples.SWITCHES))
+        for item in items
+        if item.soap
+    ],
+)
+def test_sample_reads_the_same_after_soap(category, sample):
+    """応答の XML から pyVmomi が組み立てた値でも、結果が変わらない。"""
+    make, moid, declared_type = (
+        (switch_row, "dvs-1", vim.DistributedVirtualSwitch.ConfigInfo)
+        if category == "dvs"
+        else (portgroup_row, "dvportgroup-1", vim.dvs.DistributedVirtualPort.Setting)
+    )
+    xml = SoapAdapter.Serialize(sample.build(), version=VmomiSupport.newestVersions.Get("vim"))
+    assert_sample(sample, read(make(SoapAdapter.Deserialize(xml, declared_type))), (moid, category))
 
 
 @pytest.mark.parametrize(
@@ -131,7 +152,12 @@ def test_default_change_is_recorded_only_on_the_switch():
         pytest.param(row(DVS, missing=[CONFIG]), ("dvs-1", "dvs"), id="switch-missing-set"),
         pytest.param(row(DVS), ("dvs-1", "dvs"), id="switch-absent"),
         pytest.param(
-            switch_row(samples.SWITCH_WITHOUT_DEFAULTS.build()), ("dvs-1", "dvs"), id="switch-without-defaults"
+            switch_row(samples.switch(defaultPortConfig=None)), ("dvs-1", "dvs"), id="switch-without-defaults"
+        ),
+        pytest.param(
+            row(DVPG, missing=[PORT_CONFIG], config__defaultPortConfig=samples.setting(False)),
+            ("dvportgroup-1", "dvs_portgroup"),
+            id="portgroup-value-and-missing-set",
         ),
         pytest.param(row(DVPG, missing=[PORT_CONFIG]), ("dvportgroup-1", "dvs_portgroup"), id="portgroup-missing-set"),
         pytest.param(row(DVPG), ("dvportgroup-1", "dvs_portgroup"), id="portgroup-absent"),
@@ -186,21 +212,32 @@ def test_paths_exist_on_the_declared_types():
     assert not declared(vim.dvs.DistributedVirtualPortgroup, "config.defaultPortConfig.vlan")
 
 
-def test_one_request_reads_switches_and_portgroups(serialize_retrieve_call):
+def test_one_request_reads_switches_and_portgroups(serialize_retrieve_call, monkeypatch):
     content = content_of([switch_row(samples.switch())], [portgroup_row(samples.setting(True))])
+    collector = content.propertyCollector
+    # 始まりは要求を送る前、観測は最後のページを受け取った後の時刻にする（差分の幅の両端になる）。
+    before = datetime(2026, 12, 31, tzinfo=timezone.utc)
+    after = before + timedelta(seconds=9)
+    for module in ("inventory_config", "dvs_config"):
+        monkeypatch.setattr(
+            f"vcenter_event_assistant.collectors.{module}.utcnow",
+            lambda: after if collector.ContinueRetrievePropertiesEx.called else before,
+        )
     observation = read_dvs_config(content, deadline=INF)
     assert observation.instance_uuid == "vc-1"
-    assert observation.started_at <= observation.observed_at
+    assert (observation.started_at, observation.observed_at) == (before, after)
     assert Counter(category for _, category in observation.values) == {"dvs": 1, "dvs_portgroup": 1}
 
-    collector = content.propertyCollector
     collector.RetrievePropertiesEx.assert_called_once()
     collector.ContinueRetrievePropertiesEx.assert_called_once_with("token-1")
     content.viewManager.CreateContainerView.assert_called_once()
     content.viewManager.CreateContainerView.return_value.Destroy.assert_called_once_with()
-    xml = serialize_retrieve_call(collector)
-    for kind in (b"DistributedVirtualSwitch", b"DistributedVirtualPortgroup"):
-        assert b">" + kind + b"</type>" in xml
+    serialize_retrieve_call(collector)
+    (spec,) = collector.RetrievePropertiesEx.call_args.kwargs["specSet"]
+    assert {prop.type._wsdlName: list(prop.pathSet) for prop in spec.propSet} == {
+        "DistributedVirtualSwitch": ["name", "config"],
+        "DistributedVirtualPortgroup": ["name", "config.defaultPortConfig"],
+    }
 
 
 def test_deadline_between_pages_discards_the_partial_read(monkeypatch):

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any, Literal
 
 from pyVmomi import vim
@@ -22,16 +23,21 @@ from pyVmomi import vim
 VMW = vim.dvs.VmwareDistributedVirtualSwitch
 Origin = Literal["real", "vcsim", "guess"]
 Expected = dict[str, Any]
+Carried = Literal["unknown-type", "no-value"]
 
 
 @dataclass(frozen=True)
 class Sample:
-    """1 つの対象の値と、正規化した結果。``expected`` が None なら、知らない型として持ち越す。"""
+    """1 つの対象の値と、正規化した結果か、持ち越す理由（知らない型、値なし）。
+
+    ``soap`` が偽の見本は、型の定義で必須の項目が無く、直列化できない。
+    """
 
     id: str
     origin: Origin
     build: Callable[[], Any]
-    expected: Expected | None
+    expected: Expected | Carried
+    soap: bool = True
 
 
 @dataclass(frozen=True)
@@ -170,7 +176,12 @@ PORTGROUPS = [
         "vcsim",
         lambda: port_setting(
             vlan=trunk((0, 4094)),
-            uplinkTeamingPolicy=teaming(policy=text("loadbalance_srcid"), notifySwitches=flag(True)),
+            uplinkTeamingPolicy=teaming(
+                policy=text("loadbalance_srcid"),
+                reversePolicy=flag(True),
+                notifySwitches=flag(True),
+                rollingOrder=flag(True),
+            ),
         ),
         {**NO_VALUE, "vlan": "trunk 0-4094", "teaming_policy": "loadbalance_srcid"},
     ),
@@ -181,8 +192,8 @@ PORTGROUPS = [
     _vlan_sample("vlan-trunk-range-inside-another", "guess", trunk((1, 10), (2, 3)), "trunk 1-10"),
     _vlan_sample("vlan-trunk-without-ranges", "guess", trunk(), "trunk"),
     _vlan_sample("vlan-unknown-type-inherited", "guess", unknown_vlan(True), "inherited"),
-    Sample("vlan-unknown-type-overridden", "guess", inheriting(vlan=unknown_vlan(False)), None),
-    Sample("setting-of-base-type", "guess", vim.dvs.DistributedVirtualPort.Setting, None),
+    Sample("vlan-unknown-type-overridden", "guess", inheriting(vlan=unknown_vlan(False)), "unknown-type"),
+    Sample("setting-of-base-type", "guess", vim.dvs.DistributedVirtualPort.Setting, "unknown-type"),
     # 継承の印
     Sample("all-inherited", "guess", inheriting(), INHERITED),
     Sample("all-overridden", "guess", overriding(), OVERRIDDEN),
@@ -265,17 +276,26 @@ def switch(**over: Any) -> Any:
     """DVS の config。既定の値の印は、実機でどう返るか分からない（ここでは上書き）。
 
     None を渡した項目は入れない。``defaultPortConfig`` と ``uplinkPortPolicy`` は型の定義では必須で、
-    None を代入できないが、vcsim は両方とも入れずに返した。
+    None を代入できない。vcsim は、既定の DVS では両方とも、``govc`` で足した DVS では
+    ``defaultPortConfig`` だけを、入れずに返した。
     """
-    fields = {
-        "maxMtu": 1500,
+    fields = {**_switch_fields(), "maxMtu": 1500, **over}
+    return VMW.ConfigInfo(**{key: value for key, value in fields.items() if value is not None})
+
+
+def _switch_fields() -> dict[str, Any]:
+    """基底の型にもある項目。正規化で読まない項目も、必須なら入れる（無いと直列化できない）。"""
+    return {
+        "uuid": "00 11",
+        "name": "dvs",
+        "productInfo": vim.dvs.ProductSpec(),
+        "contact": vim.DistributedVirtualSwitch.ContactInfo(),
+        "createTime": datetime(2026, 12, 31, tzinfo=timezone.utc),
         "uplinkPortPolicy": uplink_names("Uplink 1", "Uplink 2"),
         "defaultPortConfig": setting(False),
         "numPorts": 8,
         "configVersion": "1",
-        **over,
     }
-    return VMW.ConfigInfo(**{key: value for key, value in fields.items() if value is not None})
 
 
 def uplink_names(*names: str) -> Any:
@@ -290,6 +310,14 @@ SWITCH_EXPECTED: Expected = {"mtu": 1500, "uplinks": ["Uplink 1", "Uplink 2"], *
 
 # DVS の config
 SWITCHES = [
+    # govc で足した DVS に vcsim が返した形。既定の DVS は、アップリンクの名前も返さなかった。
+    Sample(
+        "without-defaults",
+        "vcsim",
+        lambda: switch(maxMtu=9000, defaultPortConfig=None, numPorts=0, configVersion=""),
+        "no-value",
+        soap=False,
+    ),
     Sample("overridden-defaults", "guess", switch, SWITCH_EXPECTED),
     Sample(
         "defaults-marked-inherited-keep-values",
@@ -308,6 +336,7 @@ SWITCHES = [
         "guess",
         lambda: switch(uplinkPortPolicy=None, defaultPortConfig=port_setting()),
         {"mtu": 1500, "uplinks": None, **_defaults(NO_VALUE)},
+        soap=False,
     ),
     Sample(
         "default-security-prefers-new-container",
@@ -330,34 +359,27 @@ SWITCHES = [
         "default-vlan-of-unknown-type-even-if-inherited",
         "guess",
         lambda: switch(defaultPortConfig=setting(True, vlan=unknown_vlan(True))),
-        None,
+        "unknown-type",
     ),
     Sample(
         "uplink-policy-of-unknown-type",
         "guess",
         lambda: switch(uplinkPortPolicy=vim.DistributedVirtualSwitch.UplinkPortPolicy()),
-        None,
+        "unknown-type",
     ),
     Sample(
         "defaults-of-base-type",
         "guess",
         lambda: switch(defaultPortConfig=vim.dvs.DistributedVirtualPort.Setting()),
-        None,
+        "unknown-type",
     ),
     Sample(
         "config-of-base-type",
         "guess",
-        lambda: vim.DistributedVirtualSwitch.ConfigInfo(defaultPortConfig=setting(False)),
-        None,
+        lambda: vim.DistributedVirtualSwitch.ConfigInfo(**_switch_fields()),
+        "unknown-type",
     ),
 ]
-
-# vcsim の既定の DVS と govc で足した DVS は、既定の値（defaultPortConfig）を返さなかった。
-# 知らない型ではなく値が無いので、数えずに持ち越す。
-SWITCH_WITHOUT_DEFAULTS = Sample(
-    "switch-without-defaults", "vcsim", lambda: switch(defaultPortConfig=None, maxMtu=9000), None
-)
-
 
 def _teaming_change(policy: str, active: str, standby: str) -> Callable[[], Any]:
     return overriding(
