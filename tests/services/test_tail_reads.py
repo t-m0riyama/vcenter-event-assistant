@@ -18,6 +18,7 @@ from http.client import HTTPException
 from threading import Event, Thread
 from types import SimpleNamespace as Obj
 from typing import Any
+from unittest.mock import Mock
 from xml.parsers.expat import ExpatError
 
 import pytest
@@ -557,6 +558,15 @@ def test_no_time_left_is_a_plain_timeout(seconds):
     with pytest.raises(TimeoutError) as caught, RequestDeadline(vcenter, seconds):
         vim.ServiceInstance("ServiceInstance", vcenter).CurrentTime()
     assert caught.type is TimeoutError
+
+
+def test_connections_kept_from_before_are_not_used_under_the_deadline():
+    """溜めてある接続は元の長い時間切れを持ち、締め切りでも切れないので、使わずに閉じる。"""
+    vcenter, kept = FakeVCenter(), Mock()
+    vcenter.pool = [(kept, 0)]
+    with RequestDeadline(vcenter, 60):
+        assert vcenter.pool == []
+    kept.close.assert_called_once_with()
 
 
 def test_errors_before_the_deadline_are_left_as_they_are():

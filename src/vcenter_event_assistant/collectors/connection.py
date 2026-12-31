@@ -221,12 +221,12 @@ class RequestDeadline:
         return remaining
 
     def _connection(self, *args: Any, **kwargs: Any) -> Any:
-        connection = self._scheme(*args, **{**kwargs, "timeout": self._remaining()})
+        connection = self._scheme(*args, **kwargs)
         connection._create_connection = self._open
         return connection
 
-    def _open(self, address: tuple[str, int], timeout: Any = None, source_address: Any = None) -> socket.socket:
-        # 宛先が複数あっても合計が延びないよう、1 つずつ残りの時間で開く。
+    def _open(self, address: tuple[str, int], _timeout: Any = None, source_address: Any = None) -> socket.socket:
+        # 宛先が複数あっても合計が延びないよう、1 つずつ残りの時間で開く。受信の時間切れにも同じ値が残る。
         error: OSError = OSError("no address")
         for *_, target in socket.getaddrinfo(*address, type=socket.SOCK_STREAM):
             try:
