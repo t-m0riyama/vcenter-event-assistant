@@ -295,14 +295,13 @@ async def persist_inventory_config(
         state.config_last_warning_at = success_at
 
 
-async def dvs_config_recorded(session: AsyncSession, vcenter_id: UUID) -> tuple[bool, bool]:
-    """分散スイッチの、保存済みの行があるかと、1 度でも読めたか。"""
+async def has_dvs_config(session: AsyncSession, vcenter_id: UUID) -> bool:
+    """分散スイッチか分散ポートグループの、保存済みの行があるか。"""
     row = InventoryConfigState
     stored = await session.scalar(
         select(row.id).where(row.vcenter_id == vcenter_id, row.category.in_(DVS_CATEGORIES)).limit(1)
     )
-    state = await session.get(InventorySyncState, vcenter_id)
-    return stored is not None, state is not None and state.config_dvs_first_success_at is not None
+    return stored is not None
 
 
 async def persist_dvs_config(

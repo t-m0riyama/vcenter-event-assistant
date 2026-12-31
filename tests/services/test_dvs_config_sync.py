@@ -23,7 +23,13 @@ from tests.fixtures.dvs_samples import order, setting, switch, teaming, text, un
 from tests.fixtures.fake_vcenter import REQUESTS_BEFORE, FakeVCenter
 from tests.fixtures.pnic_samples import link, pnic, pnic_array
 from vcenter_event_assistant.collectors import entity_state, inventory_config, pnic_state
-from vcenter_event_assistant.db.models import InventoryConfigDiff, InventoryConfigState, InventorySyncState, VCenter
+from vcenter_event_assistant.db.models import (
+    InventoryConfigDiff,
+    InventoryConfigState,
+    InventoryEntityState,
+    InventorySyncState,
+    VCenter,
+)
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services import inventory
 from vcenter_event_assistant.services import inventory_config as service
@@ -208,6 +214,28 @@ async def test_a_dvs_failure_keeps_every_other_record(incident_db, center, monke
     assert (diff.attribute, diff.changed_after) == ("vlan", first.dvs[PG1].verified_at)
 
 
+@pytest.mark.parametrize("error", [
+    pytest.param(vmodl.query.InvalidProperty(name="config"), id="rejected"),
+    pytest.param(ConnectionResetError(), id="connection-reset"),
+])
+async def test_a_dvs_failure_keeps_the_physical_nic_links(center, monkeypatch, error):
+    vcenter = with_dvs()
+    vcenter.values = {(moid, "config.network.pnic"): pnic_array([pnic(now=link(1_000))]) for moid in vcenter.hosts}
+    vcenter.on_request[PATH] = failing(error)
+    seen, verified = [], []
+    for dvs in (False, True):
+        await sync(monkeypatch, vcenter, dvs=dvs, inventory_state_pnic_enabled=True)
+        async with session_scope() as session:
+            rows = list(await session.scalars(
+                select(InventoryEntityState).where(InventoryEntityState.key == "host.pnic")))
+        status = (await stored(center)).status
+        verified.append({row.moid: row.verified_at for row in rows})
+        seen.append(({(row.moid, row.element): row.value for row in rows}, other_columns(status)))
+        assert (status.config_dvs_last_error is not None) is dvs
+    assert seen[0] == seen[1] and len(seen[0][0]) == 2 and seen[1][1]["state_pnic_last_error"] is None
+    assert all(verified[1][moid] > at for moid, at in verified[0].items())
+
+
 @both_databases
 async def test_a_stalled_dvs_read_leaves_the_configuration_saved_first(incident_db, center, monkeypatch):
     vcenter = with_dvs()
@@ -294,6 +322,46 @@ async def test_kinds_that_come_back_are_held_again(center, monkeypatch):
         assert DVS in after.dvs and result(after.status, "empty_held") == [held]
 
 
+@pytest.mark.parametrize("returned", [
+    pytest.param({}, id="unreadable-round-is-not-the-first-absence"),
+    pytest.param({"dvs-1": None}, id="unreadable-round-shows-the-kind-is-back"),
+])
+async def test_a_round_without_values_never_counts_as_an_absence(center, monkeypatch, returned):
+    vcenter = with_dvs()
+    await sync(monkeypatch, vcenter)
+    readable, unreadable = vcenter.portgroups, dict.fromkeys(vcenter.portgroups)
+    if returned:  # 1 回目の 0 件の後に、値は読めないが分散スイッチが戻る。
+        vcenter.switches = {}
+        await sync(monkeypatch, vcenter)
+        assert result((await stored(center)).status, "empty_held") == ["dvs"]
+    vcenter.switches, vcenter.portgroups = returned, unreadable
+    await sync(monkeypatch, vcenter)
+    status = (await stored(center)).status
+    assert status.config_dvs_last_error.startswith("DvsReadMissing") and status.config_dvs_empty_held is None
+    vcenter.switches, vcenter.portgroups = {}, readable
+    await sync(monkeypatch, vcenter)
+    after = await stored(center)
+    assert DVS in after.dvs and result(after.status, "last_error", "empty_held") == [GONE, "dvs"]
+
+
+async def test_portgroups_seen_only_by_the_relations_are_held_and_then_kept(center, monkeypatch):
+    vcenter = with_dvs()
+    await sync(monkeypatch, vcenter)
+    portgroups = vcenter.portgroups
+    vcenter.on_request[PATH] = lambda moids: vcenter.portgroups.clear()
+    succeeded = []
+    for _ in range(3):
+        vcenter.portgroups = dict(portgroups)
+        before = (await stored(center)).status.config_dvs_last_success_at
+        await sync(monkeypatch, vcenter)
+        after = await stored(center)
+        succeeded.append(after.status.config_dvs_last_success_at > before)
+        assert after.dvs.keys() == {DVS, PG1, PG2} and result(after.status, "empty_held") == ["dvs_portgroup"]
+    # 1 回目だけ失敗にし、その後は、読めなかった対象として残し続ける。
+    assert succeeded == [False, True, True]
+    assert after.status.config_dvs_last_warning.startswith("値を読めなかった対象が 2 件ありました")
+
+
 @both_databases
 async def test_only_portgroups_missing_from_both_reads_lose_their_rows(incident_db, center, monkeypatch):
     vcenter = with_dvs()
@@ -349,7 +417,45 @@ async def test_the_record_starts_over(incident_db, center, monkeypatch, change):
     assert after.status.config_first_success_at.replace(tzinfo=timezone.utc) == old
 
 
-async def test_a_relation_failure_is_recorded_only_after_the_first_success(center, monkeypatch):
+@both_databases
+async def test_a_replaced_vcenter_without_dvs_loses_the_old_rows_at_once(incident_db, center, monkeypatch):
+    await sync(monkeypatch, with_dvs())
+    replaced = FakeVCenter(uuid="vc-2")
+    await sync(monkeypatch, replaced)
+    after = await stored(center)
+    assert after.dvs == {} and after.diffs == []
+    assert result(after.status, "instance_uuid", "first_success_at", "last_error", "empty_held") == [
+        "vc-2", None, None, None]
+
+
+async def test_the_success_time_never_goes_back(center, monkeypatch):
+    vcenter, ahead = with_dvs(), datetime(2099, 1, 1, tzinfo=timezone.utc)
+    await sync(monkeypatch, vcenter)
+    async with session_scope() as session:
+        await session.execute(update(InventorySyncState).values(config_dvs_last_success_at=ahead))
+    await sync(monkeypatch, vcenter)
+    assert (await stored(center)).status.config_dvs_last_success_at.replace(tzinfo=timezone.utc) == ahead
+
+
+async def test_a_vcenter_that_is_no_longer_read_keeps_no_failure(center, monkeypatch):
+    """分散スイッチを撤去して行が消えた後は、関係の読み取りの失敗を残さない（読まないので、消す回が来ない）。"""
+    vcenter = with_dvs()
+    await sync(monkeypatch, vcenter)
+    vcenter.switches, vcenter.portgroups = {}, {}
+    for _ in range(2):
+        await sync(monkeypatch, vcenter)
+    before = await stored(center)
+    assert before.dvs == {} and before.status.config_dvs_last_success_at > before.status.config_dvs_last_failure_at
+    with monkeypatch.context() as broken:
+        broken.setattr(inventory, "read_inventory", failing(RuntimeError("x")))
+        await sync(broken, vcenter)
+    status = (await stored(center)).status
+    assert status.last_error == "RuntimeError: collector execution failed"
+    names = "last_success_at", "last_failure_at", "last_error"
+    assert result(status, *names) == result(before.status, *names)
+
+
+async def test_a_relation_failure_is_recorded_only_with_stored_rows(center, monkeypatch):
     vcenter = with_dvs()
     with monkeypatch.context() as broken:
         broken.setattr(inventory, "read_inventory", failing(RuntimeError("x")))

@@ -92,7 +92,7 @@ from vcenter_event_assistant.services.entity_state import (
 )
 from vcenter_event_assistant.services.inventory_config import (
     config_baselines,
-    dvs_config_recorded,
+    has_dvs_config,
     persist_dvs_config,
     persist_inventory_config,
 )
@@ -202,7 +202,7 @@ async def _dvs_config_tail(settings: Settings, vcenter_id: UUID) -> TailRead | N
     if not (settings.inventory_config_enabled and settings.inventory_config_dvs_enabled):
         return None
     async with session_scope(settings=settings) as session:
-        stored, recorded = await dvs_config_recorded(session, vcenter_id)
+        stored = await has_dvs_config(session, vcenter_id)
     return TailRead(
         timeout_error=DvsReadTimeout,
         missing_error=DvsReadMissing,
@@ -212,7 +212,8 @@ async def _dvs_config_tail(settings: Settings, vcenter_id: UUID) -> TailRead | N
         wanted=lambda observation: stored or any(
             obj.entity_type == DVS_PORTGROUP_TYPE for obj in observation.objects.values()
         ),
-        record_relation_failure=recorded,
+        # 行が無ければ次の回に読むとは限らず、残した失敗を消す成功が来ないことがある。
+        record_relation_failure=stored,
     )
 
 
