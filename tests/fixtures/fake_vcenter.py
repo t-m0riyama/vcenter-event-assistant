@@ -16,6 +16,24 @@ from pyVmomi import SoapAdapter, vim, vmodl
 
 PC = vmodl.query.PropertyCollector
 CERTIFICATE_END = datetime(2035, 1, 1, tzinfo=timezone.utc)
+# main（9c4dc86b）のコードで、同じ偽の vCenter に送った要求の列。ホスト 2 台、追加の読み取りはすべて有効。
+REQUESTS_BEFORE = [
+    "RetrieveContent", "CreateContainerView", "RetrievePropertiesEx name", "Destroy",
+    "CreateContainerView", "RetrievePropertiesEx name", "Destroy",
+    "CreateContainerView", "RetrievePropertiesEx name", "Destroy",
+    "RetrievePropertiesEx runtime.healthSystemRuntime",
+    "RetrievePropertiesEx configManager.certificateManager", "RetrievePropertiesEx certificateInfo",
+    "licenseAssignmentManager", "QueryAssignedLicenses", "licenses",
+    "RetrievePropertiesEx configManager.dateTimeSystem", "CurrentTime", "QueryDateTime", "QueryDateTime",
+    "RetrieveContent", "Logout",
+]
+# 同じく main の、基本の状態の要求（6 番目）が読むパス。
+BASE_PATHS_BEFORE = (
+    "name", "summary.config.template", "runtime.connectionState", "runtime.powerState",
+    "guest.toolsRunningStatus", "guest.toolsVersionStatus2", "guestHeartbeatStatus", "snapshot",
+    "name", "runtime.connectionState", "runtime.bootTime", "runtime.inMaintenanceMode", "overallStatus",
+    "name", "overallStatus",
+)
 
 
 class FakeVCenter(SoapAdapter.SoapStubAdapter):

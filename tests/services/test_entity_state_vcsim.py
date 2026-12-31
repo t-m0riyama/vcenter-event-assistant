@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import ssl
 import subprocess
 import time
@@ -22,6 +23,7 @@ import pytest
 from pyVim.connect import SmartConnect
 from sqlalchemy import select
 
+from tests.fixtures.pnic_samples import SAMPLES
 from vcenter_event_assistant.auth.timeutil import utcnow
 from vcenter_event_assistant.db.models import (
     InventoryEntityState,
@@ -327,3 +329,37 @@ async def test_tail_read_keeps_the_session_after_the_socket_timeout_changes(vcsi
     # 開き直した接続の時間切れは、締め切り（0.1T の 30 秒）までの残り。元の設定は変えない。
     assert 0 < socket_timeout <= 30
     assert connections[0]._stub.schemeArgs["timeout"] == 600
+
+
+async def test_physical_nic_links_are_recorded_through_the_sync(vcsim, monkeypatch):
+    """物理 NIC のリンク（Issue #567 の PR C1b）。設定だけを有効にし、本体の読み取りを通す。"""
+    peers = []
+
+    def connect(**_):
+        si = SmartConnect(host="127.0.0.1", port=vcsim.port, user=vcsim.user, pwd=vcsim.pwd,
+                          sslContext=ssl._create_unverified_context(), httpConnectionTimeout=600)
+        opened = socket.create_connection
+        monkeypatch.setattr(socket, "create_connection", lambda address, *args, **kwargs: (
+            peers.append(address), opened(address, *args, **kwargs))[1])
+        return si
+
+    monkeypatch.setattr(inventory, "connect_vcenter", connect)
+    async with session_scope() as session:
+        session.add(VCenter(name="vcsim", host="vc.example", port=443, username="u", password="p"))
+    settings = require_settings().model_copy(update={"inventory_state_pnic_enabled": True})
+    for _ in range(2):
+        await inventory.sync_inventory(settings)
+    async with session_scope() as session:
+        rows = (await session.scalars(
+            select(InventoryEntityState).where(InventoryEntityState.key == "host.pnic"))).all()
+        hosts = set(await session.scalars(
+            select(InventoryEntityState.moid).where(InventoryEntityState.key == "host.connection")))
+    _, changes, status = await stored()
+    assert status.state_pnic_last_error is None and status.state_pnic_last_warning is None
+    assert hosts and {row.moid for row in rows} == hosts and len(rows) == status.state_pnic_object_count
+    (sample,) = [sample for sample in SAMPLES if sample.origin == "vcsim"]
+    for host in hosts:
+        assert {row.element: row.value for row in rows if row.moid == host} == sample.expected
+    assert not [change for change in changes if change.key == "host.pnic"]
+    # 接続を開き直しても、宛先は 127.0.0.1 の vcsim だけである。
+    assert set(peers) == {("127.0.0.1", vcsim.port)}
