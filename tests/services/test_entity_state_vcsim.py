@@ -283,3 +283,47 @@ async def test_vcsim_sync_records_current_states_and_power_off_change(vcsim, mon
     assert not [key for key in rows if key[1] == "host.time"]
     # 変化の行ができた後も、キーはどこにも無い。
     await _check_no_license_keys(keys)
+
+
+async def test_tail_read_keeps_the_session_after_the_socket_timeout_changes(vcsim, monkeypatch):
+    """最後の読み取り（TailRead。Issue #567 の PR C1a）が接続を開き直しても、同じログインのまま読める。"""
+    seen = []
+    connections = []
+
+    def connect(**_):
+        si = SmartConnect(
+            host="127.0.0.1", port=vcsim.port, user=vcsim.user, pwd=vcsim.pwd,
+            sslContext=ssl._create_unverified_context(), httpConnectionTimeout=600,
+        )
+        connections.append(si)
+        return si
+
+    def read(content, observation, hosts, deadline):
+        stub = content.propertyCollector._stub
+        # currentSession は、ログインが続いていなければ None になる。
+        seen.append((deadline, len(stub.pool), len(hosts)))
+        session = content.sessionManager.currentSession
+        (conn, _), = stub.pool
+        seen.append((session.userName, conn.sock.gettimeout()))
+        return []
+
+    async def persist(session, vcenter_id, observation, result):
+        pass
+
+    tail = inventory.TailRead(TimeoutError, LookupError, read, lambda observation: [], persist)
+
+    async def prepare(settings, vcenter_id):
+        return tail
+
+    monkeypatch.setattr(inventory, "_TAIL_SOURCES", {"state_pnic": prepare})
+    monkeypatch.setattr(inventory, "connect_vcenter", connect)
+    async with session_scope() as session:
+        session.add(VCenter(name="vcsim", host="vc.example", port=443, username="u", password="p"))
+    await inventory.sync_inventory(require_settings())
+    _, _, status = await stored()
+    assert status.state_pnic_last_error is None and status.state_last_error is None
+    (_, pooled, hosts), (user, socket_timeout) = seen
+    assert pooled == 0 and hosts > 0 and user == vcsim.user
+    # 開き直した接続の時間切れは、締め切り（0.1T の 30 秒）までの残り。元の設定は変えない。
+    assert 0 < socket_timeout <= 30
+    assert connections[0]._stub.schemeArgs["timeout"] == 600
