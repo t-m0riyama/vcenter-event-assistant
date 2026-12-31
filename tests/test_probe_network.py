@@ -136,6 +136,7 @@ def test_dvs_prints_the_verdict_first_and_counts_without_names(run, monkeypatch)
     assert "[8-2] app_read ok" in verdict
     assert "[8-2] app_read dvs recorded=1 carried=0 unknown_type=0" in verdict
     assert "[8-2] app_read dvs_portgroup recorded=3 carried=0 unknown_type=0" in verdict
+    assert "[8-2] normalized dvs_portgroup vlan inherited=1 none=0 value=2" in verdict
     assert "[8-3] app_would_read=yes relation_portgroups=3" in verdict
     assert re.fullmatch(r"\[8-6\] app_read seconds=\d+\.\d{3} limit_seconds=30\.0", _starting(verdict, "[8-6] app_read"))
     assert "[8-7] session_after_reconnect=kept" in verdict
@@ -145,7 +146,6 @@ def test_dvs_prints_the_verdict_first_and_counts_without_names(run, monkeypatch)
         "[8-2] vlan scope=dvs_portgroup type=VlanIdSpec count=2",
         "[8-2] vlan scope=dvs_portgroup type=TrunkVlanSpec count=1",
         "[8-2] uplink_port_policy type=NameArrayUplinkPortPolicy count=1",
-        "[8-2] normalized dvs_portgroup vlan inherited=1 none=0 value=2",
         "[8-3] uplink_portgroup switches_with=1 switches_without=0 seen_in_portgroups=1",
         "[8-4] marks scope=dvs_portgroup item=teaming_policy whole=true item_mark=false has_value=yes count=1",
         "[8-4] marks scope=dvs_portgroup item=uplink_order whole=true item_mark=true has_value=yes count=2",

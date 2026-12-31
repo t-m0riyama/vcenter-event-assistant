@@ -461,7 +461,9 @@ def probe_dvs(content: Any, *, timeout: float, interval: int) -> int:
     print(f"[8-1] objects dvs={counts[0]} dvs_portgroup={counts[1]}")
     if empty:
         print("[8-1] 分散スイッチも分散ポートグループも 1 つも見えません。パスと値は確かめられていません。")
-    for line in (*path_lines, *_dvs_app_lines(app)):
+    # 値が空のままの項目が分かるよう、正規化した後の項目ごとの数も判定の側に出す。
+    values = [] if app.value is None else _normalized_lines(app.value)
+    for line in (*path_lines, *_dvs_app_lines(app), *values):
         print(line)
     print(f"[8-3] app_would_read={condition}")
     print(f"[8-6] app_read {app.timing}")
@@ -482,8 +484,6 @@ def probe_dvs(content: Any, *, timeout: float, interval: int) -> int:
         types = Counter(obj.entity_type for obj in app.value.objects.values())
         for name, count in sorted(types.items()):
             print(f"[8-2] object type={name} count={count}")
-        for line in _normalized_lines(app.value):
-            print(line)
     if switches is not None:
         for line in _switch_lines(switches, portgroups):
             print(line)

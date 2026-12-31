@@ -932,13 +932,14 @@ uv run --project <worktree> python <worktree>/scripts/probe_inventory_config.py 
 | 行 | 見ること |
 |---|---|
 | `path … ok`・`app_read ok` | パスが受け付けられた。拒まれると、`ok` の代わりに例外の型の名前（`vmodl.query.InvalidProperty` など）が出る。対象が 0 件のときの `ok` は、確かめたことにならない |
-| `app_read dvs`・`app_read dvs_portgroup` | `recorded` が値を読めた数、`carried` が値を読めなかった数（うち `unknown_type` は知らない型）。2 つの `recorded` がどちらも 0 なら、アプリの同期では失敗になる |
+| `app_read dvs`・`app_read dvs_portgroup` | `recorded` がアプリの記録する対象の数（項目が空でも数える）、`carried` が値を読めなかった数（うち `unknown_type` は知らない型）。2 つの `recorded` がどちらも 0 なら、アプリの同期では失敗になる |
+| `normalized <種類> <項目>` | 項目ごとの、継承している（`inherited`）・値が返らない（`none`）・値がある（`value`）数。`vlan` や `teaming_policy` がすべて `none` なら、値を読めていないので有効にしない。すべて `inherited` なら、上書きした値の返り方は確かめられていない |
 | `app_would_read` | 分散ポートグループが見え、アプリが読みに行くか。`no` なら、有効にしても（前の記録が無ければ）読まない |
 | `app_read … read= unread=`・`returned`・`nics` | 物理 NIC を読めたホストの数、返り方、リンクの有無ごとの NIC の数。`up` と `down` の数を vSphere Client と見比べる |
 | `app_read seconds= limit_seconds=` | 上限に収まるか。`--pnic` は、要求の数と、最も長い要求の秒数も出す |
 | `size` | 1 つあたりの大きさ。読んだ値を JSON にした長さで、SOAP の通信量ではない |
 | `session_after_reconnect` | `kept` なら、接続を開き直しても同じログインが続いている。`unknown` は確かめられなかった |
-| `missing_set` | 値を返せないと vCenter が答えた対象の数（権限の不足など）。権限が無くて見えない対象は、どの数にも入らない |
+| `missing_set` | 値を返せないと vCenter が答えた対象の数（権限の不足など。`--pnic` では `returned` の行の `missing`）。権限が無くて見えない対象は、どの数にも入らない |
 
 「内訳」には、狭いパスが通るか、VLAN の型、継承の印の組み合わせ（`whole` が全体、`item_mark` が項目の印。`-` は印が無い）、セキュリティの 2 つの入れ物の食い違い、`linkSpeed` の返り方などが並ぶ。終了コードは、確かめたいパスを 1 つも読めないとき、2 回目の読み取りが失敗したとき、接続できないときに 1 になる。分散スイッチや接続中のホストが 0 件なら、その旨を出して 0 で終わる。
 
