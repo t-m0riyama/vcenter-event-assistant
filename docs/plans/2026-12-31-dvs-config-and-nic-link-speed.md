@@ -646,7 +646,7 @@ DVS は、ホストを 1 台もつながなくても作れる見込みである�
 ### D1c. ① 画面と報告書の文、利用者ガイド
 
 - **範囲:** 2.3 の画面の文、2.5 の ① の分。
-- **触るファイル:** `frontend/src/api/schemas/inventory.ts`、`frontend/src/panels/timeline/TimelineConfigDiffSection.tsx`（`statusMessage`）・`TimelineConfigDiffList.tsx`（`valueText`）、`frontend/src/panels/entity/EntityEventSection.tsx`（`NO_CONFIG_DIFFS_NOTE`・`recordsDiffs`）・`entitySections.tsx`・`EntityDetailPanel.tsx`（種類の名前を渡す）、`frontend/src/panels/settings/VCentersPanel.tsx`、`frontend/src/help/tabHelpContent.ts:76`（「構成の差分（ホスト・VM・クラスタだけ）」）、`services/incident_timeline_export.py`、`docs/userguide/entity-detail.md:56`（「記録しているのはホスト・VM・クラスタだけ」）・`timeline.md`、`docs/features/config-change-detection.md`、`CHANGELOG.md`。文書には、設定名と「既定で無効。実機では未確認」を書く
+- **触るファイル:** `frontend/src/api/schemas/inventory.ts`、`frontend/src/panels/timeline/TimelineConfigDiffSection.tsx`（`statusMessage`）、`frontend/src/panels/entity/EntityEventSection.tsx`（`NO_CONFIG_DIFFS_NOTE`・`recordsDiffs`）・`entitySections.tsx`・`EntityDetailPanel.tsx`（種類の名前を渡す）、`frontend/src/panels/settings/VCentersPanel.tsx`、`frontend/src/help/tabHelpContent.ts:76`（「構成の差分（ホスト・VM・クラスタだけ）」）、`docs/userguide/entity-detail.md:56`（「記録しているのはホスト・VM・クラスタだけ」）・`timeline.md`、`docs/features/config-change-detection.md`、`CHANGELOG.md`。文書には、設定名と「既定で無効。実機では未確認」を書く。継承の印は D1b-2 で API が文に替えたので、`TimelineConfigDiffList.tsx` と `services/incident_timeline_export.py` では替えない
 - **テスト:**
   - **2.3 の表の 4 つの文が、DVPG と、種類の分かる DVS に出る。無効・一度も読めていない・失敗中では、0 件でも「差分はありません」と出ない**
   - 種類が分からない対象、標準のネットワーク、NSX のネットワーク、データストアで「差分はありません」と出ない
