@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import json
+import re
+from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from http.client import HTTPException
 from pathlib import Path
 from time import monotonic
+from types import SimpleNamespace
 from typing import Any
 
+from pyVmomi import vim
 from pyVmomi.VmomiJSONEncoder import VmomiJSONEncoder
 from pyVmomi.VmomiSupport import ManagedObject
 from sqlalchemy import select, text
@@ -16,6 +21,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from vcenter_event_assistant.collectors.connection import RequestDeadline, connect_vcenter
+from vcenter_event_assistant.collectors.inventory_config import PropertyRow
 from vcenter_event_assistant.db.models import VCenter
 from vcenter_event_assistant.settings import Settings
 
@@ -99,6 +105,8 @@ class LimitedRead[T]:
     error: str | None
     seconds: float
     limit: float
+    # 時間切れ・接続の失敗・ログインの切れ。続きの要求も同じ結果になるか、相手の負担になる。
+    fatal: bool = False
 
     @property
     def status(self) -> str:
@@ -112,31 +120,128 @@ class LimitedRead[T]:
 def limited_read[T](content: Any, seconds: float, read: Callable[[float], T]) -> LimitedRead[T]:
     """同期の最後の読み取りと同じく、接続を開き直して ``read(締め切り)`` を呼び、``seconds`` 秒で切る。"""
     started = monotonic()
-    value, error = None, None
+    value, error, fatal = None, None, False
     try:
         with RequestDeadline(content.propertyCollector._stub, seconds):
             value = read(started + seconds)
     except Exception as exc:
         error = type(exc).__name__
-    return LimitedRead(value, error, monotonic() - started, seconds)
+        fatal = isinstance(exc, (OSError, HTTPException, vim.fault.NotAuthenticated))
+    return LimitedRead(value, error, monotonic() - started, seconds, fatal)
 
 
-def session_key(content: Any, seconds: float) -> LimitedRead[str | None]:
-    """今のログインのキー。比べるためだけに使い、表示しない。"""
+def read_login(content: Any) -> tuple[str | None, str]:
+    """今のログインのキー（比べるためだけに使い、表示しない）と、読めなかったときの型の名前。
 
-    def read(_deadline: float) -> str | None:
+    元の接続のまま読む。``limited_read`` は接続を閉じ直すので、最初の ``limited_read`` より前に呼ぶ。
+    """
+    try:
         session = content.sessionManager.currentSession
-        return None if session is None else session.key
+    except Exception as exc:
+        return None, type(exc).__name__
+    return (None, "none") if session is None else (session.key, "ok")
 
-    return limited_read(content, seconds, read)
+
+def session_line(content: Any, login: tuple[str | None, str], seconds: float) -> str:
+    """接続を開き直した後も、``login`` と同じログインが続いているか。"""
+    key, before = login
+    after = limited_read(content, seconds, lambda _deadline: content.sessionManager.currentSession)
+    if key is None:
+        status = f"unknown before={before} after={after.status}"
+    elif after.error is not None and after.error != vim.fault.NotAuthenticated.__name__:
+        status = f"unknown after={after.error}"
+    elif after.value is None:
+        status = "lost"
+    else:
+        status = "kept" if after.value.key == key else "changed"
+    return f"[8-7] session_after_reconnect={status}"
 
 
-def session_status(before: LimitedRead[str | None], after: LimitedRead[str | None]) -> str:
-    """接続を開き直す前と後で、同じログインが続いているか。"""
-    if before.error or after.error:
-        return f"unknown before={before.status} after={after.status}"
-    if before.value is None:
-        return "unknown before=none"
-    if after.value is None:
-        return "lost"
-    return "kept" if before.value == after.value else "changed"
+def emit(*lines: str) -> None:
+    """途中で止めても残るよう、すぐに書き出す。"""
+    for line in lines:
+        print(line, flush=True)
+
+
+def guarded(prefix: str, make: Callable[[], Iterable[str]]) -> list[str]:
+    """集計の行を作る。欠けた値などで失敗したら、その集計だけを unknown にする。"""
+    try:
+        return [f"{prefix} {line}" for line in make()]
+    except Exception as exc:
+        return [f"{prefix} unknown {type(exc).__name__}"]
+
+
+def counted(prefix: str, make: Callable[[], Iterable[str]]) -> list[str]:
+    return guarded(prefix, lambda: [f"{key} count={n}" for key, n in sorted(Counter(make()).items())])
+
+
+def version_line(content: Any) -> str:
+    """版だけを出す（ビルド番号・名前・instanceUuid は出さない）。"""
+    found = (str(getattr(content.about, name, None)) for name in ("version", "apiVersion"))
+    version, api = (text if re.fullmatch(r"\d+(\.\d+)*", text) else "unknown" for text in found)
+    return f"[3.4-8] vcenter version={version} api_version={api}"
+
+
+def keep_alive_wait(si: Any, seconds: int, sleep: Callable[[float], None], every: int = 60) -> None:
+    """``seconds`` 秒待つ。途中で CurrentTime を呼び、セッションを保つ。"""
+    remaining = seconds
+    while remaining > 0:
+        chunk = min(every, remaining)
+        sleep(chunk)
+        remaining -= chunk
+        if remaining > 0:
+            si.CurrentTime()
+
+
+class RecordingCollector:
+    """本体の読み取りに渡し、要求ごとの時間と、返った生の値を控える。要求の中身は変えない。"""
+
+    def __init__(self, collector: Any) -> None:
+        self._collector = collector
+        self.rows: dict[str, PropertyRow] = {}
+        # 要求ごとの、明示した対象の数（続きのページは 0）、秒数、例外の型の名前。
+        self.requests: list[tuple[int, float, str | None]] = []
+        # 値を返せなかった理由の型の名前。文と対象は持たない。
+        self.faults: Counter[str] = Counter()
+
+    def _call(self, targets: int, send: Callable[[], Any]) -> Any:
+        started, error = monotonic(), None
+        try:
+            page = send()
+        except Exception as exc:
+            error = type(exc).__name__
+            raise
+        finally:
+            self.requests.append((targets, monotonic() - started, error))
+        for item in page.objects if page is not None else ():
+            self.faults.update(type(prop.fault).__name__ for prop in item.missingSet)
+            self.rows[item.obj._moId] = PropertyRow(
+                item.obj,
+                {prop.name: prop.val for prop in item.propSet},
+                {prop.path for prop in item.missingSet},
+            )
+        return page
+
+    def RetrievePropertiesEx(self, *, specSet: Any, options: Any) -> Any:
+        return self._call(
+            len(specSet[0].objectSet),
+            lambda: self._collector.RetrievePropertiesEx(specSet=specSet, options=options),
+        )
+
+    def ContinueRetrievePropertiesEx(self, token: str) -> Any:
+        return self._call(0, lambda: self._collector.ContinueRetrievePropertiesEx(token))
+
+    def CancelRetrievePropertiesEx(self, token: str) -> Any:
+        return self._collector.CancelRetrievePropertiesEx(token)
+
+
+def recording(content: Any) -> tuple[Any, RecordingCollector]:
+    """本体の読み取りに渡す接続の写しと、その要求を控えるもの。"""
+    collector = RecordingCollector(content.propertyCollector)
+    return SimpleNamespace(
+        propertyCollector=collector, viewManager=content.viewManager, rootFolder=content.rootFolder
+    ), collector
+
+
+def fault_names(faults: Counter[str]) -> str:
+    return ",".join(f"{name}:{n}" for name, n in sorted(faults.items())) or "-"

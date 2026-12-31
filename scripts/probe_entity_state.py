@@ -32,7 +32,7 @@ import math
 import re
 import sys
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from time import monotonic, sleep
@@ -70,33 +70,15 @@ from vcenter_event_assistant.settings import get_settings
 from vcenter_event_assistant.settings_binding import bind_settings
 
 if TYPE_CHECKING or __package__:
-    from ._probe_vcenter import (
-        LimitedRead,
-        _find_vcenter,
-        distribution,
-        json_size,
-        limited_read,
-        session_key,
-        session_status,
-        connect as _connect,
-    )
+    from . import _probe_vcenter as lib
+    from ._probe_vcenter import _find_vcenter, connect as _connect
 else:
-    from _probe_vcenter import (
-        LimitedRead,
-        _find_vcenter,
-        distribution,
-        json_size,
-        limited_read,
-        session_key,
-        session_status,
-        connect as _connect,
-    )
+    import _probe_vcenter as lib
+    from _probe_vcenter import _find_vcenter, connect as _connect
 
 _NO_DEADLINE = float("inf")
 MAX_SNAPSHOT_DEPTH = 64
 _MAX_DIFF_VALUES = 20
-# 待ちの間にセッションが切れないよう、この間隔で CurrentTime を呼ぶ。
-_KEEPALIVE_SECONDS = 60
 # パスごとの確かめで外してよい例外（パスや型を vCenter が受け付けなかった）。それ以外は止める。
 _REJECTED_PATH_ERRORS = (vmodl.query.InvalidProperty, vmodl.fault.InvalidType)
 # 道具だけで読むパス。guest.guestState は GuestInfo の必須の項目なので、入れ子のパスの返り方を
@@ -550,7 +532,7 @@ def _size_by_type(label: str, rows: list[PropertyRow]) -> None:
     for row in rows:
         by_type.setdefault(row.ref._wsdlName, []).append(row.props)
     for kind, props in sorted(by_type.items()):
-        print(f"{label} {kind} objects={len(props)} bytes={json_size(props)}")
+        print(f"{label} {kind} objects={len(props)} bytes={lib.json_size(props)}")
 
 
 def sample(content: Any, paths: dict[Any, tuple[str, ...]], label: str) -> Sample:
@@ -674,7 +656,7 @@ def report_sensors(label: str, sample: SensorSample) -> None:
             if h.returned == "value"
         ),
     )
-    print(f"{label} sensors numeric_per_host {distribution([h.numeric for h in hosts])}")
+    print(f"{label} sensors numeric_per_host {lib.distribution([h.numeric for h in hosts])}")
     print(
         f"{label} sensors with_id={sum(h.with_id for h in hosts)}"
         f" without_id={sum(h.numeric - h.with_id for h in hosts)}"
@@ -750,7 +732,7 @@ def sample_sensors(content: Any, label: str, hosts: list[str]) -> SensorSample:
     pages = math.ceil(len(rows) / SENSOR_PAGE_SIZE) if rows else 0
     print(
         f"{label} sensors seconds={seconds:.3f} pages={pages} page_size={SENSOR_PAGE_SIZE}"
-        f" bytes={json_size([row.props for row in rows])}"
+        f" bytes={lib.json_size([row.props for row in rows])}"
     )
     result = summarize_sensors(rows, complete)
     report_sensors(label, result)
@@ -962,70 +944,21 @@ def sample_expirations(content: Any, label: str, hosts: list[str]) -> Expiration
 _PNIC_ITEMS = ("link", "speed_mb", "duplex", "configured_speed_mb", "configured_duplex", "max_speed_mb")
 
 
-class _RecordingCollector:
-    """本体の読み取りに渡し、要求ごとの時間と、返った生の値を控える。要求の中身は変えない。"""
-
-    def __init__(self, collector: Any) -> None:
-        self._collector = collector
-        self.rows: dict[str, PropertyRow] = {}
-        # 要求ごとの、ホストの数（続きのページは 0）、秒数、例外の型の名前。
-        self.requests: list[tuple[int, float, str | None]] = []
-
-    def _call(self, hosts: int, send: Callable[[], Any]) -> Any:
-        started, error = monotonic(), None
-        try:
-            page = send()
-        except Exception as exc:
-            error = type(exc).__name__
-            raise
-        finally:
-            self.requests.append((hosts, monotonic() - started, error))
-        for item in page.objects if page is not None else ():
-            self.rows[item.obj._moId] = PropertyRow(
-                item.obj,
-                {prop.name: prop.val for prop in item.propSet},
-                {prop.path for prop in item.missingSet},
-            )
-        return page
-
-    def RetrievePropertiesEx(self, *, specSet: Any, options: Any) -> Any:
-        return self._call(
-            len(specSet[0].objectSet),
-            lambda: self._collector.RetrievePropertiesEx(specSet=specSet, options=options),
-        )
-
-    def ContinueRetrievePropertiesEx(self, token: str) -> Any:
-        return self._call(0, lambda: self._collector.ContinueRetrievePropertiesEx(token))
-
-    def CancelRetrievePropertiesEx(self, token: str) -> Any:
-        return self._collector.CancelRetrievePropertiesEx(token)
-
-
-@dataclass(frozen=True, slots=True)
-class _PnicContent:
-    """``read_host_pnics`` が使うのは propertyCollector だけである。"""
-
-    propertyCollector: _RecordingCollector
-
-
 def _read_pnics(
     content: Any, hosts: list[str], limit: float
-) -> tuple[LimitedRead[PnicRead], _RecordingCollector]:
-    recorder = _RecordingCollector(content.propertyCollector)
-    read = limited_read(
-        content, limit, lambda deadline: read_host_pnics(_PnicContent(recorder), hosts, deadline=deadline)
-    )
+) -> tuple[lib.LimitedRead[PnicRead], lib.RecordingCollector]:
+    copy, recorder = lib.recording(content)
+    read = lib.limited_read(content, limit, lambda deadline: read_host_pnics(copy, hosts, deadline=deadline))
     return read, recorder
 
 
-def _pnic_verdict(
-    read: LimitedRead[PnicRead], recorder: _RecordingCollector, hosts: int, session: str
-) -> list[str]:
-    result = f"[8-7] app_read {read.status} hosts={hosts}"
+def _pnic_verdict(read: lib.LimitedRead[PnicRead], recorder: lib.RecordingCollector, hosts: int) -> list[str]:
+    result = f"[8-7] app_read {read.status} app_sync={'ok' if read.value else 'fail'} hosts={hosts}"
     if read.value is not None:
         reasons = ",".join(read.value.reasons) or "-"
         result += f" read={len(read.value.hosts)} unread={read.value.unread} reasons={reasons}"
-    returned = Counter(classify(row, PNIC_PATH) for row in recorder.rows.values())
+    rows = recorder.rows.values()
+    returned = Counter(classify(row, PNIC_PATH) for row in rows)
     lines = [
         result,
         "[8-7] returned " + " ".join(
@@ -1035,38 +968,50 @@ def _pnic_verdict(
     if read.value is not None:
         links = Counter(nic["link"] for nics in read.value.hosts.values() for nic in nics.values())
         lines.append(f"[8-7] nics total={links.total()} up={links['up']} down={links['down']}")
-    sizes = [json_size(row.get(PNIC_PATH)) for row in recorder.rows.values() if row.get(PNIC_PATH)]
     return [
         *lines,
         f"[8-6] app_read {read.timing} requests={len(recorder.requests)}"
         f" failed_requests={sum(error is not None for _, _, error in recorder.requests)}"
         f" request_seconds_max={max((seconds for _, seconds, _ in recorder.requests), default=0.0):.3f}",
-        f"[8-6] size bytes_per_host {distribution(sizes)}",
-        f"[8-7] session_after_reconnect={session}",
+        *lib.guarded("[8-6] size", lambda: [
+            "bytes_per_host " + lib.distribution(lib.json_size(value) for row in rows if (value := row.get(PNIC_PATH)))
+        ]),
+        f"[8-9] missing_set objects={sum(bool(row.missing) for row in rows)}"
+        f" faults={lib.fault_names(recorder.faults)}",
     ]
 
 
-def _pnic_details(recorder: _RecordingCollector) -> list[str]:
+def _speed_state(speed: Any) -> str:
+    return "none" if speed is None else "positive" if speed.speedMb > 0 else "zero"
+
+
+def _configured(nic: Any) -> str:
+    now, fixed = nic.linkSpeed, getattr(nic.spec, "linkSpeed", None)
+    if now is None or fixed is None:
+        return "none" if fixed is None else "different"
+    return "same" if (now.speedMb, now.duplex) == (fixed.speedMb, fixed.duplex) else "different"
+
+
+def _pnic_details(recorder: lib.RecordingCollector) -> list[str]:
     """生の値の返り方。本体は linkSpeed が無いか 0 ならリンクなしと読む（推測）ので、分けて数える。"""
-    links: Counter[tuple[str, str]] = Counter()
-    speeds: Counter[tuple[int, str]] = Counter()
-    configured: Counter[tuple[str, str]] = Counter()
-    for nic in (nic for row in recorder.rows.values() for nic in row.get(PNIC_PATH) or ()):
-        now, fixed = nic.linkSpeed, getattr(nic.spec, "linkSpeed", None)
-        state = "none" if now is None else "positive" if now.speedMb > 0 else "zero"
-        links[state, "yes" if nic.validLinkSpecification else "no"] += 1
-        if now is not None:
-            speeds[now.speedMb, str(bool(now.duplex)).lower()] += 1
-        same = now is not None and fixed is not None and (
-            (now.speedMb, now.duplex) == (fixed.speedMb, fixed.duplex)
-        )
-        configured["none" if fixed is None else "same" if same else "different", state] += 1
+    nics = [nic for row in recorder.rows.values() for nic in row.get(PNIC_PATH) or ()]
     return [
-        *(f"[8-7] link_speed={state} valid_specification={valid} count={n}"
-          for (state, valid), n in sorted(links.items())),
-        *(f"[8-7] speed_mb={speed} duplex={duplex} count={n}" for (speed, duplex), n in sorted(speeds.items())),
-        *(f"[8-8] configured={kind} link_speed={state} count={n}"
-          for (kind, state), n in sorted(configured.items())),
+        *lib.counted("[8-7]", lambda: (
+            f"link_speed={_speed_state(nic.linkSpeed)}"
+            f" valid_specification={'yes' if nic.validLinkSpecification else 'no'}" for nic in nics
+        )),
+        *lib.counted("[8-7]", lambda: (
+            f"speed_mb={nic.linkSpeed.speedMb} duplex={str(bool(nic.linkSpeed.duplex)).lower()}"
+            for nic in nics if nic.linkSpeed is not None
+        )),
+        *lib.guarded("[8-7] zero_or_missing", lambda: [
+            f"item=speedMb link_speed={sum(_speed_state(nic.linkSpeed) == 'zero' for nic in nics)}"
+            f" configured={sum(_speed_state(getattr(nic.spec, 'linkSpeed', None)) == 'zero' for nic in nics)}"
+            "（0 が返ったか、応答に欠けていたかは見分けられない）"
+        ]),
+        *lib.counted("[8-8]", lambda: (
+            f"configured={_configured(nic)} link_speed={_speed_state(nic.linkSpeed)}" for nic in nics
+        )),
         *(f"[8-6] request hosts={hosts or 'continued'} seconds={seconds:.3f} {error or 'ok'}"
           for hosts, seconds, error in recorder.requests),
     ]
@@ -1089,51 +1034,40 @@ def _pnic_changes(before: PnicRead, after: PnicRead) -> list[str]:
 def probe_pnics(si: Any, content: Any, *, timeout: float, interval: int, reads: int) -> int:
     """接続中のホストを本体と同じく選び、物理 NIC を本体の読み取りで ``reads`` 回読む。"""
     limit = timeout * _TAIL_READ_FRACTION
-    base = limited_read(
+    login = lib.read_login(content)
+    lib.emit("== 判定の材料（計画書 3.4 の 2）。これだけでは有効にできない（6.1）", lib.version_line(content))
+    base = lib.limited_read(
         content, timeout,
         lambda deadline: read_entity_states(content, share_deadline=deadline, deadline=deadline),
     )
     if base.value is None:
-        print(f"ホストの一覧を読めませんでした: {base.error}", file=sys.stderr)
+        lib.emit(f"[8-7] hosts unread {base.error}（物理 NIC は読まない）")
+        lib.emit(lib.session_line(content, login, limit))
         return 1
     hosts = app_connected_hosts(base.value, ())
+    lib.emit(f"[8-7] hosts connected={len(hosts)}")
     if not hosts:
-        print("[8-7] 接続中のホストがありません。物理 NIC は確かめられていません。")
+        lib.emit("[8-7] 接続中のホストがありません。物理 NIC は確かめられていません。")
         return 0
-    login = session_key(content, limit)
     before, recorder = _read_pnics(content, hosts, limit)
-    session = session_status(login, session_key(content, limit))
-    print("== 判定の材料（計画書 3.4 の 2）。これだけでは有効にできない（6.1）")
-    for line in _pnic_verdict(before, recorder, len(hosts), session):
-        print(line)
-    print("== 内訳")
-    for line in _pnic_details(recorder):
-        print(line)
+    lib.emit(*_pnic_verdict(before, recorder, len(hosts)))
+    lib.emit(lib.session_line(content, login, limit), "== 内訳", *_pnic_details(recorder))
     if before.value is None:
         return 1
     for index in range(2, reads + 1):
-        sys.stdout.flush()
         _wait(si, interval)
         after, recorder = _read_pnics(content, hosts, limit)
-        print(f"[8-6] app_read{index} {after.status} {after.timing} requests={len(recorder.requests)}")
+        lib.emit(f"[8-6] app_read{index} {after.status} {after.timing} requests={len(recorder.requests)}")
         if after.value is None:
             return 1
         assert before.value is not None
-        for line in _pnic_changes(before.value, after.value):
-            print(line)
+        lib.emit(*_pnic_changes(before.value, after.value))
         before = after
     return 0
 
 
 def _wait(si: Any, seconds: int) -> None:
-    """``seconds`` 秒待つ。途中で CurrentTime を呼び、セッションを保つ。"""
-    remaining = seconds
-    while remaining > 0:
-        chunk = min(_KEEPALIVE_SECONDS, remaining)
-        sleep(chunk)
-        remaining -= chunk
-        if remaining > 0:
-            si.CurrentTime()
+    lib.keep_alive_wait(si, seconds, sleep)
 
 
 def main(argv: list[str] | None = None) -> int:

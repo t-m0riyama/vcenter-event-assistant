@@ -11,7 +11,7 @@ import argparse
 import asyncio
 import sys
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any
 
@@ -48,27 +48,11 @@ from vcenter_event_assistant.settings import get_settings
 from vcenter_event_assistant.settings_binding import bind_settings
 
 if TYPE_CHECKING or __package__:
-    from ._probe_vcenter import (
-        LimitedRead,
-        _find_vcenter,
-        distribution,
-        json_size,
-        limited_read,
-        session_key,
-        session_status,
-        connect as _connect,
-    )
+    from . import _probe_vcenter as lib
+    from ._probe_vcenter import _find_vcenter, connect as _connect
 else:
-    from _probe_vcenter import (
-        LimitedRead,
-        _find_vcenter,
-        distribution,
-        json_size,
-        limited_read,
-        session_key,
-        session_status,
-        connect as _connect,
-    )
+    import _probe_vcenter as lib
+    from _probe_vcenter import _find_vcenter, connect as _connect
 
 _NO_DEADLINE = float("inf")
 
@@ -92,7 +76,7 @@ def _size_by_type(stage: str, rows: list[PropertyRow], *types: str) -> None:
     for row in rows:
         by_type.setdefault(row.ref._wsdlName, []).append(row.props)
     for kind, props in sorted(by_type.items()):
-        size = json_size(props)
+        size = lib.json_size(props)
         print(f"{stage} {kind} objects={len(props)} bytes={size}")
 
 
@@ -320,52 +304,64 @@ def _security_containers(setting: Any) -> Iterator[tuple[str, str]]:
             yield attr, "none" if new is None else "only_macManagementPolicy"
 
 
-def _setting_lines(scope: str, settings: list[Any]) -> list[str]:
-    """``defaultPortConfig`` の集計。VLAN は型の名前だけを数え、番号は出さない。"""
-    types = Counter(_type_name(setting) for setting in settings)
-    settings = [setting for setting in settings if setting is not None]
-    vlans = Counter(_type_name(getattr(setting, "vlan", None)) for setting in settings)
-    marks = Counter(mark for setting in settings for mark in _marks(setting))
-    containers = Counter(pair for setting in settings for pair in _security_containers(setting))
-    managements = [getattr(setting, "macManagementPolicy", None) for setting in settings]
-    without_values = sum(
-        item is not None
-        and not item.inherited
-        and all(getattr(item, attr) is None for attr in _SECURITY_ITEMS)
-        for item in managements
+def _mac_without_values(setting: Any) -> bool:
+    policy = getattr(setting, "macManagementPolicy", None)
+    return policy is not None and not policy.inherited and all(
+        getattr(policy, attr) is None for attr in _SECURITY_ITEMS
     )
+
+
+def _setting_lines(scope: str, found: list[Any]) -> list[str]:
+    """``defaultPortConfig`` の集計。VLAN は型の名前だけを数え、番号は出さない。"""
+    settings = [setting for setting in found if setting is not None]
+    vlans = [getattr(setting, "vlan", None) for setting in settings]
     return [
-        *(f"[8-2] setting scope={scope} type={name} count={n}" for name, n in sorted(types.items())),
-        *(f"[8-2] vlan scope={scope} type={name} count={n}" for name, n in sorted(vlans.items())),
-        *(
-            f"[8-4] marks scope={scope} item={item} whole={whole} item_mark={mark}"
-            f" has_value={'yes' if has_value else 'no'} count={n}"
-            for (item, whole, mark, has_value), n in sorted(marks.items())
-        ),
-        *(
-            f"[8-5] security scope={scope} item={item} containers={found} count={n}"
-            for (item, found), n in sorted(containers.items())
-        ),
-        f"[8-5] mac_overridden_without_values scope={scope} count={without_values}",
+        *lib.counted(f"[8-2] setting scope={scope}", lambda: (f"type={_type_name(item)}" for item in found)),
+        *lib.counted(f"[8-2] vlan scope={scope}", lambda: (f"type={_type_name(vlan)}" for vlan in vlans)),
+        *lib.guarded(f"[8-2] zero_or_missing scope={scope}", lambda: [
+            f"item=vlanId count={sum(getattr(vlan, 'vlanId', None) == 0 for vlan in vlans)}"
+            "（0 は「VLAN なし」か、応答に欠けていたか）"
+        ]),
+        *lib.counted(f"[8-4] marks scope={scope}", lambda: (
+            f"item={item} whole={whole} item_mark={mark} has_value={'yes' if has_value else 'no'}"
+            for setting in settings for item, whole, mark, has_value in _marks(setting)
+        )),
+        *lib.counted(f"[8-5] security scope={scope}", lambda: (
+            f"item={item} containers={containers}"
+            for setting in settings for item, containers in _security_containers(setting)
+        )),
+        *lib.guarded(f"[8-5] mac_overridden_without_values scope={scope}", lambda: [
+            f"count={sum(map(_mac_without_values, settings))}"
+        ]),
+    ]
+
+
+def _uplink_portgroups(configs: list[Any], portgroups: list[PropertyRow] | None) -> list[str]:
+    uplinks = [{ref._moId for ref in config.uplinkPortgroup or ()} for config in configs]
+    seen = {row.ref._moId for row in portgroups or ()}
+    return [
+        f"switches_with={sum(map(bool, uplinks))} switches_without={sum(not refs for refs in uplinks)}"
+        f" seen_in_portgroups={'unread' if portgroups is None else len(set().union(*uplinks) & seen)}"
     ]
 
 
 def _switch_lines(rows: list[PropertyRow], portgroups: list[PropertyRow] | None) -> list[str]:
     configs = [config for row in rows if (config := row.get("config")) is not None]
-    policies = Counter(_type_name(config.uplinkPortPolicy) for config in configs)
-    uplinks = [{ref._moId for ref in config.uplinkPortgroup or ()} for config in configs]
-    seen = {row.ref._moId for row in portgroups or ()}
-    members = [len(config.host or ()) for config in configs]
     return [
-        *(f"[8-2] switch_config type={name} count={n}"
-          for name, n in sorted(Counter(map(_type_name, configs)).items())),
-        *(f"[8-2] uplink_port_policy type={name} count={n}" for name, n in sorted(policies.items())),
-        f"[8-3] uplink_portgroup switches_with={sum(map(bool, uplinks))}"
-        f" switches_without={sum(not refs for refs in uplinks)}"
-        f" seen_in_portgroups={'unread' if portgroups is None else len(set().union(*uplinks) & seen)}",
+        *lib.counted("[8-2] switch_config", lambda: (f"type={_type_name(config)}" for config in configs)),
+        *lib.counted("[8-2] uplink_port_policy", lambda: (
+            f"type={_type_name(config.uplinkPortPolicy)}" for config in configs
+        )),
+        *lib.guarded("[8-2] zero_or_missing scope=dvs", lambda: [
+            f"item=maxMtu count={sum(getattr(config, 'maxMtu', None) == 0 for config in configs)}"
+            "（0 なら、応答に欠けていた見込み）"
+        ]),
+        *lib.guarded("[8-3] uplink_portgroup", lambda: _uplink_portgroups(configs, portgroups)),
         *_setting_lines("dvs_default", [config.defaultPortConfig for config in configs]),
-        f"[8-6] size host_members per_dvs {distribution(members)}"
-        f" bytes={sum(json_size(config.host or []) for config in configs)}",
+        *lib.guarded("[8-6] size host_members", lambda: [
+            f"per_dvs {lib.distribution(len(config.host or ()) for config in configs)}"
+            f" bytes={sum(lib.json_size(config.host or []) for config in configs)}"
+        ]),
     ]
 
 
@@ -383,40 +379,27 @@ def _normalized_lines(observation: DvsObservation) -> list[str]:
     ]
 
 
-def _proxy_switch_line(content: Any, limit: float) -> str:
-    read = limited_read(
-        content, limit,
-        lambda deadline: read_overview(content, {vim.HostSystem: ("name", _PROXY_SWITCH)}, deadline=deadline)[0],
-    )
-    if read.value is None:
-        return f"[5.1-1] proxy_switch {read.error}"
-    found = [switches for row in read.value if (switches := row.get(_PROXY_SWITCH))]
+def _proxy_switches(rows: list[PropertyRow]) -> list[str]:
+    found = [switches for row in rows if (switches := row.get(_PROXY_SWITCH))]
     pnics = resolved = 0
     for switch in (switch for switches in found for switch in switches):
         names = {port.key for port in switch.uplinkPort or () if port.value}
-        specs = getattr(switch.spec.backing, "pnicSpec", None) or ()
+        specs = getattr(getattr(switch.spec, "backing", None), "pnicSpec", None) or ()
         pnics += len(specs)
         resolved += sum(spec.uplinkPortKey in names for spec in specs)
-    return (
-        f"[5.1-1] proxy_switch hosts={len(read.value)} hosts_with={len(found)} switches={sum(map(len, found))}"
+    return [
+        f"hosts={len(rows)} hosts_with={len(found)} switches={sum(map(len, found))}"
         f" pnics={pnics} uplink_names_resolved={resolved}"
-    )
+    ]
 
 
-def _dvs_path(
-    content: Any, kind: Any, path: str, limit: float
-) -> tuple[list[PropertyRow] | None, str]:
-    read = limited_read(
-        content, limit,
-        lambda deadline: read_overview(content, {kind: ("name", path)}, deadline=deadline)[0],
-    )
-    stats = "" if read.value is None else f" {_path_stats(read.value, path)}"
-    line = f"[8-2] path {kind._wsdlName} {path} {read.status}{stats} seconds={read.seconds:.3f}"
-    return read.value, line
+def _recorded(observation: DvsObservation | None) -> bool:
+    """この読み取りを同期が成功とするか（対象が見えたのに値を 1 つも読めなければ失敗）。"""
+    return observation is not None and bool(observation.values or not observation.objects)
 
 
-def _dvs_app_lines(app: LimitedRead[DvsObservation]) -> list[str]:
-    lines = [f"[8-2] app_read {app.status}"]
+def _dvs_app_lines(app: lib.LimitedRead[DvsObservation]) -> list[str]:
+    lines = [f"[8-2] app_read {app.status} app_sync={'ok' if _recorded(app.value) else 'fail'}"]
     if app.value is not None:
         for category in ("dvs", "dvs_portgroup"):
             recorded, carried, unknown = (
@@ -426,90 +409,127 @@ def _dvs_app_lines(app: LimitedRead[DvsObservation]) -> list[str]:
             lines.append(
                 f"[8-2] app_read {category} recorded={recorded} carried={carried} unknown_type={unknown}"
             )
-    return lines
+        # 値が空のままの項目が分かるよう、正規化した後の項目ごとの数も判定の側に出す。
+        lines += _normalized_lines(app.value)
+    return [*lines, f"[8-6] app_read {app.timing}"]
 
 
-def probe_dvs(content: Any, *, timeout: float, interval: int) -> int:
-    """本体の読み取りと、生の値の集計を出す。パスが拒まれても、読めたものの結果を出す。"""
-    limit = timeout * _TAIL_READ_FRACTION
+class _Stopped(Exception):
+    """時間切れ・接続の失敗・ログインの切れ。残りの読み取りを送らない。"""
 
-    def app_read() -> LimitedRead[DvsObservation]:
-        return limited_read(content, limit, lambda deadline: read_dvs_config(content, deadline=deadline))
 
-    login = session_key(content, limit)
-    app = app_read()
-    session = session_status(login, session_key(content, limit))
-    # 本体の上限を超える環境でも大きさを測れるよう、本体のパスは同期の全体の上限まで待つ。
-    raw: dict[Any, list[PropertyRow] | None] = {}
-    path_lines = []
-    for kind, paths in DVS_PATHS.items():
-        raw[kind], line = _dvs_path(content, kind, paths[-1], timeout)
-        path_lines.append(line)
-    relations = limited_read(content, timeout, lambda deadline: read_inventory(content))
-    if relations.value is None:
-        condition = f"unknown relation_read={relations.error}"
-    else:
-        # 記録が無い環境で、本体が要求を送る条件（計画書 2.1）。
-        visible = sum(obj.entity_type == DVS_PORTGROUP_TYPE for obj in relations.value.objects.values())
-        condition = f"{'yes' if visible else 'no'} relation_portgroups={visible}"
-    switches, portgroups = raw[_DVS], raw[_DVPG]
-    counts = ["unread" if rows is None else str(len(rows)) for rows in (switches, portgroups)]
-    readable = [rows for rows in (switches, portgroups) if rows is not None]
-    empty = len(readable) == 2 and not any(readable)
+class _DvsProbe:
+    """読み取りを 1 つずつ送り、結果をすぐに出す。"""
 
-    print("== 判定の材料（計画書 3.4 の 4）。これだけでは有効にできない（6.1）")
-    print(f"[8-1] objects dvs={counts[0]} dvs_portgroup={counts[1]}")
-    if empty:
-        print("[8-1] 分散スイッチも分散ポートグループも 1 つも見えません。パスと値は確かめられていません。")
-    # 値が空のままの項目が分かるよう、正規化した後の項目ごとの数も判定の側に出す。
-    values = [] if app.value is None else _normalized_lines(app.value)
-    for line in (*path_lines, *_dvs_app_lines(app), *values):
-        print(line)
-    print(f"[8-3] app_would_read={condition}")
-    print(f"[8-6] app_read {app.timing}")
-    for kind, rows in raw.items():
-        if rows is not None:
-            sizes = distribution(json_size(row.get(DVS_PATHS[kind][-1])) for row in rows)
-            print(f"[8-6] size {kind._wsdlName} objects={len(rows)} bytes_per_object {sizes}")
-    print(f"[8-7] session_after_reconnect={session}")
-    print(f"[8-9] missing_set objects={sum(bool(row.missing) for rows in readable for row in rows)}")
-    if empty:
+    def __init__(self, si: Any, content: Any, timeout: float) -> None:
+        self.si, self.content, self.timeout = si, content, timeout
+        self.limit = timeout * _TAIL_READ_FRACTION
+        # まだ送っていない読み取り: 本体の 2 回、本体のパス、関係、狭いパス、proxySwitch。
+        self.unsent = 4 + len(DVS_PATHS) + sum(map(len, _DVS_NARROW_PATHS.values()))
+
+    def read[T](self, limit: float, read: Callable[[float], T]) -> lib.LimitedRead[T]:
+        self.unsent -= 1
+        return lib.limited_read(self.content, limit, read)
+
+    def app_read(self) -> lib.LimitedRead[DvsObservation]:
+        return self.read(self.limit, lambda deadline: read_dvs_config(self.content, deadline=deadline))
+
+    def path(self, kind: Any, path: str, limit: float, label: str = "") -> tuple[list[PropertyRow] | None, Counter[str]]:
+        copy, recorder = lib.recording(self.content)
+        read = self.read(
+            limit, lambda deadline: read_overview(copy, {kind: ("name", path)}, deadline=deadline)[0]
+        )
+        line = f"{label or '[8-2] path'} {kind._wsdlName} {path} "
+        if read.value is None:
+            line += str(read.error)
+        elif not read.value:
+            line += "unverified objects=0（0 件なので、パスが通るかは未確認）"
+        else:
+            line += f"ok {_path_stats(read.value, path)}"
+        faults = f" faults={lib.fault_names(recorder.faults)}" if recorder.faults else ""
+        lib.emit(f"{line}{faults} seconds={read.seconds:.3f}")
+        self.stop_if_fatal(read)
+        return read.value, recorder.faults
+
+    def stop_if_fatal(self, read: lib.LimitedRead[Any]) -> None:
+        if read.fatal:
+            raise _Stopped(read.error)
+
+    def run(self, interval: int) -> int:
+        login = lib.read_login(self.content)
+        lib.emit("== 判定の材料（計画書 3.4 の 4）。これだけでは有効にできない（6.1）", lib.version_line(self.content))
+        try:
+            return self._run(login, interval)
+        except _Stopped as stopped:
+            lib.emit(f"== 中止 {stopped}。残りの読み取りを送らずに止めた skipped_reads={self.unsent}")
+            return 1
+
+    def _run(self, login: tuple[str | None, str], interval: int) -> int:
+        app = self.app_read()
+        lib.emit(*_dvs_app_lines(app))
+        lib.emit(lib.session_line(self.content, login, self.limit))
+        self.stop_if_fatal(app)
+        # 本体の上限の近くでも大きさを測れるよう、本体のパスは同期の全体の上限まで待つ。
+        raw: dict[Any, list[PropertyRow] | None] = {}
+        faults: Counter[str] = Counter()
+        for kind, paths in DVS_PATHS.items():
+            path = paths[-1]
+            rows, found = self.path(kind, path, self.timeout)
+            raw[kind] = rows
+            faults += found
+            if rows is not None:
+                lib.emit(*lib.guarded(f"[8-6] size {kind._wsdlName}", lambda: [
+                    f"objects={len(rows)} bytes_per_object {lib.distribution(lib.json_size(row.get(path)) for row in rows)}"
+                ]))
+        switches, portgroups = raw[_DVS], raw[_DVPG]
+        counts = ["unread" if rows is None else str(len(rows)) for rows in (switches, portgroups)]
+        missing = sum(bool(row.missing) for rows in raw.values() for row in rows or ())
+        lib.emit(
+            f"[8-1] objects dvs={counts[0]} dvs_portgroup={counts[1]}",
+            f"[8-9] missing_set objects={missing} faults={lib.fault_names(faults)}",
+        )
+        relations = self.read(self.timeout, lambda deadline: read_inventory(self.content))
+        if relations.value is None:
+            condition = f"unknown relation_read={relations.error}"
+        else:
+            # 記録が無い環境で、本体が要求を送る条件（計画書 2.1）。
+            visible = sum(obj.entity_type == DVS_PORTGROUP_TYPE for obj in relations.value.objects.values())
+            condition = f"{'yes' if visible else 'no'} relation_portgroups={visible}"
+        lib.emit(f"[8-3] app_would_read={condition}")
+        self.stop_if_fatal(relations)
+        if switches == [] and portgroups == []:
+            lib.emit("[8-1] 分散スイッチも分散ポートグループも 1 つも見えません。パスと値は確かめられていません。")
+            return 0 if app.value is not None else 1
+
+        lib.emit("== 内訳")
+        if app.value is not None:
+            objects = app.value.objects.values()
+            lib.emit(*lib.counted("[8-2] object", lambda: (f"type={obj.entity_type}" for obj in objects)))
+        if switches is not None:
+            lib.emit(*_switch_lines(switches, portgroups))
+        if portgroups is not None:
+            lib.emit(*_setting_lines("dvs_portgroup", [row.get(_PORT_CONFIG) for row in portgroups]))
+        for kind, paths in _DVS_NARROW_PATHS.items():
+            for path in paths:
+                self.path(kind, path, self.limit)
+        hosts, _ = self.path(vim.HostSystem, _PROXY_SWITCH, self.limit, "[5.1-1] path")
+        if hosts is not None:
+            lib.emit(*lib.guarded("[5.1-1] proxy_switch", lambda: _proxy_switches(hosts)))
+        if app.value is None or not _recorded(app.value):
+            lib.emit("[3.4-6] changed not_compared（本体の読み取りが同期なら失敗になるため、2 回目は読まない）")
+            return 1
+        lib.keep_alive_wait(self.si, interval, sleep)
+        again = self.app_read()
+        lib.emit(f"[8-6] app_read2 {again.status} {again.timing}")
+        if again.value is None:
+            return 1
+        before, after = app.value.values, again.value.values
+        lib.emit(
+            f"[3.4-6] compared={len(before.keys() & after.keys())}"
+            f" only_before={len(before.keys() - after.keys())} only_after={len(after.keys() - before.keys())}",
+            *(f"[3.4-6] {line}" for line in _changed_lines(before, after)),
+        )
         return 0
-
-    print("== 内訳")
-    for kind, paths in _DVS_NARROW_PATHS.items():
-        for path in paths:
-            print(_dvs_path(content, kind, path, limit)[1])
-    if app.value is not None:
-        types = Counter(obj.entity_type for obj in app.value.objects.values())
-        for name, count in sorted(types.items()):
-            print(f"[8-2] object type={name} count={count}")
-    if switches is not None:
-        for line in _switch_lines(switches, portgroups):
-            print(line)
-    if portgroups is not None:
-        for line in _setting_lines("dvs_portgroup", [row.get(_PORT_CONFIG) for row in portgroups]):
-            print(line)
-    print(_proxy_switch_line(content, limit))
-    if not readable:
-        return 1
-    if app.value is None:
-        print("[3.4-6] changed not_compared（本体の読み取りが失敗したため、2 回目は読まない）")
-        return 0
-    sys.stdout.flush()
-    sleep(interval)
-    again = app_read()
-    print(f"[8-6] app_read2 {again.status} {again.timing}")
-    if again.value is None:
-        return 1
-    before, after = app.value.values, again.value.values
-    print(
-        f"[3.4-6] compared={len(before.keys() & after.keys())}"
-        f" only_before={len(before.keys() - after.keys())} only_after={len(after.keys() - before.keys())}"
-    )
-    for line in _changed_lines(before, after):
-        print(f"[3.4-6] {line}")
-    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -537,11 +557,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             content = si.RetrieveContent()
             if args.dvs:
-                return probe_dvs(
-                    content,
-                    timeout=settings.inventory_sync_timeout_seconds,
-                    interval=args.interval_seconds,
-                )
+                probe = _DvsProbe(si, content, settings.inventory_sync_timeout_seconds)
+                return probe.run(args.interval_seconds)
             paths, cluster_path = _probe_paths(content)
             if not paths:
                 print("段 1 のパスを 1 つも読めなかったため、ここで止めます。", file=sys.stderr)
