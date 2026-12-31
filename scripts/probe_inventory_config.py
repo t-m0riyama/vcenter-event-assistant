@@ -520,8 +520,10 @@ class _DvsProbe:
             return 1
         lib.keep_alive_wait(self.si, interval, sleep)
         again = self.app_read()
-        lib.emit(f"[8-6] app_read2 {again.status} {again.timing}")
-        if again.value is None:
+        lib.emit(f"[8-6] app_read2 {again.status} app_sync={'ok' if _recorded(again.value) else 'fail'} {again.timing}")
+        if again.value is None or not _recorded(again.value):
+            # 対象は見えたが値を 1 つも読めない回は、同期なら失敗になる。比べると「全部が消えた」と読めてしまう。
+            lib.emit("[3.4-6] changed not_compared（2 回目の本体の読み取りが同期なら失敗になるため）")
             return 1
         before, after = app.value.values, again.value.values
         lib.emit(

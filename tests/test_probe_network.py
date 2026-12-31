@@ -228,6 +228,24 @@ def test_dvs_fails_when_nothing_could_be_read(run):
     assert not any("1 つも見えません" in line for line in lines)
 
 
+def test_dvs_fails_when_the_second_read_returns_no_value(run):
+    """2 回目だけ、対象は見えるが値を 1 つも読めない。同期なら失敗になる回を、成功の比較として出さない。"""
+    vcenter = _dvs_vcenter()
+
+    def lose_values(_seconds):
+        vcenter.switches = {}
+        vcenter.on_request = {
+            "config.defaultPortConfig": _denied(
+                vim.dvs.DistributedVirtualPortgroup, "secret-pg-1", "config.defaultPortConfig")}
+
+    code, lines = run(probe_inventory_config, vcenter, "--dvs", pause=Mock(side_effect=lose_values))
+    assert code == 1
+    assert "[8-2] app_read ok app_sync=ok" in lines
+    assert _starting(lines, "[8-6] app_read2 ok app_sync=fail")
+    assert _starting(lines, "[3.4-6] changed not_compared")
+    assert not any(line.startswith("[3.4-6] compared=") for line in lines)
+
+
 def test_dvs_fails_when_no_value_is_returned_and_counts_the_reason(run):
     vcenter = _dvs_vcenter()
     vcenter.switches = {}
