@@ -523,7 +523,7 @@
 
 ### 2.11 ログのホストの対応
 
-ログのホストの表記（`log_records.host`。SSH の接続先の FQDN・短い名前・IP）を、インベントリの ESXi ホストの moid に結ぶ（Issue #569）。正本は [計画書](../plans/2026-12-29-log-kinds-and-host-moid.md) の 2.3。どの API も admin だけが使え、プラグイン管理（`VEA_PLUGIN_MANAGEMENT_ENABLED`）が無効でも使える。実装は `services/log_host_links.py`、表は `log_host_links`（移行 `a569b1c2d3e4`）。タイムラインと平常比較が、対応をどう使うかは [2.6](#26-タイムライン) に書いた。
+ログのホストの表記（`log_records.host`。SSH の接続先の FQDN・短い名前・IP）を、インベントリの ESXi ホストの moid に結ぶ（Issue #569）。正本は [計画書](../plans/2026-12-29-log-kinds-and-host-moid.md) の 2.3。どの API も admin だけが使え、プラグイン管理（`VEA_PLUGIN_MANAGEMENT_ENABLED`）が無効でも使える。画面は「設定 → プラグイン」の **ログのホストの対応**（`frontend/src/panels/settings/LogHostLinks.tsx`）。実装は `services/log_host_links.py`、表は `log_host_links`（移行 `a569b1c2d3e4`）。タイムラインと平常比較が、対応をどう使うかは [2.6](#26-タイムライン) に書いた。
 
 - `GET /api/log-hosts` は、ホストの表記の一覧に、今の対応・対応の状態・候補を付けて返す。
   - 応答: `settings_readable`（真偽）・`unreadable_collectors`（設定を読めない収集の ID）・`vcenters`。`vcenters` は登録したすべての vCenter を名前の順に並べ、`vcenter_id`・`vcenter_name`・`inventory_synced`・`inventory_hosts`（今見えている ESXi ホストの `host_moid`・`host_name`）・`hosts`・`hosts_total` を持つ。
