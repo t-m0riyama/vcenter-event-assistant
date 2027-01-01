@@ -12,6 +12,7 @@ from vcenter_event_assistant_plugin_api import (
 )
 from vcenter_event_assistant_plugin_api.testing import StubCollector, stub_manifest
 
+from vcenter_event_assistant.collectors import vm_perf
 from vcenter_event_assistant.db.models import (
     CollectorRunState,
     IngestionState,
@@ -119,6 +120,16 @@ def test_registry_toml_can_disable_builtin_and_reports_missing_plugin(
     registry = build_collector_registry(Settings(collector_config_file=str(config)))
     assert registry.get("builtin.vcenter.host_performance").status == "disabled"
     assert registry.get("missing.plugin").status == "failed"
+
+
+@pytest.mark.parametrize(("value", "expected"), [("false", False), ("true", True)], ids=["off", "on"])
+def test_the_vm_metrics_switch_is_read_from_the_environment_as_text(
+    monkeypatch: pytest.MonkeyPatch, no_external_collectors: None, value: str, expected: bool
+) -> None:
+    monkeypatch.setenv("VEA_COLLECTOR__BUILTIN_VCENTER_HOST_TOP_VMS__VM_METRICS_ENABLED", value)
+    config = build_collector_registry(Settings()).get("builtin.vcenter.host_top_vms").config
+    assert config.values["vm_metrics_enabled"] == value
+    assert vm_perf.vm_metrics_enabled(config.values) is expected
 
 
 def test_collector_environment_overrides_toml(

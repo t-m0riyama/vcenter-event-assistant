@@ -929,7 +929,8 @@ class CollectorRun(Base):
     開始と終了はアプリの時計で記録する。``error_message`` は ``collector_run_states`` と同じく
     秘密の値を含まない要約（``plugins.runtime._safe_error``）で、``error_type`` は例外の型の名前
     （外部プラグインではプラグイン側の型の名前）。``truncated`` は、件数の上限などで取得を途中で切り、
-    情報源に読み残しがあった回に立つ（``CollectionBatch.truncated``）。
+    情報源に読み残しがあった回に立つ（``CollectionBatch.truncated``）。上限で対象を絞り、残りを次の回にも
+    読まない場合も含む（``builtin.vcenter.host_top_vms``）。
     """
 
     __tablename__ = "collector_runs"

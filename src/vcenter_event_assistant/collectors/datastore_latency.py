@@ -63,11 +63,6 @@ def enabled(config: Mapping[str, Any]) -> bool:
     return get_bool(config, "datastore_latency_enabled", True)
 
 
-def disconnect_limit(config: Mapping[str, Any]) -> float | None:
-    """切断の上限の秒数。無効なら、切断の仕方を変えない。"""
-    return DISCONNECT_SECONDS if enabled(config) else None
-
-
 class RepeatedWarnings:
     """同じ内容の警告を、収集のたびに出し続けないための記録。
 
@@ -154,12 +149,17 @@ def match_datastores(datastores: list[_Datastore], instances: Collection[str]) -
     )
 
 
-def _request_seconds() -> float:
-    """要求に使える秒数。コレクタの上限が先に来て、取れた行まで失わないようにする。"""
+def collector_read_end() -> float | None:
+    """読み取りを終える時刻。コレクタの上限が先に来て、取れた行まで失わないようにする。"""
     end = collection_deadline.get()
+    return None if end is None else end - DISCONNECT_SECONDS - MARGIN_SECONDS
+
+
+def _request_seconds(end: float | None) -> float:
+    """要求に使える秒数。``end`` は、VM の常時の取得が有効な回の、予算とコレクタの上限の早い方。"""
     if end is None:
-        return REQUEST_SECONDS
-    return min(REQUEST_SECONDS, end - monotonic() - DISCONNECT_SECONDS - MARGIN_SECONDS)
+        end = collector_read_end()
+    return REQUEST_SECONDS if end is None else min(REQUEST_SECONDS, end - monotonic())
 
 
 def datastore_samples(
@@ -169,16 +169,17 @@ def datastore_samples(
     sampled_at: datetime,
     vcenter_id: Any,
     warnings: RepeatedWarnings,
+    end: float | None = None,
 ) -> list[MetricSampleInput]:
     """対応の取れたデータストアの行を返す。失敗しても例外にせず、行を無しにする。"""
     if not latencies:
         return []
-    seconds = _request_seconds()
+    seconds = _request_seconds(end)
     if seconds <= 0:
         if level := warnings.level((vcenter_id, "read"), "no time left"):
             logger.log(
-                level, "datastore latency read skipped vcenter_id=%s: no time left before the collector timeout",
-                vcenter_id,
+                level, "datastore latency read skipped vcenter_id=%s: no time left before the %s", vcenter_id,
+                "collector timeout" if end is None else "collector timeout or the end of the read budget",
             )
         return []
     try:

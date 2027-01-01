@@ -7,12 +7,14 @@ from datetime import datetime, timedelta
 from typing import Any, Callable
 
 from vcenter_event_assistant_plugin_api import (
+    CollectionBatch,
     CollectionContext,
     CollectorManifest,
     EventInput,
     MetricDefinition,
     MetricSampleInput,
 )
+from vcenter_event_assistant_plugin_api.blocking import run_blocking
 from vcenter_event_assistant_plugin_api.collector import (
     CollectorBase,
     EventCollector,
@@ -322,6 +324,8 @@ class HostTopVmCollector(MetricCollector):
             "ESXi ホストの CPU Ready・メモリ状態・ディスク最大遅延を取得し、"
             "高負荷のホストでは CPU 待ち・メモリ圧迫・ディスク遅延の大きい VM を記録します。"
             "データストアごとの読み書きの遅延も記録します（全ホストの最大。実機では未確認）。"
+            "設定で有効にすると、ホストの負荷にかかわらず、電源の入った VM の CPU 待ち・メモリ圧迫・"
+            "ディスク遅延を記録します（既定は無効。実機では未確認）。"
         ),
     )
 
@@ -331,15 +335,30 @@ class HostTopVmCollector(MetricCollector):
 
     def disconnect_limit(self, config: Mapping[str, Any]) -> float | None:
         """切断の上限の秒数（``plugins/runtime.py`` だけが読む。plugin-api の契約ではない）。"""
-        return datastore_latency.disconnect_limit(config)
+        return datastore_latency.DISCONNECT_SECONDS if vm_perf.limits_the_disconnect(config) else None
 
-    def sample(self, si: Any, context: CollectionContext) -> tuple[MetricSampleInput, ...]:
+    def _read(self, si: Any, context: CollectionContext) -> vm_perf.Reading:
         return vm_perf.sample_host_top_vms(
             si, context.config, vcenter_id=context.target.id, warnings=self._warnings,
         )
 
-    def sample_mock(self, context: CollectionContext) -> tuple[MetricSampleInput, ...]:
+    async def collect(self, context: CollectionContext) -> CollectionBatch:
+        """``MetricCollector.collect`` と同じ流れで、対象の VM を絞ったか打ち切った回に印を付ける。"""
+        if context.mock_mode:
+            reading = self._read_mock(context)
+        else:
+            async with context.open_vcenter_connection() as si:
+                reading = await run_blocking(self._read, si, context)
+        return CollectionBatch(metrics=reading.rows, truncated=reading.truncated)
+
+    def sample(self, si: Any, context: CollectionContext) -> tuple[MetricSampleInput, ...]:
+        return self._read(si, context).rows
+
+    def _read_mock(self, context: CollectionContext) -> vm_perf.Reading:
         return vm_perf.sample_mock_host_top_vms(context.config, vcenter_name=context.target.name)
+
+    def sample_mock(self, context: CollectionContext) -> tuple[MetricSampleInput, ...]:
+        return self._read_mock(context).rows
 
 
 def builtin_collectors() -> tuple[CollectorBase, ...]:

@@ -37,7 +37,7 @@ BASE_PATHS_BEFORE = (
 
 
 class FakeVCenter(SoapAdapter.SoapStubAdapter):
-    """ホスト（``host-1`` から）と VM・データストア 1 つずつの vCenter。分散スイッチ（``switches``）と分散ポート
+    """ホスト（``host-1`` から）と VM（既定は ``vm-1`` だけ）、データストア 1 つの vCenter。分散スイッチ（``switches``）と分散ポート
     グループ（``portgroups``）は、moid から ``config`` と ``config.defaultPortConfig`` への対応で、既定は空。
 
     ``calls`` に ``(メソッド, 読むパスの並び, XML)`` を送った順に残す。``values`` は ``(moid, パス)`` ごとの
@@ -53,6 +53,7 @@ class FakeVCenter(SoapAdapter.SoapStubAdapter):
                          sslContext=context, version="vim.version.v8_0_3_0")
         self.wire = False
         self.hosts = [f"host-{index}" for index in range(1, hosts + 1)]
+        self.vms = ["vm-1"]
         self.datastores = ["datastore-1"]
         self.uuid = uuid
         self.switches: dict[str, Any] = {}
@@ -122,7 +123,8 @@ class FakeVCenter(SoapAdapter.SoapStubAdapter):
         first = spec.objectSet[0].obj
         if isinstance(first, vim.view.ContainerView):
             objects: Iterable[Any] = [
-                *(vim.HostSystem(moid, self) for moid in self.hosts), vim.VirtualMachine("vm-1", self),
+                *(vim.HostSystem(moid, self) for moid in self.hosts),
+                *(vim.VirtualMachine(moid, self) for moid in self.vms),
                 *(vim.Datastore(moid, self) for moid in self.datastores),
                 vim.ClusterComputeResource("cluster-1", self),
                 *(vim.DistributedVirtualSwitch(moid, self) for moid in self.switches),
