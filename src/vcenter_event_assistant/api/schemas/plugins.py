@@ -126,6 +126,7 @@ class CollectorRunRead(BaseModel):
     metrics_inserted: int
     logs_inserted: int
     #: 件数の上限などで取得を途中で切り、情報源に読み残しがあった回。
+    #: 上限で対象を絞った回と、時間の予算で打ち切った回も含む。
     truncated: bool
     #: 例外の型の名前（外部プラグインではプラグイン側の型の名前）。成功した回は ``None``。
     error_type: str | None

@@ -335,9 +335,7 @@ class HostTopVmCollector(MetricCollector):
 
     def disconnect_limit(self, config: Mapping[str, Any]) -> float | None:
         """切断の上限の秒数（``plugins/runtime.py`` だけが読む。plugin-api の契約ではない）。"""
-        # 両方を読み、どちらの誤りも接続の前に分かるようにする。
-        readings = (datastore_latency.enabled(config), vm_perf.vm_metrics_enabled(config))
-        return datastore_latency.DISCONNECT_SECONDS if any(readings) else None
+        return datastore_latency.DISCONNECT_SECONDS if vm_perf.limits_the_disconnect(config) else None
 
     def _read(self, si: Any, context: CollectionContext) -> vm_perf.Reading:
         return vm_perf.sample_host_top_vms(

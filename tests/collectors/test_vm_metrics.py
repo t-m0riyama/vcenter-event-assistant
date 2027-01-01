@@ -253,14 +253,16 @@ def limits_of(monkeypatch: Any) -> list[tuple[str, float]]:
     ({"vm-1": 220}, {}, None, [("vms", 210), ("datastores", 20)], 50),
     ({"vm-51": 210}, {}, None, [("vms", 210), ("datastores", 30)], 55),
     ({"vm-1": 300}, {}, None, [("vms", 210)], 50),
-    ({"host-1": 215}, {}, None, [("datastores", 25)], 0),
+    ({"host-1": 215}, {}, None, [("vms", 12.5), ("datastores", 25)], 60),
+    ({"host-1": 215, "vm-1": 15}, {}, None, [("vms", 12.5), ("datastores", 10)], 50),
     ({"host-1": 240}, {}, None, [], 0),
     ({"vm-1": 220}, {"datastore_latency_enabled": "false"}, None, [("vms", 240)], 60),
     ({}, {}, 100, [("vms", 63), ("datastores", 30)], 60),
-    ({}, {}, 37, [("datastores", 30)], 0),
+    ({}, {}, 37, [("vms", 15), ("datastores", 30)], 60),
+    ({}, {}, 7, [], 0),
 ], ids=["default", "slow-host", "within-the-budget", "stop-after-the-first-group", "stop-after-the-busy-host",
-        "budget-used-up-by-vms", "hosts-used-the-vm-part", "hosts-used-everything", "no-datastores",
-        "short-collector-timeout", "too-short-collector-timeout"])
+        "budget-used-up-by-vms", "slow-hosts-split-the-rest", "slow-hosts-and-vms", "hosts-used-everything", "no-datastores",
+        "short-collector-timeout", "split-collector-timeout", "no-time-in-the-collector-timeout"])
 async def test_the_budget_keeps_what_was_read_and_time_for_the_datastores(
     monkeypatch, caplog, costs, config, collector_seconds, limits, read,
 ):
@@ -279,6 +281,87 @@ async def test_the_budget_keeps_what_was_read_and_time_for_the_datastores(
     assert batch.truncated is (read < 60)
     stopped = f"VM metrics stopped by the time budget vcenter_id=vc-1 read={read} skipped={60 - read}"
     assert (("WARNING", stopped) in messages(caplog)) == (read < 60)
+
+
+@pytest.mark.parametrize("values_exist", [True, False], ids=["datastore-values", "no-datastore-values"])
+@pytest.mark.parametrize("collector_seconds", [30, 37, 38, 45])
+async def test_a_short_collector_timeout_does_not_lose_the_top_vms(monkeypatch, collector_seconds, values_exist):
+    """データストアの要求を送らない回は、その分の時間を残さない。送る回も、残りの半分までにする。"""
+    stub = many()
+    if not values_exist:
+        stub.latencies = dict.fromkeys(stub.hosts, (-1, -1))
+    start, found = clocked(monkeypatch, stub, {}), limits_of(monkeypatch)
+    token = collection_deadline.set(start + collector_seconds)
+    try:
+        batch = await collect(stub)
+    finally:
+        collection_deadline.reset(token)
+    left = collector_seconds - 7
+    assert found[0] == ("vms", pytest.approx(left - min(30, left / 2) if values_exist else left))
+    assert (len(moids(batch)), batch.truncated, len(found)) == (60, False, 1 + values_exist)
+
+
+async def test_a_round_that_read_nothing_never_reports_a_recovery(monkeypatch, caplog):
+    """1 つも問い合わせなかった回と、守りの側が失敗した回は、前の問題が続いているかが分からない。"""
+    caplog.set_level(logging.INFO)
+    stub, plugin, guard = quiet(), HostTopVmCollector(), vm_perf.RequestDeadline
+    stub.latencies = dict.fromkeys(stub.hosts, (-1, -1))
+
+    def fail(entities: list[str]) -> None:
+        if "vm-1" in entities:
+            raise vmodl.fault.SystemError()
+
+    def broken(*args: Any) -> Any:
+        raise RuntimeError
+
+    async def nothing_read() -> None:
+        stub.disconnected |= {"host-1", "host-2"}
+        await collect(stub, QUIET, plugin)
+        stub.disconnected.clear()
+
+    clocked(monkeypatch, stub, {"host-1": 240})  # 打ち切り
+    await collect(stub, QUIET, plugin)
+    await nothing_read()
+    clocked(monkeypatch, stub, {})
+    monkeypatch.setattr(vm_perf, "RequestDeadline", broken)
+    await collect(stub, QUIET, plugin)
+    monkeypatch.setattr(vm_perf, "RequestDeadline", guard)
+    stub.on_query = fail
+    await collect(stub, QUIET, plugin)
+    await nothing_read()
+    await collect(stub, QUIET, plugin)
+    stub.on_query = lambda entities: None
+    await collect(stub, QUIET, plugin)
+    assert [(level, text.partition(" vcenter_id")[0], text.partition("error=")[2]) for level, text in messages(caplog)] == [
+        ("WARNING", "VM metrics stopped by the time budget", ""),
+        ("WARNING", "VM metrics QueryPerf failed", "RuntimeError"),
+        ("WARNING", "VM metrics QueryPerf failed", vmodl.fault.SystemError.__name__),
+        ("INFO", "VM metrics finished within the time budget again", ""),
+        ("INFO", "VM metrics QueryPerf recovered", ""),
+    ]
+
+
+async def test_a_changing_number_of_vms_over_the_limit_warns_once_a_day(caplog):
+    caplog.set_level(logging.INFO)
+    stub, plugin, clock = quiet(), HostTopVmCollector(), [0.0]
+    plugin._warnings = datastore_latency.RepeatedWarnings(lambda: clock[0])
+    for moid in ("vm-2", "vm-3"):
+        stub.add_vm(moid, "host-2", perf=ZERO)
+    for elapsed in (0, 300, 300, 86400):
+        clock[0] += elapsed
+        stub.values["vm-3", "runtime.powerState"] = "poweredOn" if clock[0] == 300 else "poweredOff"
+        await collect(stub, QUIET | {"vm_metrics_limit": "1"}, plugin)
+    await collect(stub, QUIET | {"vm_metrics_limit": "2"}, plugin)
+    line = "VM metrics {} vcenter_id=vc-1 eligible=2 limit={} unknown=0"
+    assert messages(caplog) == [("WARNING", line.format("limited", 1))] * 2 + [
+        ("INFO", line.format("no longer limited", 2))]
+
+
+async def test_a_zero_never_ranks_among_the_top_vms_outside_the_limit():
+    stub = PerfVCenter()
+    stub.add_vm("vm-2", perf=ZERO)
+    stub.add_vm("vm-3", perf=ZERO | {5: 400})
+    assert values(await collect(stub, ON | {"vm_metrics_limit": "1"})) == {("vm-1", READY): 5, ("vm-3", COSTOP): 1}
 
 
 async def test_busy_hosts_are_read_first_and_the_budget_warning_is_not_repeated(monkeypatch, caplog):
@@ -308,7 +391,7 @@ async def test_a_query_that_never_finishes_costs_only_the_rest_of_the_vms(monkey
     """VM の 2 組目の応答が返らなくても、読めた VM とホストの行が残り、データストアを読む時間も残る。"""
     monkeypatch.setattr(socket, "getaddrinfo", REAL_GETADDRINFO)
     monkeypatch.setattr(vm_perf, "VMS_PER_QUERY", 1)
-    monkeypatch.setattr(datastore_latency, "REQUEST_SECONDS", 10)
+    monkeypatch.setattr(datastore_latency, "REQUEST_SECONDS", 3)
     receiver = Receiver(mode, None)
     watchdog = Timer(30, receiver.close)  # 守りが効かないとスレッドが戻らないので、受け側を閉じて落とす
     watchdog.daemon = True
@@ -316,8 +399,8 @@ async def test_a_query_that_never_finishes_costs_only_the_rest_of_the_vms(monkey
     stub = PerfVCenter(port=receiver.port, hang_at=("QueryStats", 4), hang_once=True)
     for moid in ("vm-2", "vm-3"):
         stub.add_vm(moid)
-    # 上限の残りから、切断の 5 秒、余裕の 2 秒、データストアの 10 秒を引いた 2 秒で切れる。
-    token = collection_deadline.set(monotonic() + 19)
+    # 上限の残りから切断の 5 秒と余裕の 2 秒を引いた 5 秒を、VM とデータストアで分ける。
+    token = collection_deadline.set(monotonic() + 12)
     try:
         batch = await collect(stub)
         assert not receiver.closed.is_set()
@@ -359,9 +442,6 @@ async def test_a_bad_setting_fails_before_any_request(key, value):
     with pytest.raises(ConfigError, match=key):
         await collect(stub, {key: value})
     assert stub.calls == []
-    if key == "vm_metrics_enabled":  # データストアの遅延が有効でも、接続する前に分かる
-        with pytest.raises(ConfigError, match=key):
-            HostTopVmCollector().disconnect_limit({key: value})
 
 
 async def test_the_mock_records_all_vms_and_shows_the_limit():

@@ -37,6 +37,20 @@ async def test_the_limit_is_recorded_in_the_run_history(monkeypatch):
     assert await history(vcenter_id) == [("ok", True), ("ok", False)]
 
 
+@pytest.mark.parametrize("config", [
+    {"vm_metrics_enabled": "maybe"}, {"vm_metrics_limit": "0"}, {"read_budget_seconds": "1"}, {"top_n": "0"},
+], ids=lambda config: next(iter(config)))
+async def test_a_bad_setting_fails_before_connecting(monkeypatch, config):
+    connected: list[Any] = []
+    vcenter_id, stub = await add_vcenter("vc"), PerfVCenter()
+    setting = monkeypatch.setattr
+    monkeypatch.setattr = lambda module, name, connect: setting(
+        module, name, lambda **params: connected.append(1) or connect(**params))
+    result = await run(monkeypatch, HostTopVmCollector(), vcenter_id, stub, config)
+    assert (result.status, connected, stub.calls) == ("failed", [], [])
+    assert result.error.startswith("ConfigError")
+
+
 @pytest.mark.needs_loopback
 async def test_a_vcenter_silent_from_the_vm_query_on_still_leaves_the_host_rows(monkeypatch, caplog):
     """VM の問い合わせから後（ログアウトも）が黙っても、データストアを止めた設定のまま、上限の中で終わる。"""

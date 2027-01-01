@@ -137,6 +137,12 @@ class _Options:
         )
 
 
+def limits_the_disconnect(config: Mapping[str, Any]) -> bool:
+    """切断に上限を付ける回か。接続の前に呼ばれるので、全部のキーを読み、どの誤りもここで分かるようにする。"""
+    options = _Options.from_config(config)
+    return options.datastore_latency or options.vm_metrics
+
+
 def _is_busy(
     options: _Options, cpu_pct: float, host_values: dict[str, float]
 ) -> bool:
@@ -496,37 +502,39 @@ def _always_on_samples(
             row for row in _top_vm_samples(sampled_at, candidates, options.top_n)
             if (row.entity_moid, row.metric_key) not in recorded)
 
-    # 読めた数は毎回変わるので、打ち切りの警告は数では比べない。
-    if level := warnings.level((vcenter_id, "vm budget"), "stopped" if skipped else None):
-        if skipped:
+    budget, query = (vcenter_id, "vm budget"), (vcenter_id, "vm query")
+    if skipped:
+        # 読めた数は毎回変わるので、打ち切りの警告は数では比べない。
+        if level := warnings.level(budget, "stopped"):
             logger.log(
                 level, "VM metrics stopped by the time budget vcenter_id=%s read=%d skipped=%d", vcenter_id,
                 sum(len(group.vms) for group, _ in results), sum(len(group.vms) for group in skipped))
-        else:
+    if errors:
+        if level := warnings.level(query, tuple(sorted(errors.items()))):
+            logger.log(
+                level, "VM metrics QueryPerf failed vcenter_id=%s failed=%d queries=%d error=%s",
+                vcenter_id, sum(errors.values()), len(groups), ",".join(sorted(errors)))
+    # 1 組も読めなかった回や、打ち切った回は、残りがどうなるかが分からないので、戻ったとはしない。
+    if results and not skipped:
+        if level := warnings.level(budget, None):
             logger.log(level, "VM metrics finished within the time budget again vcenter_id=%s", vcenter_id)
-    failed = sum(errors.values())
-    # 打ち切った回は、残りの組が失敗するかが分からないので、失敗が無くても戻ったとはしない。
-    if failed or not skipped:
-        if level := warnings.level((vcenter_id, "vm query"), tuple(sorted(errors.items())) or None):
-            if failed:
-                logger.log(
-                    level, "VM metrics QueryPerf failed vcenter_id=%s failed=%d queries=%d error=%s",
-                    vcenter_id, failed, len(groups), ",".join(sorted(errors)))
-            else:
-                logger.log(level, "VM metrics QueryPerf recovered vcenter_id=%s", vcenter_id)
+        if not errors and (level := warnings.level(query, None)):
+            logger.log(level, "VM metrics QueryPerf recovered vcenter_id=%s", vcenter_id)
     return Reading(tuple(rows), bool(skipped))
 
 
 def _log_targets(
     targets: _Targets, limit: int, vcenter_id: Any, warnings: datastore_latency.RepeatedWarnings
 ) -> None:
-    limited = targets.eligible > limit
-    problem = (targets.eligible if limited else None, targets.unknown) if limited or targets.unknown else None
-    if level := warnings.level((vcenter_id, "vm targets"), problem):
-        state = "limited" if limited else "targets unknown" if targets.unknown else "targets ok"
-        logger.log(
-            level, "VM metrics %s vcenter_id=%s eligible=%d limit=%d unknown=%d",
-            state, vcenter_id, targets.eligible, limit, targets.unknown)
+    # 台数は電源の入切で揺れるので、数では比べず、始まったときと 24 時間ごとに出す。
+    for problem, started, ended in (
+        (targets.eligible > limit, "limited", "no longer limited"),
+        (targets.unknown > 0, "targets unknown", "targets known again"),
+    ):
+        if level := warnings.level((vcenter_id, started), problem or None):
+            logger.log(
+                level, "VM metrics %s vcenter_id=%s eligible=%d limit=%d unknown=%d",
+                started if problem else ended, vcenter_id, targets.eligible, limit, targets.unknown)
 
 
 def sample_host_top_vms(
@@ -606,11 +614,13 @@ def sample_host_top_vms(
         read_end = started + options.read_budget_seconds
         if (collector_end := datastore_latency.collector_read_end()) is not None:
             read_end = min(read_end, collector_end)
-        # 後で読むデータストアの分を残す。
+        # 後で読むデータストアの分を残す。上限の短い環境で VM を読めなくならないよう、残りの半分までにする。
+        reserved = 0.0
+        if latencies:
+            reserved = min(datastore_latency.REQUEST_SECONDS, max(0.0, read_end - monotonic()) / 2)
         reading = _always_on_samples(
             perf, _vm_groups(vm_hosts, targets.by_host, vm_counters), targets.by_host, options,
-            end=read_end - (datastore_latency.REQUEST_SECONDS if options.datastore_latency else 0),
-            sampled_at=sampled_at, vcenter_id=vcenter_id, warnings=warnings,
+            end=read_end - reserved, sampled_at=sampled_at, vcenter_id=vcenter_id, warnings=warnings,
         )
         rows.extend(reading.rows)
         limited = limited or reading.truncated
