@@ -213,18 +213,29 @@ def test_a_failed_host_is_counted_and_fails(run, monkeypatch):
     assert _starting(lines, "[3.3-2] verdict=failed vmfs=yes nfs=yes ")
 
 
-@pytest.mark.parametrize(("path", "expected"), [
-    ("summary.url", "[8-3] datastore_read vmodl.query.InvalidProperty objects=unread"),
-    ("summary.type", "[8-2] path summary.type vmodl.query.InvalidProperty"),
-    ("info.url", "[8-2] path info.url vmodl.query.InvalidProperty"),
-])
-def test_a_rejected_path_does_not_hide_the_others(run, path, expected):
+@pytest.mark.parametrize(("path", "expected", "verdict", "url"), [
+    ("summary.url", "[8-3] datastore_read vmodl.query.InvalidProperty objects=unread",
+     "failed vmfs=unread nfs=unread unmatched_instances=unread",
+     "type=NFS summary_url=unread info_url=1 same=unread same_identifier=unread"),
+    ("summary.type", "[8-2] path summary.type vmodl.query.InvalidProperty",
+     "failed vmfs=unread nfs=unread unmatched_instances=0",
+     "type=unread summary_url=3 info_url=3 same=3 same_identifier=3"),
+    ("info.url", "[8-2] path info.url vmodl.query.InvalidProperty",
+     "ok vmfs=yes nfs=yes unmatched_instances=0",
+     "type=NFS summary_url=1 info_url=unread same=unread same_identifier=unread"),
+], ids=["summary-url", "type", "info-url"])
+def test_a_rejected_path_is_unread_and_does_not_hide_the_others(run, path, expected, verdict, url):
     vcenter = _usual()
     vcenter.on_request = {path: _reject(vmodl.query.InvalidProperty(name="secret", msg="secret"))}
     code, lines = run(vcenter)
     # アプリは info.url を読まない。
     assert code == (0 if path == "info.url" else 1)
     assert _starting(lines, expected)
+    # 読めなかった分を、0 件や「対応なし」と言わない。
+    assert _starting(lines, f"[3.3-2] verdict={verdict} ")
+    assert f"[8-2] url {url}" in lines
+    assert any(line.startswith("[8-2] match scope=") for line in lines) == (path != "summary.url")
+    assert not any("unmatched_instance " in line for line in lines)
     assert sum(line.startswith("[8-2] path ") and " ok " in line for line in lines) == 2
 
 
@@ -275,6 +286,7 @@ def test_printed_lines_remain_when_interrupted(run):
     code, lines = run(vcenter)
     assert code == 130
     assert _starting(lines, "[8-3] datastore_read ok objects=3 ")
+    assert "[8-2] match scope=with_value instances=2 matched=2 unmatched=0 ambiguous=0" in lines
 
 
 def test_the_host_reads_keep_the_first_connection_and_the_rest_is_cut(run, monkeypatch):

@@ -65,9 +65,6 @@ class _Perf:
         self.slowest = 0.0
         self.fatal: str | None = None
 
-    def QueryPerfProviderSummary(self, host: Any) -> Any:
-        return self._perf.QueryPerfProviderSummary(host)
-
     def QueryPerf(self, *, querySpec: Any) -> Any:
         started = monotonic()
         try:
@@ -225,21 +222,23 @@ def _probe(content: Any, login: tuple[str | None, str]) -> int:
         f"[8-3] datastore_read {read.status} objects={count} {read.timing}",
         lib.session_line(content, login, _LIMIT, "8-3"),
     )
-    if read.fatal:
-        raise _Stopped(read.error)
-    kinds, urls, info_urls = (_read_path(content, path) for path in _PATHS)
-
     datastores = read.value or []
     valued = datastore_latency.match_datastores(datastores, hosts.latencies)
     returned = datastore_latency.match_datastores(datastores, hosts.instances)
     for scope, instances, match in (
         ("with_value", len(hosts.latencies), valued), ("all", len(hosts.instances), returned),
     ):
+        if read.value is None:
+            continue
         lib.emit(
             f"[8-2] match scope={scope} instances={instances} matched={len(match.matched)}"
             f" unmatched={len(match.unmatched)} ambiguous={len(match.ambiguous)}"
         )
-    unmatched = returned.unmatched
+    # 読めなかったときは、どのインスタンスも「合わない」とは言えない。
+    unmatched = [] if read.value is None else returned.unmatched
+    if read.fatal:
+        raise _Stopped(read.error)
+    kinds, summary, info = (_read_path(content, path) for path in _PATHS)
 
     def status(found: Any) -> str:
         if not found.identifier:
@@ -260,28 +259,35 @@ def _probe(content: Any, login: tuple[str | None, str]) -> int:
         lib.emit(f"[8-2] match type={kind} datastores={counts.total()} " + " ".join(
             f"{name}={counts[name]}" for name in ("matched", "ambiguous", "no_value", "no_instance", "no_url")
         ))
-    states = {kind: _state(by_kind.get(kind, Counter()), len(unmatched)) for kind in ("VMFS", "NFS")}
     readable = read.value is not None and kinds is not None and "unread" not in by_kind
+    states = {
+        kind: _state(by_kind.get(kind, Counter()), len(unmatched)) if readable or kind in by_kind else "unread"
+        for kind in ("VMFS", "NFS")
+    }
     verdict, code = _verdict(hosts, states, len(unmatched), readable=readable)
     name, _, reason = verdict.partition("（")
     lib.emit(
         f"[3.3-2] verdict={name} vmfs={states['VMFS']} nfs={states['NFS']}"
-        f" unmatched_instances={len(unmatched)} failed_hosts={hosts.perf.errors.total()}"
+        f" unmatched_instances={'unread' if read.value is None else len(unmatched)} failed_hosts={hosts.perf.errors.total()}"
         + (f"（{reason}" if reason else "")
     )
 
     lib.emit("== 内訳")
     identify = datastore_latency._identifier
-    summary, info = urls or {}, info_urls or {}
-    for kind in sorted(by_kind):
-        moids = [found.moid for found in datastores if kind_of(found.moid) == kind]
-        both = [(summary[moid], info[moid]) for moid in moids if moid in summary and moid in info]
-        lib.emit(
-            f"[8-2] url type={kind} summary_url={sum(moid in summary for moid in moids)}"
-            f" info_url={sum(moid in info for moid in moids)} same={sum(one == two for one, two in both)}"
-            f" same_identifier={sum(identify(one) == identify(two) for one, two in both)}"
-        )
-        for source, values in (("summary.url", summary), ("info.url", info)):
+    everything = {found.moid for found in datastores}.union(kinds or (), summary or (), info or ())
+    for kind in sorted(set(map(kind_of, everything))):
+        moids = [moid for moid in everything if kind_of(moid) == kind]
+        readings = {
+            name: "unread" if values is None else str(sum(moid in values for moid in moids))
+            for name, values in (("summary_url", summary), ("info_url", info))
+        }
+        readings |= {"same": "unread", "same_identifier": "unread"}
+        if summary is not None and info is not None:
+            both = [(summary[moid], info[moid]) for moid in moids if moid in summary and moid in info]
+            readings["same"] = str(sum(one == two for one, two in both))
+            readings["same_identifier"] = str(sum(identify(one) == identify(two) for one, two in both))
+        lib.emit(f"[8-2] url type={kind} " + " ".join(f"{name}={value}" for name, value in readings.items()))
+        for source, values in (("summary.url", summary or {}), ("info.url", info or {})):
             lib.emit(*lib.counted(f"[8-2] identifier_shape type={kind} source={source}", lambda: (
                 _shape(identify(values[moid])) for moid in moids if moid in values
             )))
@@ -289,7 +295,7 @@ def _probe(content: Any, login: tuple[str | None, str]) -> int:
         *lib.counted("[8-1] instance_shape", lambda: map(_shape, hosts.instances)),
         *lib.counted("[8-1] unmatched_instance_shape", lambda: map(_shape, unmatched)),
         *lib.counted("[8-2] unmatched_instance", lambda: (
-            "difference=" + _difference(item, datastores, {identify(url) for url in info.values()})
+            "difference=" + _difference(item, datastores, {identify(url) for url in (info or {}).values()})
             for item in unmatched
         )),
     )

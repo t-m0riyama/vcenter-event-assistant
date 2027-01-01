@@ -1001,8 +1001,9 @@ uv run --project <worktree> python <worktree>/scripts/probe_perf.py '<vCenter �
 | `no`・`partial` | 識別子の重なり、URL なし、合うインスタンスなし（対応の取れないインスタンスが残るとき）のデータストアがある。`partial` は、対応が取れたものもある |
 | `no_value` | データストアはあるが、有効な値が 1 つも返らない |
 | `none` | その種別（`NFS` は NFS 3。NFS 4.1 は `NFS41`）が 1 つも見えない |
+| `unread` | データストアか種別を読めず、判定できない。ほかの行の `unread` も、0 件ではなく、読めなかったという意味 |
 
-- **終了コード:** `verdict` が `ok` か `unverified` なら 0、`failed`（読めなかった分がある）・`not_matched`・`no_value` なら 1。途中での中止、接続とログアウトの失敗も 1。**`unverified` は、接続中のホストか、VMFS か NFS の片方または両方が無く、その分を確かめられていないという意味で、0 でも受け入れ条件 1 を満たしたことにはならない。**
+- **終了コード:** `verdict` が `ok` か `unverified` なら 0、`failed`（読めなかった分がある）・`not_matched`・`no_value` なら 1。途中での中止、接続とログアウトの失敗も 1。VMFS と NFS の片方が `none` で、対応の取れないインスタンスが残るときは、見えないデータストアの値かもしれないので、もう片方が `yes` でも `not_matched` にする。両方が `yes` なら、ほかの種別の分が残っても `ok` にする（数は `unmatched_instances` に出る）。**`unverified` は、接続中のホストか、VMFS か NFS の片方または両方が無く、その分を確かめられていないという意味で、0 でも受け入れ条件 1 を満たしたことにはならない。**
 - vCenter が見せないデータストア（権限の不足など）は、どの数にも入らない。データストアの数を、vSphere Client と見比べる。
 
 ### 3.4 DB障害（接続失敗/遅い/ディスク）
