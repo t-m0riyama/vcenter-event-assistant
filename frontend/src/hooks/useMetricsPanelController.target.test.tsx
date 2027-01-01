@@ -69,7 +69,9 @@ beforeEach(() => {
 afterEach(() => localStorage.removeItem('vea.displayTimeZone'))
 
 async function ready({ vcenterId = VC, metric = HOST_METRIC }: { vcenterId?: string; metric?: string } = {}) {
-  const hook = renderHook(() => useMetricsPanelController(vi.fn(), 300), { wrapper })
+  // onError は外で 1 つだけ作る。描画のたびに作ると、取得に失敗したとき「失敗 → 再描画 → 再取得」が止まらない
+  const onError = vi.fn()
+  const hook = renderHook(() => useMetricsPanelController(onError, 300), { wrapper })
   await waitFor(() => expect(metricRequests().length).toBeGreaterThan(0))
   await waitFor(() => expect(hook.result.current.loading).toBe(false))
   if (vcenterId) {
@@ -353,7 +355,7 @@ describe('点が欠けたことの知らせ（Issue #563）', () => {
     vi.mocked(apiGet).mockImplementation(answer)
     act(() => hook.result.current.reloadMetricsSeries())
     await waitFor(() => expect(hook.result.current.truncationNotice)
-      .toBe('点が多いため、一部だけを表示しています。期間を指定してください。'))
+      .toBe('点が多いため、新しい側を表示していません。期間を指定してください。'))
   })
 
   it('指標を替えた先の取得に失敗したら、前の指標の点の知らせを出さない', async () => {

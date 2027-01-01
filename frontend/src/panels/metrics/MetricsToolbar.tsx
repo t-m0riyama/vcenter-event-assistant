@@ -116,7 +116,7 @@ export function MetricsToolbar({
                   {o.name}（{o.moid}）
                 </option>
               ))}
-              {targetChoice.partial && <option value="" disabled>候補は一部です（期間を短くすると増えます）</option>}
+              {targetChoice.partial && <option value="" disabled>候補は一部です（期間を絞ると増えます）</option>}
             </>
           )}
         </select>

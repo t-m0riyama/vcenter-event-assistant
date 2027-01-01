@@ -15,7 +15,7 @@ export type TruncatedPointsCondition = {
  * ホストの指標だけで（`metricTargetKind`）、もう絞ってあるものは勧めない。
  */
 export function truncatedPointsNotice({ ranged, metricKey, vcenterId, entityMoid }: TruncatedPointsCondition): string {
-  if (!ranged) return '点が多いため、一部だけを表示しています。期間を指定してください。'
+  if (!ranged) return '点が多いため、新しい側を表示していません。期間を指定してください。'
   const missing = '点が多いため、新しい側を表示していません。'
   if (metricTargetKind(metricKey)) {
     if (entityMoid) return `${missing}期間を短くしてください。`

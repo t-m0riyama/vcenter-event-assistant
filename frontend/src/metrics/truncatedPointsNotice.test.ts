@@ -18,6 +18,6 @@ describe('truncatedPointsNotice', () => {
 
   it.each(['host.cpu.usage_pct', 'datastore.space.used_bytes'])('期間を指定していないときは、期間の指定だけを勧める: %s', (metricKey) => {
     expect(truncatedPointsNotice({ ranged: false, metricKey, vcenterId: '', entityMoid: '' }))
-      .toBe('点が多いため、一部だけを表示しています。期間を指定してください。')
+      .toBe('点が多いため、新しい側を表示していません。期間を指定してください。')
   })
 })

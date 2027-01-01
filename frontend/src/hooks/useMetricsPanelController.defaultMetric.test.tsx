@@ -31,7 +31,9 @@ const requestedMetrics = () => vi.mocked(apiGet).mock.calls
 type Replay = Parameters<typeof useMetricsPanelController>[2]
 async function renderLoaded(replay: Replay = null) {
   const before = requestedMetrics().length
-  const hook = renderHook(() => useMetricsPanelController(vi.fn(), 300, replay), { wrapper })
+  // onError は外で 1 つだけ作る（描画のたびに作ると、取得の失敗の後に再取得が止まらない）
+  const onError = vi.fn()
+  const hook = renderHook(() => useMetricsPanelController(onError, 300, replay), { wrapper })
   await waitFor(() => expect(hook.result.current.metricKeys).toContain(LATENCY))
   await waitFor(() => expect(requestedMetrics().length).toBeGreaterThan(before))
   await waitFor(() => expect(hook.result.current.loading).toBe(false))
