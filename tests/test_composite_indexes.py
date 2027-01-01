@@ -287,6 +287,8 @@ async def test_top_vms_searches_metric_samples_by_entity_key_and_time(
         assert f"SEARCH metric_samples USING INDEX {METRICS_INDEX}" in plan, plan
         assert "(vcenter_id=? AND entity_moid=? AND metric_key=? AND sampled_at>? AND sampled_at<?)" in plan, plan
         assert "metric_samples.metric_key IN" in statement, statement
+        # 最大値の時刻を引き直すときも、vCenter の全 VM の行を読まない（Issue #563）。
+        assert VCENTER_METRIC_INDEX not in plan, plan
 
 
 @pytest.mark.asyncio

@@ -134,11 +134,15 @@ function TopVmsBody({ data, vcenterId, timeZone, onOpenInMetrics }: TopVmsDispla
           return `${label} ${value === undefined ? '—' : formatPeak(key, value)}`
         }).join(' ／ ')}
       </p>
+      {/* 画面はコレクタの設定を知らないので、VM の値を常時記録していてもいなくても正しい文にする（Issue #563） */}
+      {groups.length > 0 && (
+        <p className="hint">記録した値の中で、指標ごとに最大値の高い VM です。ホストの負荷が高いとは限りません。</p>
+      )}
       {groups.length === 0 ? (
         <p className="hint">
           {peaks.has(DISK_LATENCY_KEY)
-            ? '期間中に条件を満たさなかったか、VM の値がすべて 0 だったため、表示する VM がありません。'
-            : 'この期間は、このコレクタで収集していないため、表示する VM がありません。'}
+            ? '表示する VM がありません。この期間は、VM が記録の対象にならなかったか、VM の値がすべて 0 だった可能性があります。'
+            : '表示する VM がありません。ホストのディスク遅延の記録が無いため、この期間は、このコレクタで収集していない可能性があります。'}
         </p>
       ) : (
         <div className="timeline-impact__groups">

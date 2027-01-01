@@ -288,6 +288,95 @@ async def test_top_vms_filters_rows_and_resolves_names(client, centers):
     ]
 
 
+async def test_top_vms_ignores_zero_values(client, centers):
+    """0 の行は、一覧・点の数・ピークのどれにも入らない。ホストのピークは 0 も返す。"""
+    vc, _ = centers
+    async with session_scope() as session:
+        session.add_all(
+            [
+                relation(vc, "vm-busy"),
+                relation(vc, "vm-idle"),
+                point(vc, "vm-busy", 100, 0),
+                point(vc, "vm-busy", 200, 3),
+                point(vc, "vm-busy", 300, 0),
+                point(vc, "vm-busy", 400, 2),
+                point(vc, "vm-idle", 100, 0),
+                # すべて 0 の指標は出さない。
+                point(vc, "vm-busy", 100, 0, key=DISK),
+                point(vc, "vm-idle", 100, 0, key=DISK),
+                point(vc, HOST, 100, 0, key="host.disk.max_latency_ms", kind="HostSystem"),
+            ]
+        )
+
+    body = await top(client, vc, limit=20)
+    assert body["metrics"] == [
+        {"metric_key": READY, "vms": [vm_peak("vm-busy", "vm-busy", 3, 200, 2)]}
+    ]
+    assert body["host_peaks"] == [host_peak("host.disk.max_latency_ms", 0, 100)]
+
+
+async def test_top_vms_peak_time_is_earliest_tie_on_host(client, centers):
+    """同じ最大値が離れていた間や期間の外、別の種類の行にもあるとき、所属中の最も早い時刻を返す。"""
+    vc, other = centers
+    async with session_scope() as session:
+        session.add_all(
+            [
+                relation(vc, "vm-returns", -600, 100),
+                relation(vc, "vm-returns", 100, 300, host="host-2"),
+                relation(vc, "vm-returns", 300),
+                # 重なる区間があっても、時刻の候補は増えない。
+                relation(vc, "vm-returns", 350, 900),
+                point(vc, "vm-returns", -1, 9),
+                point(vc, "vm-returns", 50, 4),
+                point(vc, "vm-returns", 60, 9, kind="HostSystem"),
+                point(vc, "vm-returns", 70, 9, key=DISK),
+                point(other, "vm-returns", 80, 9),
+                point(vc, "vm-returns", 200, 9),
+                point(vc, "vm-returns", 500, 9),
+                point(vc, "vm-returns", 400, 9),
+            ]
+        )
+
+    body = await top(client, vc)
+    assert body["metrics"] == [
+        {
+            "metric_key": READY,
+            "vms": [vm_peak("vm-returns", "vm-returns", 9, 400, 3)],
+        },
+        {
+            "metric_key": DISK,
+            "vms": [vm_peak("vm-returns", "vm-returns", 9, 70, 1)],
+        },
+    ]
+    body = await top(client, vc, "host-2")
+    assert body["metrics"] == [
+        {"metric_key": READY, "vms": [vm_peak("vm-returns", "vm-returns", 9, 200, 1)]}
+    ]
+
+
+async def test_top_vms_name_comes_from_metrics_outside_the_top(client, centers):
+    """上位に入らない指標の行からも名前を選び、所属中でない行の名前は使わない。"""
+    vc, _ = centers
+    async with session_scope() as session:
+        session.add_all(
+            [
+                relation(vc, "vm-a", 0, 1800),
+                relation(vc, "vm-b"),
+                point(vc, "vm-a", 100, 10, name="a name"),
+                point(vc, "vm-a", 100, 1, key=DISK, name="b name"),
+                point(vc, "vm-a", 2000, 1, key=DISK, name="z name after leaving"),
+                point(vc, "vm-b", 100, 5),
+                point(vc, "vm-b", 100, 5, key=DISK),
+            ]
+        )
+
+    body = await top(client, vc, limit=1)
+    assert body["metrics"] == [
+        {"metric_key": READY, "vms": [vm_peak("vm-a", "b name", 10, 100, 1)]},
+        {"metric_key": DISK, "vms": [vm_peak("vm-b", "vm-b", 5, 100, 1)]},
+    ]
+
+
 async def test_top_vms_ranks_and_limits_each_metric(client, centers, peak_queries):
     vc, _ = centers
     regular = [f"vm-{i:02}" for i in range(21)]
