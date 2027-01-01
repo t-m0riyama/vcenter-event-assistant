@@ -383,6 +383,10 @@ uv run --project <worktree> python <worktree>/scripts/probe_entity_state.py '<vC
 
 `scripts/probe_perf.py --datastores` を使う（Issue #563）。流し方と出力の読み方は、[バックエンド運用ガイド](../operations/backend-operations.md#データストアの遅延の対応を実機で確認する)にある。実機の形が分かったら、`tests/fixtures/datastore_perf_samples.py` に `origin="real"` の見本を足す。
 
+### VM の性能値の返り方と時間を実機で確かめる
+
+`scripts/probe_perf.py --vms N` を使う（Issue #563）。流し方、台数の増やし方、出力の読み方は、[バックエンド運用ガイド](../operations/backend-operations.md#vm-の性能値を実機で確認する)にある。結果は、1 回の問い合わせの VM の数（`collectors/vm_perf.py` の `VMS_PER_QUERY`）と `read_budget_seconds` の既定を決める材料にする。
+
 ### AD / LDAP の手動確認
 
 AD / LDAP でのログインは、自動テストでは ldap3 の MOCK とスタブで確かめている。AD の入れ子グループの照合、実サーバが返す DN の表記、自己署名の証明書での TLS などは MOCK では再現できないので、ldap3 を更新したときや `auth/directory/`・ディレクトリ管理画面を変えたときは、実際のサーバでも確かめる。
