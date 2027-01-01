@@ -15,7 +15,7 @@ import sys
 from collections import Counter
 from collections.abc import Callable
 from time import monotonic
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from pyVmomi import vim
 
@@ -189,23 +189,51 @@ def _read_path(content: Any, path: str) -> tuple[dict[str, Any] | None, str | No
     return values, read.error if read.fatal else None
 
 
-def _difference(instance: str, datastores: list[Any], info_identifiers: set[str]) -> str:
-    """対応の取れないインスタンスが、データストアの何と近いか。手掛かりを出すだけで、対応の数には入れない。"""
-    def bare(text: str) -> str:
-        return "".join(filter(str.isalnum, text)).casefold()
+def _bare(text: str) -> str:
+    return "".join(filter(str.isalnum, text)).casefold()
 
-    identifiers = {found.identifier for found in datastores} - {""}
-    if instance in {found.name for found in datastores}:
-        return "name"
-    if instance in {found.moid for found in datastores}:
-        return "moid"
-    if instance in info_identifiers:
-        return "info_url"
-    if instance.casefold() in {text.casefold() for text in identifiers}:
-        return "case"
-    if bare(instance) in {bare(text) for text in identifiers} - {""}:
-        return "separators"
-    return "part" if any(instance in text or text in instance for text in identifiers) else "none"
+
+def _contains(one: str, two: str) -> bool:
+    """片方がもう片方を含むか。短い文字列は、たまたま含まれるので比べない。"""
+    return min(len(one), len(two)) >= 8 and (one in two or two in one)
+
+
+class _Candidate(NamedTuple):
+    """対応の取れないインスタンスと見比べる、データストア 1 つ分の文字列。"""
+
+    kind: str
+    name: str
+    moid: str
+    identifier: str
+    info_identifier: str
+    url_parts: list[str]
+
+
+# 近さの種類。上から順に見て、最初に当てはまるものを出す。手掛かりを出すだけで、対応の数には入れない。
+_DIFFERENCES: tuple[tuple[str, Callable[[str, _Candidate], bool]], ...] = (
+    ("name", lambda text, found: text == found.name),
+    ("moid", lambda text, found: text == found.moid),
+    ("info_url", lambda text, found: text == found.info_identifier),
+    ("url_part", lambda text, found: text in found.url_parts),
+    ("case", lambda text, found: text.casefold() == found.identifier.casefold()),
+    ("separators", lambda text, found: _bare(text) == _bare(found.identifier) != ""),
+    ("part", lambda text, found: _contains(text, found.identifier)),
+    ("part_without_separators", lambda text, found: _contains(_bare(text), _bare(found.identifier))),
+)
+
+
+def _difference(instance: str, candidates: list[_Candidate]) -> str:
+    for label, near in _DIFFERENCES:
+        if kinds := {found.kind for found in candidates if near(instance, found)}:
+            return f"difference={label} near_type={','.join(sorted(kinds))}"
+    return "difference=none near_type=-"
+
+
+def _match_line(label: str, instances: int, match: datastore_latency.Match) -> str:
+    return (
+        f"[8-2] match {label} instances={instances} matched={len(match.matched)}"
+        f" unmatched={len(match.unmatched)} ambiguous={len(match.ambiguous)}"
+    )
 
 
 def _state(counts: Counter[str], unmatched: int) -> str:
@@ -252,14 +280,10 @@ def _probe(content: Any, login: tuple[str | None, str]) -> int:
     datastores = read.value or []
     valued = datastore_latency.match_datastores(datastores, hosts.latencies)
     returned = datastore_latency.match_datastores(datastores, hosts.instances)
-    for scope, instances, match in (
-        ("with_value", len(hosts.latencies), valued), ("all", len(hosts.instances), returned),
-    ):
-        if read.value is None:
-            continue
+    if read.value is not None:
         lib.emit(
-            f"[8-2] match scope={scope} instances={instances} matched={len(match.matched)}"
-            f" unmatched={len(match.unmatched)} ambiguous={len(match.ambiguous)}"
+            _match_line("scope=with_value", len(hosts.latencies), valued),
+            _match_line("scope=all", len(hosts.instances), returned),
         )
     # 読めなかったときは、どのインスタンスも「合わない」とは言えない。
     unmatched = [] if read.value is None else returned.unmatched
@@ -311,6 +335,12 @@ def _probe(content: Any, login: tuple[str | None, str]) -> int:
     summary, fatal = _read_path(content, "summary.url")
     info = _read_path(content, "info.url")[0] if fatal is None else None
     identify = datastore_latency._identifier
+    if info is None:
+        lib.emit("[8-2] match source=info.url unread")
+    else:
+        by_info = [datastore_latency._Datastore(moid, "", identify(url)) for moid, url in info.items()]
+        match = datastore_latency.match_datastores(by_info, hosts.instances)
+        lib.emit(_match_line("source=info.url scope=all", len(hosts.instances), match))
     everything = {found.moid for found in datastores}.union(kinds or (), summary or (), info or ())
     for kind in sorted(set(map(kind_of, everything))):
         moids = [moid for moid in everything if kind_of(moid) == kind]
@@ -325,14 +355,26 @@ def _probe(content: Any, login: tuple[str | None, str]) -> int:
             readings["same_identifier"] = str(sum(identify(one) == identify(two) for one, two in both))
         lib.emit(f"[8-2] url type={kind} " + " ".join(f"{name}={value}" for name, value in readings.items()))
         for source, values in (("summary.url", summary or {}), ("info.url", info or {})):
-            lib.emit(*lib.counted(f"[8-2] identifier_shape type={kind} source={source}", lambda: (
-                _shape(identify(values[moid])) for moid in moids if moid in values
-            )))
+            found_urls = [values[moid] for moid in moids if moid in values]
+            lib.emit(
+                *lib.counted(f"[8-2] identifier_shape type={kind} source={source}", lambda: (
+                    _shape(identify(url)) for url in found_urls
+                )),
+                *lib.counted(f"[8-2] url_shape type={kind} source={source}", lambda: (
+                    f"{_shape(url)} slashes={url.count('/')}" for url in found_urls
+                )),
+            )
+    candidates = []
+    for found in datastores:
+        pair = [(values or {}).get(found.moid, "") for values in (summary, info)]
+        candidates.append(_Candidate(
+            kind_of(found.moid), found.name, found.moid, found.identifier, identify(pair[1]),
+            [part for url in pair for part in url.split("/")],
+        ))
     lib.emit(
         *lib.counted("[8-1] unmatched_instance_shape", lambda: map(_shape, unmatched)),
         *lib.counted("[8-2] unmatched_instance", lambda: (
-            "difference=" + _difference(item, datastores, {identify(url) for url in (info or {}).values()})
-            for item in unmatched
+            _difference(item, candidates) for item in unmatched
         )),
     )
     return code

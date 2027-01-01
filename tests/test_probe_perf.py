@@ -132,6 +132,9 @@ def test_matched_datastores_are_counted_by_kind_with_the_app_functions(run, monk
         "[8-2] match type=VMFS datastores=2 matched=1 ambiguous=0 no_value=1 no_instance=0 no_url=0 read=1 write=1",
         "[8-2] url type=VMFS summary_url=2 info_url=2 same=2 same_identifier=2",
         '[8-1] instance_shape "xxxxxxxx-xxxxxxxx-xxxx-xxxxxxxxxxxx" length=35 letters=lower count=2',
+        "[8-2] match source=info.url scope=all instances=3 matched=3 unmatched=0 ambiguous=0",
+        '[8-2] url_shape type=NFS source=summary.url "xx:///xxxx/xxxxxxx/xxxxxxxx-xxxxxxxx/" length=37'
+        " letters=lower slashes=6 count=1",
         '[8-2] identifier_shape type=NFS source=summary.url "xxxxxxxx-xxxxxxxx" length=17 letters=lower count=1',
     ):
         assert expected in lines
@@ -143,8 +146,12 @@ def test_matched_datastores_are_counted_by_kind_with_the_app_functions(run, monk
 @pytest.mark.parametrize(("url", "instance", "hint"), [
     (_url(NFS.upper()), NFS, "case"), (_url(NFS.replace("-", "")), NFS, "separators"),
     (_url(NFS + ":secret"), NFS, "part"), (_url(NFS), "name-datastore-2", "name"),
-    (_url(NFS), "datastore-2", "moid"), (_url(NFS), "倉庫A", "none"),
-], ids=["case", "separators", "part", "name", "moid", "japanese"])
+    (_url(NFS), "datastore-2", "moid"), (_url(NFS), "倉庫A", "none"), (_url(NFS + "/secret"), NFS, "url_part"),
+    # URL は vsan:<16 桁>-<16 桁>、インスタンスは普通の UUID の形。
+    (_url(VSAN), "52aa77e3-c0ff-eeaa-bb77-e4c0ffee0001", "part_without_separators"),
+    # 短い文字列は、たまたま含まれるので、近いと言わない。
+    (_url(NFS), "9fd", "none"),
+], ids=["case", "separators", "part", "name", "moid", "japanese", "url-part", "vsan", "too-short"])
 def test_an_unmatched_instance_fails_with_the_kind_of_difference(run, url, instance, hint):
     vcenter = _VCenter([("VMFS", _url(VMFS)), ("NFS", url)], {VMFS: ((1,), (1,)), instance: ((1,), (1,))})
     code, lines = run(vcenter)
@@ -152,7 +159,8 @@ def test_an_unmatched_instance_fails_with_the_kind_of_difference(run, url, insta
     assert _starting(lines, "[3.3-2] verdict=not_matched vmfs=yes nfs=no ")
     assert "[8-2] match scope=with_value instances=2 matched=1 unmatched=1 ambiguous=0" in lines
     assert "[8-2] match type=NFS datastores=1 matched=0 ambiguous=0 no_value=0 no_instance=1 no_url=0 read=0 write=0" in lines
-    assert f"[8-2] unmatched_instance difference={hint} count=1" in lines
+    near = "-" if hint == "none" else "NFS"
+    assert f"[8-2] unmatched_instance difference={hint} near_type={near} count=1" in lines
 
 
 def test_info_url_is_named_when_only_it_matches(run):
@@ -161,7 +169,8 @@ def test_info_url_is_named_when_only_it_matches(run):
     code, lines = run(vcenter)
     assert code == 1
     assert "[8-2] url type=NFS summary_url=1 info_url=1 same=0 same_identifier=0" in lines
-    assert "[8-2] unmatched_instance difference=info_url count=1" in lines
+    assert "[8-2] unmatched_instance difference=info_url near_type=NFS count=1" in lines
+    assert "[8-2] match source=info.url scope=all instances=1 matched=1 unmatched=0 ambiguous=0" in lines
 
 
 @pytest.mark.parametrize(("urls", "nfs", "counts"), [
@@ -243,6 +252,9 @@ def test_a_rejected_path_is_unread_and_does_not_hide_the_others(run, path, expec
     assert f"[8-2] url {url}" in lines
     assert any(line.startswith("[8-2] match scope=") for line in lines) == (path != "summary.url")
     assert not any("unmatched_instance " in line for line in lines)
+    # summary.url が拒まれても、info.url に選び直せるかが分かる。
+    assert _starting(lines, "[8-2] match source=info.url ").endswith(
+        "source=info.url unread" if path == "info.url" else "matched=3 unmatched=0 ambiguous=0")
     assert sum(line.startswith("[8-2] path ") and " ok " in line for line in lines) == 2
 
 

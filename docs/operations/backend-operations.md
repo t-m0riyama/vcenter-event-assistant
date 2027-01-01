@@ -993,8 +993,10 @@ uv run --project <worktree> python <worktree>/scripts/probe_perf.py '<vCenter �
 | `path … ok` | パスが受け付けられたか。拒まれると例外の型の名前が出る |
 | `match scope=with_value` | アプリのログと同じ数え方の、対応が取れた・取れない・重なった数。`scope=all` は、値の無いインスタンスも含めた数 |
 | `match type=` | 種別ごとの、データストアの側から数えた内訳。`no_value` は識別子は合うが有効な値が無い数、`no_instance` は合うインスタンスが無い数。`read` と `write` は、対応が取れたもののうち、読み取りと書き込みの有効な値があった数 |
+| `match source=info.url` | `summary.url` の代わりに `info.url` から識別子を取り出したときの、対応の数。`summary.url` が拒まれるか合わないときに、`info.url` に選び直せるかを見る |
 | `url type=` | `summary.url` と `info.url` が読めた数、2 つが同じだった数、最後の区切りが同じだった数 |
-| `unmatched_instance difference=` | 対応の取れないインスタンスが何と近いか。`case`（大文字小文字だけが違う）、`separators`（区切りも違う）、`part`（片方がもう片方を含む）、`info_url`・`name`・`moid`（それぞれと一致する）、`none` |
+| `url_shape`・`identifier_shape`・`instance_shape` | URL の全体、URL の最後の区切り、インスタンスの形。`slashes` は URL の `/` の数。形は 100 文字で切り、`length` は元の長さ |
+| `unmatched_instance difference= near_type=` | 対応の取れないインスタンスが何と近いかと、近かったデータストアの種別。`name`・`moid`・`info_url`（それぞれと一致する）、`url_part`（URL の最後ではない区切りと一致する）、`case`（大文字小文字だけが違う）、`separators`（区切りも違う）、`part`（片方がもう片方を含む）、`part_without_separators`（区切りを除くと含む）、`none`。含むかは、8 文字以上のときだけ見る |
 
 | 種別の判定 | 意味 |
 |---|---|
