@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { apiGet } from '../../api'
 import { TimeZoneContext } from '../../datetime/timeZoneContext'
 import { parseTimelineHash } from '../../routing/timelineHash'
-import { CLUSTER_EVENTS_NOTE, EntityEventSection, NO_CONFIG_DIFFS_NOTE } from './EntityEventSection'
+import { CLUSTER_EVENTS_NOTE, EntityEventSection } from './EntityEventSection'
 import type { EntitySectionProps } from './entitySections'
 
 vi.mock('../../api', async (importOriginal) => ({ ...await importOriginal<typeof import('../../api')>(), apiGet: vi.fn() }))
@@ -32,7 +32,7 @@ const calls = (prefix: string) => vi.mocked(apiGet).mock.calls.map(([p]) => Stri
 const wrap = (child: ReactNode) => <TimeZoneContext.Provider value={{ timeZone: 'UTC', setTimeZone: vi.fn() }}>{child}</TimeZoneContext.Provider>
 const PERIOD = { from: '2026-12-09T00:00:00.000Z', to: '2026-12-09T06:00:00.000Z' }
 const props = (overrides: Partial<EntitySectionProps> = {}): EntitySectionProps => ({
-  vcenterId: VC, moid: 'host-10', kind: 'host', inInventory: true, range: '6h', active: true, period: PERIOD, refreshRevision: 0,
+  vcenterId: VC, moid: 'host-10', kind: 'host', entityType: 'HostSystem', inInventory: true, range: '6h', active: true, period: PERIOD, refreshRevision: 0,
   ...overrides,
 })
 const renderSection = (overrides: Partial<EntitySectionProps> = {}) => {
@@ -115,23 +115,44 @@ it('reports a failed request in the section with a retry', async () => {
   expect(await within(eventsRegion()).findByText('VmPoweredOffEvent')).toBeInTheDocument()
 })
 
-it.each([['vm', true], ['host', true], ['cluster', true], [null, true], ['datastore', false], ['network', false]] as const)(
-  'reads config diffs for %s: %s',
-  async (kind, reads) => {
+it.each([
+  ['vm', 'VirtualMachine', null], ['host', 'HostSystem', null], ['cluster', 'ClusterComputeResource', null], [null, null, null],
+  ['network', 'DistributedVirtualPortgroup', null],
+  ['datastore', 'Datastore', 'この種類（データストア）の構成の差分は記録していません。'],
+  ['network', 'Network', 'この種類（標準のネットワーク）の構成の差分は記録していません。'],
+  ['network', 'OpaqueNetwork', 'この種類（NSX のネットワーク）の構成の差分は記録していません。'],
+] as const)(
+  'reads config diffs only for the recorded types (%s, %s)',
+  async (kind, entityType, note) => {
     route()
-    renderSection({ kind })
+    renderSection({ kind, entityType })
     await within(eventsRegion()).findByText('VmPoweredOffEvent')
     const configRegion = screen.getByRole('region', { name: '構成の差分' })
-    if (reads) {
+    if (note === null) {
       expect(await within(configRegion).findByText('この期間に観測した構成の差分はありません')).toBeInTheDocument()
       const q = new URLSearchParams(calls('/api/inventory/config-diffs')[0].split('?')[1])
       expect(Object.fromEntries(q)).toMatchObject({ vcenter_id: VC, entity_moid: 'host-10', from: '2026-12-09T00:00:00.000Z', to: '2026-12-09T06:00:00.000Z' })
     } else {
-      expect(within(configRegion).getByText(NO_CONFIG_DIFFS_NOTE)).toBeInTheDocument()
+      expect(within(configRegion).getByText(note)).toBeInTheDocument()
+      expect(within(configRegion).queryByText(/差分はありません/)).not.toBeInTheDocument()
       expect(calls('/api/inventory/config-diffs')).toHaveLength(0)
     }
   },
 )
+
+// 種類の分からない対象でも、応答で分散スイッチと分かれば、その記録の状態を出す（DVS は関係の記録に無い。Issue #567）
+it.each([
+  ['a distributed port group', 'network', 'DistributedVirtualPortgroup'], ['a switch known only from the response', null, null],
+] as const)('does not say there are no diffs while the switch record is disabled (%s)', async (_name, kind, entityType) => {
+  vi.mocked(apiGet).mockImplementation(async (path: string) => (path.startsWith('/api/events') ? { total: 0, items: [] } : {
+    ...diffs, source: 'dvs', status: 'disabled', disabled_by: 'INVENTORY_CONFIG_DVS_ENABLED',
+    target: { moid: 'dvs-1', entity_type: entityType ?? 'VmwareDistributedVirtualSwitch', name: 'dvs-app' },
+  }))
+  renderSection({ kind, entityType })
+  const configRegion = screen.getByRole('region', { name: '構成の差分' })
+  expect(await within(configRegion).findByText('分散スイッチの構成の記録は無効です（INVENTORY_CONFIG_DVS_ENABLED）。')).toBeInTheDocument()
+  expect(within(configRegion).queryByText(/差分はありません/)).not.toBeInTheDocument()
+})
 
 it('explains what the cluster list holds', async () => {
   route()
