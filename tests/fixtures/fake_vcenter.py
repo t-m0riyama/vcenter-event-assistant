@@ -53,6 +53,7 @@ class FakeVCenter(SoapAdapter.SoapStubAdapter):
                          sslContext=context, version="vim.version.v8_0_3_0")
         self.wire = False
         self.hosts = [f"host-{index}" for index in range(1, hosts + 1)]
+        self.datastores = ["datastore-1"]
         self.uuid = uuid
         self.switches: dict[str, Any] = {}
         self.portgroups: dict[str, Any] = {}
@@ -122,7 +123,8 @@ class FakeVCenter(SoapAdapter.SoapStubAdapter):
         if isinstance(first, vim.view.ContainerView):
             objects: Iterable[Any] = [
                 *(vim.HostSystem(moid, self) for moid in self.hosts), vim.VirtualMachine("vm-1", self),
-                vim.Datastore("datastore-1", self), vim.ClusterComputeResource("cluster-1", self),
+                *(vim.Datastore(moid, self) for moid in self.datastores),
+                vim.ClusterComputeResource("cluster-1", self),
                 *(vim.DistributedVirtualSwitch(moid, self) for moid in self.switches),
                 *(vim.dvs.DistributedVirtualPortgroup(moid, self) for moid in self.portgroups),
             ]
