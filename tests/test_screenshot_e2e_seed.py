@@ -57,7 +57,7 @@ async def test_screenshot_e2e_seed_inserts_rows_and_api_exposes_guide(
     assert n_g == 3
     assert n_ev == 13
     assert n_m >= 1
-    assert n_logs == 7
+    assert n_logs == 8
     assert n_d == 1
     assert n_rules == 1
     assert n_hist == 1
@@ -204,7 +204,7 @@ async def test_screenshot_e2e_seed_fills_timeline_with_all_four_kinds(
     # 同じ種別・同じ対象の連続は 1 行にまとまる
     assert [e["count"] for e in events].count(2) == 1
     logs = [i for i in items if i["kind"] == "log"]
-    assert sorted(log["count"] for log in logs) == [1, 3]
+    assert sorted(log["count"] for log in logs) == [1, 1, 3]
     assert any(b["metric_breach"] > 0 for b in body["overview"])
     assert any(b["log_error"] > 0 for b in body["overview"])
 

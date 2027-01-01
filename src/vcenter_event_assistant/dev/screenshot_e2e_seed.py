@@ -599,6 +599,8 @@ async def _seed_timeline_demo(session: AsyncSession, vcenter_id: uuid.UUID, now:
         (39, "demo-esxi-01", "vmkernel", "error", "（デモ）ストレージへの応答が遅れています"),
         (38, "demo-esxi-01", "vmkernel", "error", "（デモ）ストレージへの応答が遅れています"),
         (28, "demo-esxi-02", "hostd", "critical", "（デモ）管理サービスが応答しません"),
+        # IP で集めたログ。demo-esxi-01 に対応を付けると、ホストで絞ったタイムラインに出る（e2e/log-host-links.spec.ts）。
+        (24, "192.0.2.21", "vmkernel", "error", "（デモ）ストレージへの応答が遅れています"),
         # ホストのエラー（33 分前）に先立ち、同じ型が info から初めて warning になる。
         (49, "demo-esxi-01", "vmkernel", "info", "（デモ）ストレージの再試行に 110ms かかりました"),
         (47, "demo-esxi-01", "vmkernel", "warning", "（デモ）ストレージの再試行に 523ms かかりました"),
