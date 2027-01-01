@@ -7,6 +7,8 @@ import logging
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from time import monotonic
+from typing import Any
 
 from sqlalchemy import select
 
@@ -23,8 +25,10 @@ from vcenter_event_assistant_plugin_api.validation import (
 )
 
 from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
+from vcenter_event_assistant.collectors.collection_deadline import collection_deadline
 from vcenter_event_assistant.collectors.connection import (
     VCENTER_HTTPS_REQUIRED,
+    RequestDeadline,
     VCenterProtocolPolicyError,
     connect_vcenter,
     disconnect,
@@ -165,8 +169,37 @@ def _connection_params(vcenter: VCenter, settings: Settings) -> ConnectionParams
     )
 
 
+def _disconnect_within(si: Any, seconds: float, source: str) -> None:
+    """``seconds`` 秒で必ず終わる切断。失敗しても例外にせず、先に集めた行を失わせない。"""
+    started = monotonic()
+    try:
+        with RequestDeadline(si._stub, seconds):
+            disconnect(si)
+    except Exception as exc:
+        logger.warning("collector disconnect failed %s error=%s", source, type(exc).__name__)
+    else:
+        # pyVim の Disconnect は中の例外を捨てるので、ログアウトが切れたことは経過で見分ける。
+        if monotonic() - started >= seconds:
+            logger.warning("collector disconnect timed out %s limit_seconds=%.1f", source, seconds)
+
+
+def _open_collector_connection(
+    registration: CollectorRegistration, params: ConnectionParams, vcenter_id: Any
+):
+    """コレクタに渡す接続。``disconnect_limit`` を持つ組み込みのコレクタだけ、切断に上限を付ける。"""
+    assert registration.config is not None
+    limit = getattr(registration.plugin, "disconnect_limit", None)
+    return _open_connection(
+        params,
+        disconnect_seconds=None if limit is None else limit(registration.config.values),
+        source=f"plugin_id={registration.plugin_id} vcenter_id={vcenter_id}",
+    )
+
+
 @asynccontextmanager
-async def _open_connection(params: ConnectionParams):
+async def _open_connection(
+    params: ConnectionParams, *, disconnect_seconds: float | None = None, source: str = ""
+):
     si = await asyncio.to_thread(
         connect_vcenter,
         host=params.host,
@@ -181,7 +214,10 @@ async def _open_connection(params: ConnectionParams):
     try:
         yield si
     finally:
-        await asyncio.to_thread(disconnect, si)
+        if disconnect_seconds is None:
+            await asyncio.to_thread(disconnect, si)
+        else:
+            await asyncio.to_thread(_disconnect_within, si, disconnect_seconds, source)
 
 
 async def _state_row(
@@ -415,7 +451,7 @@ async def run_collector_for_vcenter(
                     ),
                     config=registration.config.values,
                     previous_cursor=state.cursor_value if state else None,
-                    open_vcenter_connection=lambda: _open_connection(params),
+                    open_vcenter_connection=lambda: _open_collector_connection(registration, params, vcenter_id),
                     mock_mode=settings.mock_mode,
                 )
             # 収集は DB セッションの外で行う。外部プラグインは timeout まで走りうるため、
@@ -436,8 +472,12 @@ async def run_collector_for_vcenter(
                         context, params, timeout=timeout_seconds, worker_files=worker_files,
                     )
                 else:
-                    async with asyncio.timeout(timeout_seconds):
-                        batch = await registration.plugin.collect(context)
+                    token = collection_deadline.set(monotonic() + timeout_seconds)
+                    try:
+                        async with asyncio.timeout(timeout_seconds):
+                            batch = await registration.plugin.collect(context)
+                    finally:
+                        collection_deadline.reset(token)
             _validate_batch(registration, batch)
             events, metrics, logs = await _persist_batch(
                 settings, vcenter_id, registration, batch

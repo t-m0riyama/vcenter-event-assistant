@@ -76,6 +76,8 @@ def test_registry_contains_six_builtin_collectors(
         "vm.mem.balloon_bytes": ("VirtualMachine", "entity", "memory"),
         "vm.mem.swapped_bytes": ("VirtualMachine", "entity", "memory"),
         "vm.disk.latency_ms": ("VirtualMachine", "entity", "disk"),
+        "datastore.latency.read_ms": ("Datastore", "entity", "storage"),
+        "datastore.latency.write_ms": ("Datastore", "entity", "storage"),
     }
     assert next(
         definition.unit for _, definition in registry.metric_catalog()

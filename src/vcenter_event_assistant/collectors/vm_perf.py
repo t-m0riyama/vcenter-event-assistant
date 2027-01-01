@@ -15,6 +15,7 @@ from pyVmomi import vim, vmodl
 from vcenter_event_assistant_plugin_api import MetricDefinition, MetricSampleInput
 from vcenter_event_assistant_plugin_api.config import ConfigError, get_float, get_int
 
+from vcenter_event_assistant.collectors import datastore_latency
 from vcenter_event_assistant.collectors.host_perf_counters import (
     is_aggregate_perf_instance,
     realtime_interval_id,
@@ -43,6 +44,7 @@ METRIC_DEFINITIONS = (
     MetricDefinition(_VM_BALLOON, "VM memory balloon", "bytes", "VirtualMachine", category="memory"),
     MetricDefinition(_VM_SWAPPED, "VM memory swapped", "bytes", "VirtualMachine", category="memory"),
     MetricDefinition(_VM_DISK, "VM disk latency", "ms", "VirtualMachine", category="disk"),
+    *datastore_latency.METRIC_DEFINITIONS,
 )
 _DEFINITIONS_BY_KEY = {definition.key: definition for definition in METRIC_DEFINITIONS}
 
@@ -97,6 +99,7 @@ class _Options:
     disk_latency_threshold_ms: float
     top_n: int
     window_seconds: int
+    datastore_latency: bool
 
     @classmethod
     def from_config(cls, config: Mapping[str, Any]) -> _Options:
@@ -111,6 +114,7 @@ class _Options:
             disk_latency_threshold_ms=_threshold(config, "disk_latency_threshold_ms", 20),
             top_n=cast(int, get_int(config, "top_n", 5, minimum=1, maximum=20)),
             window_seconds=cast(int, get_int(config, "window_seconds", 300, minimum=60, maximum=3600)),
+            datastore_latency=datastore_latency.enabled(config),
         )
 
 
@@ -302,7 +306,11 @@ def _top_vm_samples(
 
 
 def sample_host_top_vms(
-    si: Any, config: Mapping[str, Any]
+    si: Any,
+    config: Mapping[str, Any],
+    *,
+    vcenter_id: Any,
+    warnings: datastore_latency.RepeatedWarnings,
 ) -> tuple[MetricSampleInput, ...]:
     options = _Options.from_config(config)
     sampled_at = datetime.now(timezone.utc)
@@ -323,8 +331,14 @@ def sample_host_top_vms(
         counter_ids[counter]: (key, instance)
         for key, counter, instance in _VM_COUNTERS if counter in counter_ids
     }
+    datastore_counters = {
+        counter_ids[counter]: key
+        for key, counter in datastore_latency.COUNTERS
+        if options.datastore_latency and counter in counter_ids
+    }
 
     rows: list[MetricSampleInput] = []
+    latencies: datastore_latency.Latencies = {}
     busy_hosts: list[tuple[str, int, list[_Vm]]] = []
     for host, props in hosts.items():
         moid = host._moId
@@ -347,6 +361,7 @@ def sample_host_top_vms(
         host_values = {}
         for entity_metrics in result:
             host_values.update(_metric_values(entity_metrics, host_counters, interval, vcpus))
+            datastore_latency.add_latencies(latencies, entity_metrics, datastore_counters)
         rows.extend(
             _sample(sampled_at, key, moid, props["name"], value)
             for key, value in host_values.items()
@@ -369,6 +384,10 @@ def sample_host_top_vms(
                 values = _metric_values(entity_metrics, vm_counters, interval, vm.vcpus)
                 vm_values.append((vm.ref._moId, vm.name, values))
         rows.extend(_top_vm_samples(sampled_at, vm_values, options.top_n))
+    # 接続を開き直すので、一番最後に読む。失敗しても、コレクタの上限が近くても、ここまでの行は残る。
+    rows.extend(datastore_latency.datastore_samples(
+        content, latencies, sampled_at=sampled_at, vcenter_id=vcenter_id, warnings=warnings,
+    ))
     return tuple(rows)
 
 
@@ -413,4 +432,16 @@ def sample_mock_host_top_vms(
             }
             vm_values.append((moid, vm_name, values))
         rows.extend(_top_vm_samples(sampled_at, vm_values, options.top_n))
+    if options.datastore_latency:
+        # ホストの最大遅延は全データストアの最大なので、それを超えない値にする。
+        spike = 14 if wobble >= 15 else 6
+        datastores = sorted(
+            moid for moid, obj in observation.objects.items() if obj.entity_type == "Datastore"
+        )
+        for index, moid in enumerate(datastores):
+            peak = (3 if index == 0 else spike) + wobble / 10
+            for definition, value in zip(datastore_latency.METRIC_DEFINITIONS, (peak / 2, peak), strict=True):
+                rows.append(_sample(
+                    sampled_at, definition.key, moid, observation.objects[moid].name or moid, value,
+                ))
     return tuple(rows)

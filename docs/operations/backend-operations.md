@@ -315,6 +315,28 @@
 
 開始から `COLLECTOR_RUN_RETENTION_DAYS`（既定 30、0 で削除しない）日を過ぎた行は、定期の削除（`PURGE_INTERVAL_HOURS` ごと）で消す。最新の 1 件（`collector_run_states`）は消さない。行は収集処理 1 つ・vCenter 1 台につき実行 1 回で 1 行増える。既定の間隔では、組み込みの収集処理だけで vCenter 1 台あたり 1 日約 2,600 行（イベントとタスクが 120 秒ごとに各 720 行、4 つのメトリクスの収集処理が 300 秒ごとに各 288 行）、30 日で約 7.8 万行になる。外部プラグインを足すと、その間隔の分だけ増える。`EVENT_POLL_INTERVAL_SECONDS` を下限の 10 秒にすると、イベントとタスクだけで 1 日 17,280 行になる。行が多い環境では、この値を短くする。
 
+#### データストアごとの遅延の収集
+
+`builtin.vcenter.host_top_vms` は、ホストの性能カウンタの値から、データストアごとの遅延を作る（Issue #563。既定で有効。**実機では未確認**）。見方と止める設定は [プラグインのガイド](../userguide/plugins.md#62-データストアごとの遅延)。
+
+- 追加の要求は、収集の最後に送る 1 つ（データストアの名前と `summary.url`）だけで、性能カウンタの問い合わせは増えない。ホストの遅延の値が 1 つも無い回は送らない。
+- この要求は 30 秒、その後の切断は 5 秒で必ず終わらせる。コレクタの上限（`timeout_seconds`、既定 300 秒）までの残りが少ないときは、切断の 5 秒と余裕の 2 秒を引いた残りまでに縮め、残りが無ければ要求を送らない（上限を 7 秒以下にすると、データストアの行はできない）。どの場合も、その回のデータストアの行が無いだけで、ホストと VM の行は残り、実行の結果は `ok` になる。
+- **接続と、ホストと VM の読み取りそのものが上限を超えた回は、今までどおり失敗になり、すべての行を失う。**
+- **ホスト名の問い合わせ（DNS）だけは途中で止められない。** 接続を開き直すので、名前で登録した vCenter では、収集のたびに問い合わせが 1〜2 回増える。
+- 接続を開き直した後もログインが続くことは、実機で未確認である（vcsim では続く）。続かない環境では、データストアの行ができず、収集のたびに vCenter にセッションが残りうる（vCenter の側の時間切れで消える）。下の `read failed` が続くときは、この機能を止める。
+
+| ログ | 意味 |
+|---|---|
+| `datastore latency vcenter_id=… instances=5 matched=3 unmatched=1 ambiguous=1` | 対応を取れずに捨てた値がある。`unmatched` は合うデータストアの無い数、`ambiguous` は同じ識別子のデータストアが 2 つ以上ある数。両方が 0 に戻った回は INFO で 1 回出る |
+| `datastore latency read failed vcenter_id=… error=…` | データストアの要求が失敗した（例外の型の名前だけ）。戻った回は INFO の `read recovered` |
+| `datastore latency read skipped vcenter_id=…: no time left before the collector timeout` | コレクタの上限までの残りが無く、データストアを読まなかった。続くときは `timeout_seconds` を延ばす |
+| `collector disconnect timed out plugin_id=… vcenter_id=… limit_seconds=5.0` | 切断が上限で切れた。vCenter にセッションが残りうる。起きた回ごとに出る |
+| `collector disconnect failed plugin_id=… vcenter_id=… error=…` | 上限つきの切断を始められなかったか、片付けに失敗した（例外の型の名前だけ）。起きた回ごとに出る |
+
+**すぐに失敗したログアウト（接続の切断、503、壊れた応答）は、どのログにも出ない**（pyVmomi が例外を捨てるため。以前からの動き）。`collector disconnect` の 2 つが出ていなくても、セッションが残ることはある。
+
+`datastore latency` で始まる WARNING は、内容が変わったときと、同じまま 24 時間たったときだけ出す（アプリの再起動と設定の再読み込みの後は、もう 1 回出る）。URL・識別子・名前は出さない。
+
 **実行中のタスクの取得**
 
 アラームの現在値と同じ子プロセス・同じ接続で、2 分ごとに `taskManager.recentTask` を読み、`queued` と `running` のタスクを vCenter ごとに `vcenter_task_snapshots`（最新の一覧だけ、履歴は残さない）へ保存する。完了したタスクは、従来どおりイベント（`task.*`）として取り込まれる。

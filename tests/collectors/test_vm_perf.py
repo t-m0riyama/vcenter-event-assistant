@@ -70,6 +70,7 @@ class FakeVCenter:
         self.stub.InvokeAccessor.side_effect = AssertionError("read a live attribute")
         self.hosts = []
         self.vms = []
+        self.datastores = []
         self.view = Mock(spec=vim.view.ContainerView)
         self.pc = Mock()
         self.responses = {}
@@ -123,6 +124,18 @@ class FakeVCenter:
         }))
         return vm
 
+    def datastore(self, moid, identifier):
+        self.datastores.append(_properties(vim.Datastore(moid, self.stub), {
+            "name": f"DS {moid}", "summary.url": f"ds:///vmfs/volumes/{identifier}/",
+        }))
+
+    def _retrieve(self, *, specSet, options):
+        if specSet[0].propSet[0].type is vim.Datastore:
+            if isinstance(self.datastores, Exception):
+                raise self.datastores
+            return SimpleNamespace(token=None, objects=self.datastores)
+        return SimpleNamespace(token="next", objects=self.vms)
+
     def _provider(self, host):
         interval = self.intervals[host._moId]
         if isinstance(interval, Exception):
@@ -146,7 +159,7 @@ class FakeVCenter:
 
     def set_pages(self):
         # Start with VMs: host membership must work even when hosts arrive later.
-        self.pc.RetrievePropertiesEx.return_value = SimpleNamespace(token="next", objects=self.vms)
+        self.pc.RetrievePropertiesEx.side_effect = self._retrieve
         self.pc.ContinueRetrievePropertiesEx.return_value = SimpleNamespace(token=None, objects=self.hosts)
 
     def collect(self, config=None):
@@ -402,15 +415,46 @@ def test_host_disk_uses_worst_latency_across_windows_and_datastores(
     ]
     vc.responses["vm-1"] = [_series(BALLOON, 4)]
 
-    assert _values(vc.collect()) == {
+    vc.datastore("datastore-1", "nfs-1")
+    vc.datastore("datastore-2", "nfs-2")
+    host_and_vm = {
         ("host-1", "host.disk.max_latency_ms"): expected,
         ("vm-1", "vm.mem.balloon_bytes"): 4096,
+    }
+
+    assert _values(vc.collect()) == host_and_vm | {
+        ("datastore-1", "datastore.latency.read_ms"): datastore_read,
+        ("datastore-1", "datastore.latency.write_ms"): 12,
+        ("datastore-2", "datastore.latency.read_ms"): 12,
+        ("datastore-2", "datastore.latency.write_ms"): datastore_write,
     }
     assert vc.query_groups() == [("host-1",), ("vm-1",)]
     host_spec = vc.perf.QueryPerf.call_args_list[0].kwargs["querySpec"][0]
     assert {m.counterId: m.instance for m in host_spec.metricId if m.counterId in {DISK, DS_READ, DS_WRITE}} == {
         DISK: "", DS_READ: "*", DS_WRITE: "*",
     }
+    # 設定で止めても、データストアの要求が失敗しても、ホストと VM の行と高負荷の判定は同じ。
+    vc.perf.QueryPerf.reset_mock()
+    assert _values(vc.collect({"datastore_latency_enabled": "false"})) == host_and_vm
+    vc.datastores = vmodl.query.InvalidProperty(name="summary.url")
+    assert _values(vc.collect()) == host_and_vm
+    assert vc.query_groups() == [("host-1",), ("vm-1",)] * 2
+
+
+def test_datastore_latency_ignores_disconnected_and_failed_hosts(vc):
+    vc.datastore("datastore-1", "nfs-1")
+    for moid, connection in [("host-1", "connected"), ("host-2", "disconnected"), ("host-3", "connected")]:
+        vc.host(moid, connection=connection)
+        vc.responses[moid] = [_series(DS_READ, 90, instance="nfs-1")]
+    vc.responses["host-1"] = [_series(DS_READ, 4, instance="nfs-1")]
+    vc.responses["host-3"] = vmodl.fault.ManagedObjectNotFound()
+
+    assert _values(vc.collect()) == {
+        ("host-1", "host.disk.max_latency_ms"): 4, ("datastore-1", "datastore.latency.read_ms"): 4,
+    }
+    # 1 台も読めなければ、0 ではなく、行が無い。
+    vc.responses["host-1"] = vmodl.fault.ManagedObjectNotFound()
+    assert vc.collect() == ()
 
 
 def test_missing_mem_state_does_not_use_memory_usage_or_block_other_conditions(vc):
@@ -674,7 +718,15 @@ def test_mock_uses_the_same_thresholds_ranking_and_vm_host_relationships(monkeyp
     assert MOCK_VM_MOID in {row.entity_moid for row in _vm_rows(rows)}
     assert {row.metric_key for row in _vm_rows(rows)} == set(COLLECTED_VM_KEYS)
     assert [row.metric_key for row in _vm_rows(rows)].count("vm.cpu.ready_pct") == 5
-    assert _values(collector.sample_mock(_context({"cpu_ready_threshold_pct": "8"}))) == _values(host_rows)
+    datastore_rows = [row for row in rows if row.entity_type == "Datastore"]
+    assert _values(datastore_rows).keys() == {
+        (moid, f"datastore.latency.{kind}_ms")
+        for moid in ("datastore-mock-01", "datastore-mock-02") for kind in ("read", "write")
+    }
+    quiet = _context({"cpu_ready_threshold_pct": "8"})
+    assert _values(collector.sample_mock(quiet)) == _values([*host_rows, *datastore_rows])
+    off = _context({"datastore_latency_enabled": "false"})
+    assert _values(collector.sample_mock(off)) == _values([*host_rows, *_vm_rows(rows)])
 
     initial_values = _values(rows)
     now += timedelta(minutes=1)
@@ -688,6 +740,20 @@ def test_mock_uses_the_same_thresholds_ranking_and_vm_host_relationships(monkeyp
     assert {r.entity_moid for r in both_hosts if r.metric_key == "vm.cpu.ready_pct"} == {
         "vm-mock-03", MOCK_VM_MOID,
     }
+
+
+def test_mock_datastore_latency_spikes_but_never_exceeds_the_host_maximum(monkeypatch):
+    peaks = {"datastore-mock-01": [], "datastore-mock-02": []}
+    for minute in range(20):
+        now = datetime(2026, 12, 3, 0, minute, tzinfo=timezone.utc)
+        monkeypatch.setattr(vm_perf, "datetime", SimpleNamespace(now=lambda _, now=now: now))
+        rows = HostTopVmCollector().sample_mock(_context())
+        host_peak = max(row.value for row in rows if row.metric_key == "host.disk.max_latency_ms")
+        for moid, values in peaks.items():
+            values.append(max(row.value for row in rows if row.entity_moid == moid))
+            assert values[-1] <= host_peak
+    assert max(peaks["datastore-mock-01"]) < 5
+    assert min(peaks["datastore-mock-02"]) < 8 and max(peaks["datastore-mock-02"]) > 14
 
 
 COLLECTED_VM_KEYS = (
