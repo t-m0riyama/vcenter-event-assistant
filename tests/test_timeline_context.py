@@ -30,10 +30,12 @@ from vcenter_event_assistant.collectors.inventory import InventoryObjectData, In
 from vcenter_event_assistant.db.models import (
     EventRecord,
     IncidentTimelineManualSnapshot,
+    MetricSample,
     VCenter,
     VCenterAlarmInterval,
 )
 from vcenter_event_assistant.db.session import session_scope
+from vcenter_event_assistant.services import alert_evidence_report
 from vcenter_event_assistant.services import incident_timeline_export as export_module
 from vcenter_event_assistant.services.inventory import persist_inventory
 from vcenter_event_assistant.services.timeline_context import (
@@ -444,6 +446,34 @@ async def test_reason_for_missing_impact_and_top_vms(client: AsyncClient) -> Non
             assert texts["## 影響範囲"] == impact_text, (impact_text, texts)
         if top_text is not None:
             assert texts["## 原因の候補の VM"] == top_text, (top_text, texts)
+
+
+@pytest.mark.asyncio
+async def test_all_zero_vm_values_are_not_reported_as_missing(client: AsyncClient) -> None:
+    """VM の値が 0 の行しか無い期間に、発火時の材料と調査資料が「VM の値の記録が無い」と書かない。"""
+    vid = await _seed()
+    async with session_scope() as session:
+        for moid, kind, key in (
+            ("vm1", "VirtualMachine", "vm.cpu.ready_pct"), ("h1", "HostSystem", "host.disk.max_latency_ms"),
+        ):
+            session.add(MetricSample(
+                vcenter_id=vid, sampled_at=FROM + timedelta(minutes=20), entity_type=kind, entity_moid=moid,
+                entity_name="", metric_key=key, value=0,
+            ))
+    result = await _collected(client, vid, entity_moid="h1")
+    assert result.top_vms is not None
+    assert (result.top_vms.metrics, len(result.top_vms.host_peaks)) == ([], 1)
+    request = ViewRequest.model_validate(_view(vid, entity_moid="h1"))
+    for saved in (True, False):
+        text = _sections(result, request, saved=saved)["## 原因の候補の VM"]
+        assert "- VM の指標: 0 より大きい値の記録がありません（集めていない場合を含みます）" in text.splitlines()
+
+    # 発火時の材料も同じ関数の結果（top_vms）をそのまま残す
+    data = result.top_vms.model_dump(mode="json")
+    assert alert_evidence_report._collected("top_vms", {"data": data}, ZoneInfo("UTC")) == (
+        "指標 0 個、VM 0 件。ホストの指標の観測: 1 個"
+        "（期間に 0 より大きい VM の指標の値が無いため、0 件でも負荷の高い VM が無かったとは限りません）"
+    )
 
 
 @pytest.mark.asyncio

@@ -15,6 +15,7 @@ from vcenter_event_assistant.api.schemas.inventory import (
 from vcenter_event_assistant.auth.timeutil import as_utc
 from vcenter_event_assistant.collectors.vm_perf import METRIC_DEFINITIONS
 from vcenter_event_assistant.db.models import InventoryObject, MetricSample, VCenter
+from vcenter_event_assistant.db.sqlite_hints import indexed_by
 from vcenter_event_assistant.services.inventory_impact import vm_host_intervals
 
 DEFAULT_TOP_VM_LIMIT = 5
@@ -25,6 +26,9 @@ _VM_METRIC_KEYS = tuple(
     for definition in METRIC_DEFINITIONS
     if definition.entity_type == "VirtualMachine"
 )
+# 対象・指標・時刻の複合索引。SQLite は、条件の書き方が少し変わるだけで vCenter・指標・時刻の索引を選び、
+# VM ごとに vCenter の全 VM の行を読むことがあるので固定する。
+_ENTITY_INDEX_HINT = indexed_by("ix_metric_samples_vcenter_entity_metric_sampled")
 _HOST_METRIC_KEYS = (
     "host.cpu.usage_pct",
     "host.mem.state",
@@ -59,77 +63,97 @@ async def _vm_metrics(
         )
         .exists()
     )
-    series = (sample.metric_key, sample.entity_moid)
-    # 各指標で同じ名前を返すため、対象 VM の全指標から名前を選ぶ。
-    sample_name = func.max(func.nullif(sample.entity_name, "").collate(collation)).over(
-        partition_by=sample.entity_moid
+    # 値が 0 の行は、負荷が無いことの記録なので、順位にも点の数にも入れない。
+    counted = (
+        sample.vcenter_id == vcenter_id,
+        sample.entity_type == "VirtualMachine",
+        sample.metric_key.in_(_VM_METRIC_KEYS),
+        sample.sampled_at >= from_time,
+        sample.sampled_at < to_time,
+        sample.value > 0,
+        on_host,
     )
-    samples = (
+    # 期間の全行を並べ替えないよう、先に指標と VM ごとに 1 行へまとめる。
+    groups = (
         select(
             sample.metric_key,
             sample.entity_moid.label("vm_moid"),
-            sample_name.label("sample_name"),
-            sample.value.label("peak_value"),
-            sample.sampled_at.label("peak_at"),
-            func.count().over(partition_by=series).label("points"),
-            func.row_number()
-            .over(
-                partition_by=series, order_by=(sample.value.desc(), sample.sampled_at)
-            )
-            .label("peak_row"),
+            func.max(func.nullif(sample.entity_name, "").collate(collation)).label(
+                "sample_name"
+            ),
+            func.max(sample.value).label("peak_value"),
+            func.count().label("points"),
         )
         .join(vms, vms.c.vm_moid == sample.entity_moid)
-        .where(
-            sample.vcenter_id == vcenter_id,
-            sample.entity_type == "VirtualMachine",
-            sample.metric_key.in_(_VM_METRIC_KEYS),
-            sample.sampled_at >= from_time,
-            sample.sampled_at < to_time,
-            on_host,
-        )
+        .where(*counted)
+        .group_by(sample.metric_key, sample.entity_moid)
+        .with_hint(MetricSample.__table__, _ENTITY_INDEX_HINT, dialect_name="sqlite")
         .subquery()
     )
-    ranked = (
-        select(
-            samples.c.metric_key,
-            samples.c.vm_moid,
-            samples.c.sample_name,
-            samples.c.peak_value,
-            samples.c.peak_at,
-            samples.c.points,
-            func.row_number()
-            .over(
-                partition_by=samples.c.metric_key,
-                order_by=(
-                    samples.c.peak_value.desc(),
-                    samples.c.vm_moid.collate(collation),
-                ),
-            )
-            .label("vm_rank"),
+    ranked = select(
+        groups.c.metric_key,
+        groups.c.vm_moid,
+        # 各指標で同じ名前を返すため、上位に絞る前に、対象 VM の全指標から名前を選ぶ。
+        func.max(groups.c.sample_name.collate(collation))
+        .over(partition_by=groups.c.vm_moid)
+        .label("sample_name"),
+        groups.c.peak_value,
+        groups.c.points,
+        func.row_number()
+        .over(
+            partition_by=groups.c.metric_key,
+            order_by=(
+                groups.c.peak_value.desc(),
+                groups.c.vm_moid.collate(collation),
+            ),
         )
-        .where(samples.c.peak_row == 1)
+        .label("vm_rank"),
+    ).subquery()
+    # LIMIT は行を減らさない（指標ごとに limit 行まで）。上位が少ないことを PostgreSQL に伝える。
+    top = (
+        select(ranked)
+        .where(ranked.c.vm_rank <= limit)
+        .limit(limit * len(_VM_METRIC_KEYS))
         .subquery()
+    )
+    # 上位の組だけ、最大値の点を引き直して最初の時刻を選ぶ。所属していない間の同じ値を
+    # 拾わないよう、まとめたときと同じ条件を付ける。結合にすると、どちらの DB も全 VM の行を
+    # もう一度読む計画を選ぶので、組ごとに引く副問い合わせにする。
+    peak_at = (
+        select(
+            func.first_value(sample.sampled_at, type_=sample.sampled_at.type).over(
+                order_by=(sample.value.desc(), sample.sampled_at)
+            )
+        )
+        .where(
+            sample.entity_moid == top.c.vm_moid,
+            sample.metric_key == top.c.metric_key,
+            sample.value == top.c.peak_value,
+            *counted,
+        )
+        .limit(1)
+        .with_hint(MetricSample.__table__, _ENTITY_INDEX_HINT, dialect_name="sqlite")
+        .scalar_subquery()
     )
     rows = await session.execute(
         select(
-            ranked.c.metric_key,
-            ranked.c.vm_moid,
+            top.c.metric_key,
+            top.c.vm_moid,
             func.coalesce(
                 func.nullif(InventoryObject.name, ""),
-                ranked.c.sample_name,
-                ranked.c.vm_moid,
+                top.c.sample_name,
+                top.c.vm_moid,
             ).label("name"),
-            ranked.c.peak_value,
-            ranked.c.peak_at,
-            ranked.c.points,
+            top.c.peak_value,
+            peak_at.label("peak_at"),
+            top.c.points,
         )
         .outerjoin(
             InventoryObject,
             (InventoryObject.vcenter_id == vcenter_id)
-            & (InventoryObject.moid == ranked.c.vm_moid),
+            & (InventoryObject.moid == top.c.vm_moid),
         )
-        .where(ranked.c.vm_rank <= limit)
-        .order_by(ranked.c.metric_key.collate(collation), ranked.c.vm_rank)
+        .order_by(top.c.metric_key.collate(collation), top.c.vm_rank)
     )
     metrics: dict[str, list[TopVm]] = {}
     for metric_key, vm_moid, name, peak_value, peak_at, points in rows:

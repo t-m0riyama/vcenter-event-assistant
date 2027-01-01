@@ -316,7 +316,7 @@ def test_zero_rows_write_the_observation_state():
     ) in lines
     assert (
         "- 負荷の高い VM: 指標 0 個、VM 0 件。ホストの指標の観測: 0 個"
-        "（期間に VM の指標の値が無いため、0 件でも負荷の高い VM が無かったとは限りません）"
+        "（期間に 0 より大きい VM の指標の値が無いため、0 件でも負荷の高い VM が無かったとは限りません）"
     ) in lines
     assert (
         "- アラームの区間: 0 件（全 0 件）。観測の状態: ` failed `（ready ではないため、0 件でも区間が無かったとは限りません）"

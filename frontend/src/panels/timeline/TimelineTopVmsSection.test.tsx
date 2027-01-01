@@ -12,6 +12,7 @@ const from = '2026-03-22T00:00:00Z'
 const to = '2026-03-22T01:00:00Z'
 const at = '2026-03-22T00:10:00Z'
 const heading = '負荷の高い VM'
+const RANKING_NOTE = '記録した値の中で、指標ごとに最大値の高い VM です。ホストの負荷が高いとは限りません。'
 const scope = { vcenterId: 'vc-1', hostMoid: 'host-1', timeZone: 'UTC' }
 const response = { host_moid: 'host-1', is_host: true, host_peaks: [], metrics: [] }
 const peak = (metric_key: string, peak_value: number) => ({ metric_key, peak_value, peak_at_utc: at })
@@ -42,12 +43,22 @@ describe('TimelineTopVmsSection', () => {
   })
 
   it.each([
-    [[], 'この期間は、このコレクタで収集していないため、表示する VM がありません。'],
-    [[peak('host.disk.max_latency_ms', 0)], '期間中に条件を満たさなかったか、VM の値がすべて 0 だったため、表示する VM がありません。'],
+    [[], '表示する VM がありません。ホストのディスク遅延の記録が無いため、この期間は、このコレクタで収集していない可能性があります。'],
+    [[peak('host.disk.max_latency_ms', 0)], '表示する VM がありません。この期間は、VM が記録の対象にならなかったか、VM の値がすべて 0 だった可能性があります。'],
   ])('ディスク遅延の記録の有無で空の理由を説明する', async (host_peaks, message) => {
     fetch.mockResolvedValue(jsonResponse({ ...response, host_peaks }))
     renderSection()
     expect(await screen.findByText(message)).toBeVisible()
+    expect(screen.queryByText(RANKING_NOTE)).toBeNull()
+  })
+
+  it('記録した値の中の上位であることを、今の結果と保存した結果の両方で説明する', async () => {
+    fetch.mockResolvedValue(jsonResponse(vmResponse('app-a')))
+    const { unmount } = renderSection()
+    expect(await screen.findByText(RANKING_NOTE)).toBeVisible()
+    unmount()
+    render(<SavedTopVmsSection {...scope} data={vmResponse('app-saved')} message="" />)
+    expect(screen.getByText(RANKING_NOTE)).toBeVisible()
   })
 
   it('ホストの最大値と VM の並び・単位・時刻を示す', async () => {
