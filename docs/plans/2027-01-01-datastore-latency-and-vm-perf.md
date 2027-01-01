@@ -21,9 +21,9 @@ Issue #563（TSF-03）の、実装の前の計画である。Issue の 2 つの�
 |----|------|------|
 | A | 本計画書 | PR #777 |
 | G | グラフの最初の指標を並びに頼らず選ぶ。点が欠けたことを知らせる | PR #778 |
-| D1 | ① データストアの遅延の収集と保存、切断の上限。実機では確かめていない | この PR |
+| D1 | ① データストアの遅延の収集と保存、切断の上限。実機では確かめていない | PR #781 |
 | B1 | ① の実機の確かめの道具（`--datastores`） | 未着手 |
-| D2 | ① 指標の名前と、対象の詳細・症状の入口での表示 | 未着手 |
+| D2 | ① 指標の名前と、対象の詳細・症状の入口での表示 | この PR |
 | V1 | 「負荷の高い VM」の集計を、常時の行があっても正しく速くする | PR #780 |
 | V2 | ② VM の常時の取得（既定で無効） | 未着手 |
 | B2 | ② の実機の確かめの道具（`--vms`） | 未着手 |
@@ -409,8 +409,10 @@ vCenter 1 台の、間隔 300 秒の値である。60 秒にすると 5 倍に�
 |---|---|---|
 | `services/llm/incident_llm_values.py:44-51` | 新しいキー 2 つ（テストが一致を確かめる） | D1 |
 | `frontend/src/metrics/metricLabels.ts`・`knownMetricKeys.ts`、`frontend/src/metrics/metricLabels.test.ts:6-29`（組み込みの全キーの写し） | 名前と、カタログが読めないときの一覧 | D2 |
+| `frontend/src/help/tabHelpContent.ts` | 「対象の詳細」に遅延の読み方、「グラフ」にデータストアを 1 つに絞れないこと | D2 |
+| `frontend/src/panels/timeline/symptomCollection.ts` | 記録するコレクタが読み込まれていない指標の注記を、対象の種類ごとに 1 行にまとめる | D2 |
 | `dev/screenshot_e2e_seed.py:189` | 既定の指標は「キー一覧の先頭」だから、という注釈 | G |
-| `docs/userguide/mock-mode.md:88` | モックの「負荷の高い VM」の説明に、データストアの遅延と、② を有効にしたときを足す | D1・V2 |
+| `docs/userguide/mock-mode.md:88`（D2 で、遅延が出る場所に対象の詳細を足した） | モックの「負荷の高い VM」の説明に、データストアの遅延と、② を有効にしたときを足す | D1・V2 |
 | `packages/plugin-api/README.md:56-58`、`docs/development/collector-plugin-authoring.md:142-145`、`db/models.py:931-932`、`packages/plugin-api/src/vcenter_event_assistant_plugin_api/__init__.py:183-184` | `truncated` は、上限で対象を絞り、次の回にも読まない場合にも立てることがある、と足す | V2 |
 | `packages/plugin-api/CHANGELOG.md` | 説明を直したこと。**「未リリース」の見出しで新しい項を足し、過去の項は直さない。** 版は上げない | V2 |
 | `plugins/builtin.py:320-323` | コレクタの説明文 | D1・V2 |
@@ -418,6 +420,7 @@ vCenter 1 台の、間隔 300 秒の値である。60 秒にすると 5 倍に�
 | `docs/userguide/graph.md:65,74,91-93` | 点が欠けたときの知らせ、新しい指標、VM の指標の範囲 | G・D2・V3 |
 | `docs/userguide/entity-detail.md:69-75` | データストアの指標、VM の注記 | D2・V3 |
 | `docs/userguide/timeline.md:181,202,532-547` | VM の指標の範囲、「負荷の高い VM」 | V1・V3 |
+| `docs/userguide/timeline.md:174,179,200` | 症状「データストアにアクセスできない、容量が足りない」の指標、データストアの指標で開くグラフの範囲、コレクタが読み込まれていないときの注記 | D2 |
 | `docs/operations/backend-operations.md:306` | `truncated` の意味。ログの読み方、時間の予算、大きさの目安も足す | D1・V2 |
 | `docs/development/collector-plugin-authoring.md:370-387` | 「性能カウンタの落とし穴」に、インスタンスと moid の対応が未確認であること | D1 |
 | `.env.example:399-408` | 4 つの設定 | D1・V2 |
@@ -511,8 +514,12 @@ vCenter 1 台の、間隔 300 秒の値である。60 秒にすると 5 倍に�
 
 ### D2. ① 表示
 
-- **触るファイル:** `frontend/src/metrics/metricLabels.ts`・`knownMetricKeys.ts` とテスト（`frontend/src/metrics/knownMetricKeys.test.ts:8` は、一覧の先頭を `datastore.space.used_bytes` と決めているので、期待する値を直す）、`frontend/src/panels/entity/entityMetrics.ts`、`frontend/src/panels/timeline/symptoms.ts`、それぞれのテスト、`docs/userguide/entity-detail.md`・`graph.md`
-- **テスト:** 2 つの指標が「データストア」の区切りに日本語で出る。データストアの対象の詳細に、容量と 2 つの遅延が出る。最大値であることの説明が出る。値が無い期間は「この期間は記録がありません。」と出る。
+- **触るファイル:** `frontend/src/metrics/metricLabels.ts`・`knownMetricKeys.ts` とテスト（`frontend/src/metrics/knownMetricKeys.test.ts:8` は、一覧の先頭を `datastore.space.used_bytes` と決めているので、期待する値を直す）、`frontend/src/panels/entity/entityMetrics.ts`、`frontend/src/panels/timeline/symptoms.ts`・`symptomCollection.ts`、`frontend/src/help/tabHelpContent.ts`、それぞれのテスト、`frontend/e2e/entity-detail.spec.ts`、`docs/userguide/entity-detail.md`・`graph.md`・`timeline.md`・`mock-mode.md`
+- **テスト:** 2 つの指標が「データストア」の区切りに日本語で出る。データストアの対象の詳細に、容量と 2 つの遅延が出る。最大値であることの説明が出る。値が無い期間は、下の記録なしの文が出る。
+- **記録なしの文:** 「この期間は記録がありません（遅延が無いとは限りません。環境や設定によっては記録できません）。」対応の取れない環境では値が 1 つも出ないので、「遅延が無い」と読ませない。記録できない場合の一覧は `docs/userguide/entity-detail.md` に書く。
+- **説明の文:** 「1 回の収集で読んだ時間（既定 5 分）の中の、このデータストアを使う全ホストの最大値です。平均ではありません。」
+- **症状の指標の並び**（データストアを選んだとき）: 容量の使用率、読み取りの遅延、書き込みの遅延、ホストのディスク遅延。ホストを選んだときと対象なしは変えない。
+- **限界:** グラフはデータストアを 1 つに絞れないので（5 章）、症状の遅延のボタンは、選んだデータストアに絞らず「（すべてのデータストア）」と添えて開く。1 つのデータストアの線は、対象の詳細（直近 24 時間まで）で見る。
 - **確かめる方法:** vitest、`tsc -b`、ビルド。明暗の両テーマと 4 つの横幅。
 
 ### V1. 「負荷の高い VM」の集計

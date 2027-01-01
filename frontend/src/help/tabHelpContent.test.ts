@@ -71,8 +71,9 @@ describe('tabHelpContent', () => {
 
   it('対象の詳細のヘルプで、データストアの遅延の読み方と、記録が無いことの意味を説明する（Issue #563）', () => {
     const entry = Object.values(MAIN_TAB_HELP).find(({ summary }) => summary.startsWith('【対象の詳細】'))!
-    expect(entry.summary).toContain('そのデータストアを使う全ホストの最大値で、平均ではありません。')
-    expect(entry.summary).toContain('遅延が無いという意味ではありません')
+    expect(entry.summary).toContain('1 回の収集で読んだ時間（既定 5 分）の中の、そのデータストアを使う全ホストの最大値で、平均ではありません。')
+    expect(entry.summary).toContain('記録が無くても、遅延が無いとは限りません')
+    expect(MAIN_TAB_HELP.metrics.summary).toContain('グラフではデータストアを 1 つに絞れません。')
   })
 
   it('アラート設定のヘルプで障害パターンのルールと通知のまとめ方を説明する', () => {

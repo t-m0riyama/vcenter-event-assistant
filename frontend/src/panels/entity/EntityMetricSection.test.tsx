@@ -47,7 +47,7 @@ const BAND = {
 }
 
 /** 値が無い理由は画面からは分からない（対応が取れない・収集を止めている・読めなかった）ので、遅延が無いと読めない文だけにする。 */
-const NO_LATENCY = 'この期間は記録がありません（遅延が無いという意味ではありません。性能値とデータストアの対応が取れないときや、記録を止めているときなども、値が出ません）。'
+const NO_LATENCY = 'この期間は記録がありません（遅延が無いとは限りません。環境や設定によっては記録できません）。'
 
 type Route = {
   catalog?: unknown
@@ -166,7 +166,7 @@ it('shows the datastore latency in ms with the explanation that it is the maximu
   renderSection({ kind: 'datastore', moid: 'datastore-1' })
   for (const name of ['読み取りの遅延（ms）', '書き込みの遅延（ms）']) {
     const figure = await findChart(name)
-    expect(within(figure).getByText('収集の幅の中の、このデータストアを使う全ホストの最大値です。平均ではありません。')).toBeInTheDocument()
+    expect(within(figure).getByText('1 回の収集で読んだ時間（既定 5 分）の中の、このデータストアを使う全ホストの最大値です。平均ではありません。')).toBeInTheDocument()
     expect(await within(figure).findByText(/^最新 12\.5 ms（.*）・期間の最大 12\.5 ms$/)).toBeInTheDocument()
   }
   expect(within(chart('容量の使用率（%）')).queryByText(/最大値です/)).not.toBeInTheDocument()
