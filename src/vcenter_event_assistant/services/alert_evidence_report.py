@@ -355,7 +355,7 @@ def _collected(name: str, section: dict[str, Any], zone: ZoneInfo) -> str:
         peaks = len(_list(data.get("host_peaks")))
         text = f"指標 {len(metrics)} 個、VM {vms} 件。ホストの指標の観測: {peaks} 個"
         if vms == 0:
-            text += "（期間に VM の指標の値が無いため、0 件でも負荷の高い VM が無かったとは限りません）"
+            text += "（期間に 0 より大きい VM の指標の値が無いため、0 件でも負荷の高い VM が無かったとは限りません）"
         return text
     if name == "alarm_intervals":
         text = _cut(len(_list(data.get("items"))), _int(data.get("total")))
