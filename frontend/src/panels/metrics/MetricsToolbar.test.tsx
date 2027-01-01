@@ -63,6 +63,14 @@ describe('MetricsToolbar のメトリクスの選択肢', () => {
     })).toBeInTheDocument()
   })
 
+  it('データストアの遅延は「その他」ではなく「データストア」に、日本語の名前で並べる（Issue #563）', () => {
+    renderToolbar(['datastore.latency.read_ms', 'datastore.latency.write_ms'], 'datastore.latency.read_ms')
+    expect(screen.queryByRole('group', { name: 'その他' })).not.toBeInTheDocument()
+    expect(within(screen.getByRole('group', { name: 'データストア' })).getAllByRole('option').map((o) => o.textContent)).toEqual([
+      '読み取りの遅延（ms）— datastore.latency.read_ms', '書き込みの遅延（ms）— datastore.latency.write_ms',
+    ])
+  })
+
   it('名前の対応がないキーは内部の名前のまま選べ、値は内部の名前を渡す', () => {
     const setMetricKey = renderToolbar(['host.cpu.usage_pct', 'plugin.custom.value'], 'host.cpu.usage_pct')
     const other = within(screen.getByRole('group', { name: 'その他' })).getByRole('option', { name: 'plugin.custom.value' })
