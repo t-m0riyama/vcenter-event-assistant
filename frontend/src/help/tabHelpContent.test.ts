@@ -99,6 +99,13 @@ describe('tabHelpContent', () => {
     expect(summary).toContain('2 台以上のまとまりとして記録された回数')
   })
 
+  it('対象の詳細のヘルプで、VM の値の既定の範囲と、常に記録する設定を説明する（Issue #563）', () => {
+    const { summary } = MAIN_TAB_HELP.entity
+    expect(summary).toContain('VM の値は、既定では、負荷の高いホストの上位の VM だけです。')
+    expect(summary).toContain('vm_metrics_enabled')
+    expect(summary).toContain('実機では未確認です。ユーザーガイド「プラグインの使い方」の 6.3')
+  })
+
   it('timeline help mentions metric breach intervals and error logs', () => {
     const { summary } = MAIN_TAB_HELP.timeline
     expect(summary).toContain('メトリクス')

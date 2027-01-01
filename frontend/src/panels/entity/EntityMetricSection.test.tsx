@@ -158,7 +158,7 @@ it('shows the latest value, explains the disk latency and does not draw missing 
 it.each([
   ['host', 'host-10', 'CPU 使用率（%）', 'この期間は記録がありません。'],
   ['host', 'host-10', 'CPU Ready（%）', 'この期間は記録がありません（電源の入った VM が無いホストでは記録しません）。'],
-  ['vm', 'vm-1', 'CPU Ready（%）', 'この期間は記録がありません（記録の対象にならなかったか、収集できなかった可能性があります）。'],
+  ['vm', 'vm-1', 'CPU Ready（%）', 'この期間は記録がありません（値が 0、記録の対象外、収集の失敗などが考えられます）。'],
 ] as const)('shows a no-data state for %s %s', async (kind, moid, name, text) => {
   route({ metrics: () => ({ points: [], total: 0 }) })
   renderSection({ kind, moid })

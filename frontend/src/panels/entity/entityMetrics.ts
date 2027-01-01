@@ -29,8 +29,9 @@ export type MetricDefault = {
 }
 
 const NO_DATA = 'この期間は記録がありません。'
-// 画面はコレクタの設定を知らない。VM の値が無い理由は設定と VM の状態で変わるので、言い切らない（Issue #563）
-const VM_NO_DATA = 'この期間は記録がありません（記録の対象にならなかったか、収集できなかった可能性があります）。'
+// 画面はコレクタの設定を知らない。VM の値が無い理由は設定と VM の状態で変わるので、言い切らない（Issue #563）。
+// 上位の VM だけの記録（既定）では、値が 0 の指標は行を残さない
+const VM_NO_DATA = 'この期間は記録がありません（値が 0、記録の対象外、収集の失敗などが考えられます）。'
 
 /** 名前と単位は ``metricLabels`` の正本から引く（グラフのタブ・タイムラインと同じ名前にする。区画で手書きしない）。 */
 function labelled(key: string, rest: Omit<MetricDefault, 'key' | 'title' | 'name' | 'unit'>): MetricDefault {
