@@ -1,0 +1,65 @@
+/* 表記・ホスト名・vCenter 名は長いことがある。行の外の知らせと確認のダイアログ（この中に描く）でも折り返す。 */
+.log-host-links {
+  margin-top: var(--spacing-6);
+  overflow-wrap: anywhere;
+}
+
+/* 固定の上のタブの裏に、移った先の見出しが隠れないようにする。 */
+.log-host-links > h2 {
+  scroll-margin-top: calc(var(--main-tabs-height) + var(--spacing-4));
+}
+
+.log-host-links__row {
+  padding: var(--spacing-3);
+  background: var(--color-background-elevated);
+}
+
+.log-host-links__row p {
+  margin: var(--spacing-1) 0 0;
+  font-size: var(--font-size-footnote);
+}
+
+.log-host-links__row .log-host-links__note {
+  color: var(--color-text-secondary);
+}
+
+.log-host-links__warning {
+  padding: var(--spacing-2) var(--spacing-3);
+  border-radius: var(--radius-control);
+  background: var(--color-warning-surface);
+  color: var(--color-warning-text);
+}
+
+.log-host-links__editor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--spacing-2);
+  margin-top: var(--spacing-2);
+}
+
+.log-host-links__editor label {
+  display: flex;
+  flex: 1 1 20rem;
+  flex-direction: column;
+  gap: var(--spacing-1);
+  min-width: 0;
+  font-size: var(--font-size-footnote);
+}
+
+.log-host-links__editor select {
+  width: 100%;
+}
+
+.log-host-links__summary {
+  margin: 0 0 var(--spacing-3);
+}
+
+.log-host-links__summary dt {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-footnote);
+}
+
+.log-host-links__summary dd {
+  margin: 0 0 var(--spacing-2);
+}

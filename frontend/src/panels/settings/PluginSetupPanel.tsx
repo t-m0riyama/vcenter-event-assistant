@@ -76,7 +76,7 @@ export function SchemaFields({ schema, value, onChange, vcenters, siblings = {},
   return <label>{title}<input type={numeric ? 'number' : 'text'} value={String(value ?? '')} min={schema.minimum} max={schema.maximum} step={schema.type === 'integer' ? 1 : 'any'} minLength={schema.minLength} maxLength={schema.maxLength} onChange={e => onChange(numeric ? Number(e.target.value) : e.target.value)} />{schema.description && <small>{schema.description}</small>}</label>
 }
 
-export default function PluginSetupPanel({ pluginId, onApplied, onClose, dataKinds = [] }: { pluginId: string; onApplied: () => Promise<void>; onClose?: () => void; dataKinds?: string[] }) {
+export default function PluginSetupPanel({ pluginId, onApplied, onClose, dataKinds = [], onShowLogHosts }: { pluginId: string; onApplied: () => Promise<void>; onClose?: () => void; dataKinds?: string[]; onShowLogHosts?: () => void }) {
   const base = `/api/plugins/collectors/${encodeURIComponent(pluginId)}`
   const [definition, setDefinition] = useState<Definition | null>(null)
   const [vcenters, setVcenters] = useState<VCenter[]>([])
@@ -149,6 +149,7 @@ export default function PluginSetupPanel({ pluginId, onApplied, onClose, dataKin
   const destination = dataKinds.includes('log') ? ['#/logs', 'ログ画面を開く'] : dataKinds.includes('metric') ? ['#/metrics', 'メトリクス画面を開く'] : dataKinds.includes('event') ? ['#/events', 'イベント画面を開く'] : null
   if (completed) return <section className="plugin-setup-panel" aria-label="プラグインの導入設定">
     <h3 ref={heading} tabIndex={-1}>収集を開始しました</h3><p>設定を適用しました。定期収集の実行状況を確認できます。</p>
+    {dataKinds.includes('log') && onShowLogHosts && <p>IP など、ホスト名と違う表記で集めたログをホストで絞って見るには、対応を付けます。<button type="button" className="btn btn--gray" onClick={onShowLogHosts}>ログのホストの対応を見る</button></p>}
     {destination && <a className="btn btn--filled" href={destination[0]}>{destination[1]}</a>}
     <button type="button" className="btn btn--gray" onClick={() => { setCompleted(false); setStep(0) }}>設定を見直す</button>
   </section>
