@@ -12,6 +12,9 @@ Issue #565 の 2 つ目で、``--expirations`` でホストの証明書・ライ
 名前は出さない。評価版の判定を実機で確かめるため、editionKey の分布（eval と一致・それ以外・eval を含む
 の件数）、properties のキーごとの値の型の名前とどちらの側にあるか、Evaluation の真偽の件数も出す
 （editionKey と properties の値そのものは出さない）。
+Issue #567 で、``--pnic`` で接続中のホストの物理 NIC だけを本体と同じ読み取り（read_host_pnics）で読み、
+NIC の数・linkSpeed の返り方・速度ごとの数・大きさ・要求の時間・セッションが続くか・2 回の差を出す。行の頭の
+[8-7] などは、計画書 docs/plans/2026-12-31-dvs-config-and-nic-link-speed.md の章と項目の番号。装置名は出さない。
 - 本体のチェックアウト（.env と DB があるところ）を作業ディレクトリにして動かす。
 - vCenter にもアプリの DB にも書き込まない（DB は読み取り専用で開く）。
 - 対象の名前、moid、スナップショットの名前、ホスト名、センサーの名前は出さない。値は既知の
@@ -25,7 +28,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import json
 import math
 import re
 import sys
@@ -37,8 +39,6 @@ from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any
 
 from pyVmomi import vim, vmodl
-from pyVmomi.VmomiJSONEncoder import VmomiJSONEncoder
-from pyVmomi.VmomiSupport import ManagedObject
 
 from vcenter_event_assistant.auth.timeutil import as_utc
 from vcenter_event_assistant.collectors.connection import disconnect
@@ -51,7 +51,9 @@ from vcenter_event_assistant.collectors.entity_state import (
     is_non_hardware_sensor_type,
     HostReadOutcome,
     LicensePropertyProfile,
+    connected_hosts as app_connected_hosts,
     normalize_health_runtime,
+    read_entity_states,
     read_expiration_rows,
     read_health_rows,
     read_time_rows,
@@ -61,20 +63,22 @@ from vcenter_event_assistant.collectors.inventory_config import (
     PropertyRow,
     read_overview,
 )
+from vcenter_event_assistant.collectors.pnic_state import PNIC_PATH, PnicRead, read_host_pnics
 from vcenter_event_assistant.services.entity_state_judgement import expiry_state
+from vcenter_event_assistant.services.inventory import _TAIL_READ_FRACTION
 from vcenter_event_assistant.settings import get_settings
 from vcenter_event_assistant.settings_binding import bind_settings
 
 if TYPE_CHECKING or __package__:
+    from . import _probe_vcenter as lib
     from ._probe_vcenter import _find_vcenter, connect as _connect
 else:
+    import _probe_vcenter as lib
     from _probe_vcenter import _find_vcenter, connect as _connect
 
 _NO_DEADLINE = float("inf")
 MAX_SNAPSHOT_DEPTH = 64
 _MAX_DIFF_VALUES = 20
-# 待ちの間にセッションが切れないよう、この間隔で CurrentTime を呼ぶ。
-_KEEPALIVE_SECONDS = 60
 # パスごとの確かめで外してよい例外（パスや型を vCenter が受け付けなかった）。それ以外は止める。
 _REJECTED_PATH_ERRORS = (vmodl.query.InvalidProperty, vmodl.fault.InvalidType)
 # 道具だけで読むパス。guest.guestState は GuestInfo の必須の項目なので、入れ子のパスの返り方を
@@ -125,14 +129,6 @@ _FLICKER_KEYS = (
     ("vm.tools.running", "tools_running"),
     ("vm.tools.version", "tools_version"),
 )
-
-
-class _PropertyEncoder(VmomiJSONEncoder):
-    def default(self, obj):
-        if isinstance(obj, ManagedObject):
-            # サイズの測定中に参照先の属性を追加で取りに行かない。
-            return str(obj)
-        return super().default(obj)
 
 
 def probe_paths() -> dict[Any, tuple[str, ...]]:
@@ -531,21 +527,12 @@ def check_paths(content: Any) -> dict[Any, tuple[str, ...]]:
     return {kind: tuple(attrs) for kind, attrs in accepted.items()}
 
 
-def _json_size(value: Any) -> int:
-    # SOAP の通信量ではなく、読んだ値を JSON にした大きさ（目安）。
-    return len(
-        json.dumps(
-            value, cls=_PropertyEncoder, ensure_ascii=False, separators=(",", ":")
-        ).encode("utf-8")
-    )
-
-
 def _size_by_type(label: str, rows: list[PropertyRow]) -> None:
     by_type: dict[str, list[dict]] = {"HostSystem": [], "VirtualMachine": []}
     for row in rows:
         by_type.setdefault(row.ref._wsdlName, []).append(row.props)
     for kind, props in sorted(by_type.items()):
-        print(f"{label} {kind} objects={len(props)} bytes={_json_size(props)}")
+        print(f"{label} {kind} objects={len(props)} bytes={lib.json_size(props)}")
 
 
 def sample(content: Any, paths: dict[Any, tuple[str, ...]], label: str) -> Sample:
@@ -656,16 +643,6 @@ def summarize_sensors(rows: Iterable[PropertyRow], complete: bool = True) -> Sen
     return result
 
 
-def _distribution(values: list[int]) -> str:
-    if not values:
-        return "min=0 median=0 max=0 total=0"
-    ordered = sorted(values)
-    return (
-        f"min={ordered[0]} median={ordered[len(ordered) // 2]} max={ordered[-1]}"
-        f" total={sum(ordered)}"
-    )
-
-
 def report_sensors(label: str, sample: SensorSample) -> None:
     """センサーの集計を出す。名前・moid・ホスト名・センサーの名前は出さない。"""
     hosts = list(sample.hosts.values())
@@ -679,7 +656,7 @@ def report_sensors(label: str, sample: SensorSample) -> None:
             if h.returned == "value"
         ),
     )
-    print(f"{label} sensors numeric_per_host {_distribution([h.numeric for h in hosts])}")
+    print(f"{label} sensors numeric_per_host {lib.distribution([h.numeric for h in hosts])}")
     print(
         f"{label} sensors with_id={sum(h.with_id for h in hosts)}"
         f" without_id={sum(h.numeric - h.with_id for h in hosts)}"
@@ -755,7 +732,7 @@ def sample_sensors(content: Any, label: str, hosts: list[str]) -> SensorSample:
     pages = math.ceil(len(rows) / SENSOR_PAGE_SIZE) if rows else 0
     print(
         f"{label} sensors seconds={seconds:.3f} pages={pages} page_size={SENSOR_PAGE_SIZE}"
-        f" bytes={_json_size([row.props for row in rows])}"
+        f" bytes={lib.json_size([row.props for row in rows])}"
     )
     result = summarize_sensors(rows, complete)
     report_sensors(label, result)
@@ -962,15 +939,135 @@ def sample_expirations(content: Any, label: str, hosts: list[str]) -> Expiration
     return result
 
 
+# --- 物理 NIC（Issue #567 の ②） ---
+
+_PNIC_ITEMS = ("link", "speed_mb", "duplex", "configured_speed_mb", "configured_duplex", "max_speed_mb")
+
+
+def _read_pnics(
+    content: Any, hosts: list[str], limit: float
+) -> tuple[lib.LimitedRead[PnicRead], lib.RecordingCollector]:
+    copy, recorder = lib.recording(content)
+    read = lib.limited_read(content, limit, lambda deadline: read_host_pnics(copy, hosts, deadline=deadline))
+    return read, recorder
+
+
+def _pnic_verdict(read: lib.LimitedRead[PnicRead], recorder: lib.RecordingCollector, hosts: int) -> list[str]:
+    result = f"[8-7] app_read {read.status} app_sync={'ok' if read.value else 'fail'} hosts={hosts}"
+    if read.value is not None:
+        reasons = ",".join(read.value.reasons) or "-"
+        result += f" read={len(read.value.hosts)} unread={read.value.unread} reasons={reasons}"
+    rows = recorder.rows.values()
+    returned = Counter(classify(row, PNIC_PATH) for row in rows)
+    lines = [
+        result,
+        "[8-7] returned " + " ".join(
+            f"{kind}={returned[kind]}" for kind in ("value", "none", "empty", "missing", "absent")
+        ),
+    ]
+    if read.value is not None:
+        links = Counter(nic["link"] for nics in read.value.hosts.values() for nic in nics.values())
+        lines.append(f"[8-7] nics total={links.total()} up={links['up']} down={links['down']}")
+    return [
+        *lines,
+        f"[8-6] app_read {read.timing} requests={len(recorder.requests)}"
+        f" failed_requests={sum(error is not None for _, _, error in recorder.requests)}"
+        f" request_seconds_max={max((seconds for _, seconds, _ in recorder.requests), default=0.0):.3f}",
+        *lib.guarded("[8-6] size", lambda: [
+            "bytes_per_host " + lib.distribution(lib.json_size(value) for row in rows if (value := row.get(PNIC_PATH)))
+        ]),
+        f"[8-9] missing_set objects={sum(bool(row.missing) for row in rows)}"
+        f" faults={lib.fault_names(recorder.faults)}",
+    ]
+
+
+def _speed_state(speed: Any) -> str:
+    return "none" if speed is None else "positive" if speed.speedMb > 0 else "zero"
+
+
+def _configured(nic: Any) -> str:
+    now, fixed = nic.linkSpeed, getattr(nic.spec, "linkSpeed", None)
+    if now is None or fixed is None:
+        return "none" if fixed is None else "different"
+    return "same" if (now.speedMb, now.duplex) == (fixed.speedMb, fixed.duplex) else "different"
+
+
+def _pnic_details(recorder: lib.RecordingCollector) -> list[str]:
+    """生の値の返り方。本体は linkSpeed が無いか 0 ならリンクなしと読む（推測）ので、分けて数える。"""
+    nics = [nic for row in recorder.rows.values() for nic in row.get(PNIC_PATH) or ()]
+    return [
+        *lib.counted("[8-7]", lambda: (
+            f"link_speed={_speed_state(nic.linkSpeed)}"
+            f" valid_specification={'yes' if nic.validLinkSpecification else 'no'}" for nic in nics
+        )),
+        *lib.counted("[8-7]", lambda: (
+            f"speed_mb={nic.linkSpeed.speedMb} duplex={str(bool(nic.linkSpeed.duplex)).lower()}"
+            for nic in nics if nic.linkSpeed is not None
+        )),
+        *lib.guarded("[8-7] zero_or_missing", lambda: [
+            f"item=speedMb link_speed={sum(_speed_state(nic.linkSpeed) == 'zero' for nic in nics)}"
+            f" configured={sum(_speed_state(getattr(nic.spec, 'linkSpeed', None)) == 'zero' for nic in nics)}"
+            "（0 が返ったか、応答に欠けていたかは見分けられない）"
+        ]),
+        *lib.counted("[8-8]", lambda: (
+            f"configured={_configured(nic)} link_speed={_speed_state(nic.linkSpeed)}" for nic in nics
+        )),
+        *(f"[8-6] request hosts={hosts or 'continued'} seconds={seconds:.3f} {error or 'ok'}"
+          for hosts, seconds, error in recorder.requests),
+    ]
+
+
+def _pnic_changes(before: PnicRead, after: PnicRead) -> list[str]:
+    old, new = (
+        {(moid, device): value for moid, nics in read.hosts.items() for device, value in nics.items()}
+        for read in (before, after)
+    )
+    both = old.keys() & new.keys()
+    return [
+        f"[3.4-2] compared nics={len(both)} only_before={len(old.keys() - new.keys())}"
+        f" only_after={len(new.keys() - old.keys())}",
+        *(f"[3.4-2] changed {item} count={sum(old[key][item] != new[key][item] for key in both)}"
+          for item in _PNIC_ITEMS),
+    ]
+
+
+def probe_pnics(si: Any, content: Any, *, timeout: float, interval: int, reads: int) -> int:
+    """接続中のホストを本体と同じく選び、物理 NIC を本体の読み取りで ``reads`` 回読む。"""
+    limit = timeout * _TAIL_READ_FRACTION
+    login = lib.read_login(content)
+    lib.emit("== 判定の材料（計画書 3.4 の 2）。これだけでは有効にできない（6.1）", lib.version_line(content))
+    base = lib.limited_read(
+        content, timeout,
+        lambda deadline: read_entity_states(content, share_deadline=deadline, deadline=deadline),
+    )
+    if base.value is None:
+        lib.emit(f"[8-7] hosts unread {base.error}（物理 NIC は読まない）")
+        lib.emit(lib.session_line(content, login, limit))
+        return 1
+    hosts = app_connected_hosts(base.value, ())
+    lib.emit(f"[8-7] hosts connected={len(hosts)}")
+    if not hosts:
+        lib.emit("[8-7] 接続中のホストがありません。物理 NIC は確かめられていません。")
+        return 0
+    before, recorder = _read_pnics(content, hosts, limit)
+    lib.emit(*_pnic_verdict(before, recorder, len(hosts)))
+    lib.emit(lib.session_line(content, login, limit), "== 内訳", *_pnic_details(recorder))
+    if before.value is None:
+        return 1
+    for index in range(2, reads + 1):
+        _wait(si, interval)
+        after, recorder = _read_pnics(content, hosts, limit)
+        lib.emit(f"[8-6] app_read{index} {after.status} {after.timing} requests={len(recorder.requests)}")
+        if after.value is None:
+            return 1
+        assert before.value is not None
+        lib.emit(*_pnic_changes(before.value, after.value))
+        before = after
+    return 0
+
+
 def _wait(si: Any, seconds: int) -> None:
-    """``seconds`` 秒待つ。途中で CurrentTime を呼び、セッションを保つ。"""
-    remaining = seconds
-    while remaining > 0:
-        chunk = min(_KEEPALIVE_SECONDS, remaining)
-        sleep(chunk)
-        remaining -= chunk
-        if remaining > 0:
-            si.CurrentTime()
+    lib.keep_alive_wait(si, seconds, sleep)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -987,8 +1084,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--reads",
         type=int,
-        default=3,
-        help="読む回数（既定 3、最小 2）。既定の 3 回・300 秒では約 10 分かかる",
+        default=None,
+        help="読む回数（既定 3、最小 2。--pnic では既定 2）。既定の 3 回・300 秒では約 10 分かかる",
     )
     parser.add_argument(
         "--once", action="store_true", help="1 回だけ読み、差を比べない"
@@ -1008,9 +1105,18 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="ホストの証明書・ライセンスの割り当て・vCenter の TLS の証明書の期限も、本体と同じ読み取りで読む",
     )
+    parser.add_argument(
+        "--pnic",
+        action="store_true",
+        help="接続中のホストの物理 NIC だけを、本体と同じ読み取りで読む（ほかの読み取りとは一緒に使えない）",
+    )
     args = parser.parse_args(argv)
     if args.interval_seconds < 0:
         parser.error("--interval-seconds は 0 以上にしてください。")
+    if args.pnic and (args.sensors or args.time or args.expirations):
+        parser.error("--pnic は単独で使ってください（--sensors・--time・--expirations は別に流す）。")
+    if args.reads is None:
+        args.reads = 2 if args.pnic else 3
     if args.reads < 2:
         parser.error("--reads は 2 以上にしてください（1 回だけなら --once）。")
     reads = 1 if args.once else args.reads
@@ -1024,6 +1130,14 @@ def main(argv: list[str] | None = None) -> int:
         si = _connect(center, settings)
         try:
             content = si.RetrieveContent()
+            if args.pnic:
+                return probe_pnics(
+                    si,
+                    content,
+                    timeout=settings.inventory_sync_timeout_seconds,
+                    interval=args.interval_seconds,
+                    reads=reads,
+                )
             paths = check_paths(content)
             if not paths:
                 print("パスを 1 つも読めなかったため、ここで止めます。", file=sys.stderr)
