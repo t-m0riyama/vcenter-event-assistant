@@ -173,6 +173,9 @@ export function MetricsPanel({
           </ul>
         </div>
       )}
+      {controller.truncationNotice && (
+        <p className="metrics-truncated" role="note">{controller.truncationNotice}</p>
+      )}
       <MetricsChart
         chartResetKey={chartResetBoundaryKey}
         timeZone={timeZone}
