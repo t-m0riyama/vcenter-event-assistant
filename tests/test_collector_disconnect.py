@@ -52,11 +52,12 @@ async def add_vcenter(name: str) -> Any:
     return row.id
 
 
-async def run(monkeypatch, plugin: Any, vcenter_id: Any, stub: Any, config: dict[str, Any] | None = None) -> Any:
+async def run(monkeypatch, plugin: Any, vcenter_id: Any, stub: Any, config: dict[str, Any] | None = None,
+              timeout: float = 300) -> Any:
     monkeypatch.setattr(
         runtime, "connect_vcenter", lambda **_: vim.ServiceInstance("ServiceInstance", stub))
     registration = CollectorRegistration(
-        plugin.manifest.id, plugin, "test", CollectorConfig(True, 300, values=config or {}), "enabled")
+        plugin.manifest.id, plugin, "test", CollectorConfig(True, 300, timeout, config or {}), "enabled")
     return await runtime.run_collector_for_vcenter(require_settings(), registration, vcenter_id)
 
 
@@ -93,6 +94,47 @@ async def test_an_endpoint_that_never_finishes_costs_only_the_datastore_rows(
     for vcenter_id in (healthy, slow):
         assert (await run(monkeypatch, plugin, vcenter_id, PerfVCenter())).status == "ok"
     assert await stored(healthy) == HOST_AND_VM_ROWS | DATASTORE_ROWS
+
+
+@pytest.mark.needs_loopback
+@pytest.mark.parametrize("receiver", ["silent"], indirect=True)
+async def test_a_silent_datastore_read_ends_before_the_collector_timeout(monkeypatch, receiver):
+    """コレクタの上限が先に来ると、取れた行も全部失う。上限の残りから、切断の分と余裕を引いて打ち切る。"""
+    monkeypatch.setattr(datastore_latency, "REQUEST_SECONDS", 60)
+    monkeypatch.setattr(datastore_latency, "DISCONNECT_SECONDS", 0.5)
+    monkeypatch.setattr(datastore_latency, "MARGIN_SECONDS", 4.5, raising=False)
+    vcenter_id = await add_vcenter("vc")
+    stub = PerfVCenter(port=receiver.port, hang_at=("CreateContainerView", 2))
+    result = await run(monkeypatch, HostTopVmCollector(), vcenter_id, stub, timeout=6)
+    assert not receiver.closed.is_set()
+    assert (result.status, await stored(vcenter_id)) == ("ok", HOST_AND_VM_ROWS)
+
+
+@pytest.mark.parametrize(
+    ("timeout", "limit"), [(300, 30), (37.5, 30), (27, 20), (7, None), (5, None)],
+    ids=["default", "just-enough", "shortened", "nothing-left", "shorter-than-the-disconnect"],
+)
+async def test_the_datastore_read_uses_only_what_is_left_of_the_collector_timeout(
+    monkeypatch, caplog, timeout, limit,
+):
+    limits, guard = [], datastore_latency.RequestDeadline
+    monkeypatch.setattr(
+        datastore_latency, "RequestDeadline",
+        lambda stub, seconds: limits.append(seconds) or guard(stub, seconds))
+    now = datastore_latency.monotonic()
+    for module in (runtime, datastore_latency):
+        monkeypatch.setattr(module, "monotonic", lambda: now)
+    vcenter_id, stub, plugin = await add_vcenter("vc"), PerfVCenter(), HostTopVmCollector()
+    for _ in range(2):
+        assert (await run(monkeypatch, plugin, vcenter_id, stub, timeout=timeout)).status == "ok"
+    if limit is None:
+        # 要求も接続の開き直しも無く、データストアの行だけが無い。同じ警告は 1 回。
+        assert (limits, stub.names()) == ([], REQUESTS_BEFORE * 2)
+        assert await stored(vcenter_id) == HOST_AND_VM_ROWS
+        assert caplog.text.count(f"datastore latency read skipped vcenter_id={vcenter_id}") == 1
+    else:
+        assert limits == [pytest.approx(limit)] * 2
+        assert await stored(vcenter_id) == HOST_AND_VM_ROWS | DATASTORE_ROWS
 
 
 async def test_disabling_the_latency_keeps_the_requests_the_rows_and_the_plain_disconnect(monkeypatch):
@@ -155,7 +197,9 @@ async def test_unmatched_datastores_are_only_counted_in_the_log(monkeypatch, cap
     caplog.set_level(logging.DEBUG, logger="vcenter_event_assistant")
     vcenter_id, stub = await add_vcenter("vc"), PerfVCenter()
     stub.values["datastore-1", "summary.url"] = "ds:///vmfs/volumes/another-secret/"
-    assert (await run(monkeypatch, HostTopVmCollector(), vcenter_id, stub)).status == "ok"
+    plugin = HostTopVmCollector()
+    for _ in range(3):  # 前に出した数は、収集の回をまたいで覚えている
+        assert (await run(monkeypatch, plugin, vcenter_id, stub)).status == "ok"
     assert await stored(vcenter_id) == HOST_AND_VM_ROWS
-    assert f"vcenter_id={vcenter_id} instances=1 matched=0 unmatched=1 ambiguous=0" in caplog.text
+    assert caplog.text.count(f"vcenter_id={vcenter_id} instances=1 matched=0 unmatched=1 ambiguous=0") == 1
     assert "secret" not in caplog.text and "datastore-1" not in caplog.text

@@ -25,6 +25,7 @@ from vcenter_event_assistant_plugin_api.validation import (
 )
 
 from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
+from vcenter_event_assistant.collectors.collection_deadline import collection_deadline
 from vcenter_event_assistant.collectors.connection import (
     VCENTER_HTTPS_REQUIRED,
     RequestDeadline,
@@ -471,8 +472,12 @@ async def run_collector_for_vcenter(
                         context, params, timeout=timeout_seconds, worker_files=worker_files,
                     )
                 else:
-                    async with asyncio.timeout(timeout_seconds):
-                        batch = await registration.plugin.collect(context)
+                    token = collection_deadline.set(monotonic() + timeout_seconds)
+                    try:
+                        async with asyncio.timeout(timeout_seconds):
+                            batch = await registration.plugin.collect(context)
+                    finally:
+                        collection_deadline.reset(token)
             _validate_batch(registration, batch)
             events, metrics, logs = await _persist_batch(
                 settings, vcenter_id, registration, batch

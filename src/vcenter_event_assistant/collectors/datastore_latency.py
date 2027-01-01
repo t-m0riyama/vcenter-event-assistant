@@ -22,6 +22,7 @@ from pyVmomi import vim
 from vcenter_event_assistant_plugin_api import MetricDefinition, MetricSampleInput
 from vcenter_event_assistant_plugin_api.config import get_bool
 
+from vcenter_event_assistant.collectors.collection_deadline import collection_deadline
 from vcenter_event_assistant.collectors.connection import RequestDeadline
 from vcenter_event_assistant.collectors.host_perf_counters import (
     is_aggregate_perf_instance,
@@ -34,6 +35,8 @@ logger = logging.getLogger(__name__)
 # 応答が返らなくても、データストアの要求と切断をこの秒数で終わらせる（計画書 2.2）。
 REQUEST_SECONDS = 30.0
 DISCONNECT_SECONDS = 5.0
+# コレクタの上限までに残しておく、切断のほかの余裕。
+MARGIN_SECONDS = 2.0
 _REPEAT_SECONDS = 24 * 60 * 60
 
 _URL = "summary.url"
@@ -129,6 +132,14 @@ def read_datastores(content: Any, seconds: float) -> list[_Datastore]:
     ]
 
 
+def _request_seconds() -> float:
+    """要求に使える秒数。コレクタの上限が先に来て、取れた行まで失わないようにする。"""
+    end = collection_deadline.get()
+    if end is None:
+        return REQUEST_SECONDS
+    return min(REQUEST_SECONDS, end - monotonic() - DISCONNECT_SECONDS - MARGIN_SECONDS)
+
+
 def datastore_samples(
     content: Any,
     latencies: Latencies,
@@ -140,8 +151,17 @@ def datastore_samples(
     """対応の取れたデータストアの行を返す。失敗しても例外にせず、行を無しにする。"""
     if not latencies:
         return []
+    seconds = _request_seconds()
+    if seconds <= 0:
+        if level := warnings.level((vcenter_id, "read"), "no time left"):
+            logger.log(
+                level, "datastore latency read skipped vcenter_id=%s: no time left before the collector timeout",
+                vcenter_id,
+            )
+        return []
     try:
-        datastores = read_datastores(content, REQUEST_SECONDS)
+        # 識別子の無いデータストアは、対応の相手にも、重なりにも数えない。
+        datastores = [found for found in read_datastores(content, seconds) if found.identifier]
     except Exception as exc:
         error = type(exc).__name__
         if level := warnings.level((vcenter_id, "read"), error):

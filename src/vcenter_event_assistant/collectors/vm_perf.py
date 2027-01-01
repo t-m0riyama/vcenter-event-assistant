@@ -384,7 +384,7 @@ def sample_host_top_vms(
                 values = _metric_values(entity_metrics, vm_counters, interval, vm.vcpus)
                 vm_values.append((vm.ref._moId, vm.name, values))
         rows.extend(_top_vm_samples(sampled_at, vm_values, options.top_n))
-    # 接続を開き直すので、一番最後に読む。失敗しても、ここまでの行は残る。
+    # 接続を開き直すので、一番最後に読む。失敗しても、コレクタの上限が近くても、ここまでの行は残る。
     rows.extend(datastore_latency.datastore_samples(
         content, latencies, sampled_at=sampled_at, vcenter_id=vcenter_id, warnings=warnings,
     ))

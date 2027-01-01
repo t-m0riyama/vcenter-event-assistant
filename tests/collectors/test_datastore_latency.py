@@ -70,6 +70,17 @@ def test_each_datastore_gets_the_worst_value_of_all_hosts_and_samples():
         ("datastore-1", READ): 8.13, ("datastore-1", WRITE): 31, ("datastore-2", READ): 0}
 
 
+@pytest.mark.parametrize("instance", ["", "*"], ids=["empty", "asterisk"])
+def test_an_aggregate_value_never_becomes_a_datastore_without_an_identifier(caplog, instance):
+    """識別子の無いデータストアが 1 つだけのとき、空のインスタンスと一致させない。"""
+    content, found = content_of(("datastore-1", None), ("datastore-2", "ds:///x/a/")), {}
+    latency.add_latencies(found, host((1, instance, (99,)), (1, "a", (1,))), IDS)
+    assert rows_of(content, found) == {("datastore-2", READ): 1}
+    assert caplog.records == []
+    # 集約の値がここまで来ても、識別子の無いデータストアは相手にしない。
+    assert rows_of(content, {instance: {READ: 99.0}}) == {}
+
+
 def test_no_value_sends_no_request():
     content = content_of(("datastore-1", "ds:///x/a/"))
     assert rows_of(content, {}) == {}

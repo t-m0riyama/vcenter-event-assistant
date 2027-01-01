@@ -194,7 +194,7 @@ Issue #563（TSF-03）の、実装の前の計画である。Issue の 2 つの�
 
 | 場所 | 守り |
 |---|---|
-| データストアの要求（View の破棄を含む） | `RequestDeadline` で包む。D1 では 30 秒の固定。V2 で、2.7 の予算の残りとの短い方にする。過ぎたら `TimeoutError` になる |
+| データストアの要求（View の破棄を含む） | `RequestDeadline` で包む。D1 では、30 秒と「コレクタの上限（`timeout_seconds`）までの残り − 切断の 5 秒 − 余裕の 2 秒」の短い方。残りが無ければ送らない（下に書く）。V2 で、2.7 の予算の残りも加えた 3 つの短い方にする。過ぎたら `TimeoutError` になる |
 | 要求のどんな例外も | コレクタの中で受け、ログに型の名前だけを残して、データストアの行だけを無しにする |
 | 切断 | 5 秒で終わらせる。下に書く |
 
@@ -202,6 +202,8 @@ Issue #563（TSF-03）の、実装の前の計画である。Issue の 2 つの�
 
 - `_open_connection` に、切断の上限の秒数を受ける引数を足す。あれば `RequestDeadline` で包んで `disconnect` を呼ぶ。作りは `services/inventory.py:337-361` と同じで、切れたことは経過の時間で見分けてログに残す。
 - 秒数は、コレクタが任意で持つ `disconnect_limit(config)` から取る。持つのは `HostTopVmCollector` だけで、①（`datastore_latency_enabled`）が有効なら 5 秒、無効なら無し（D1）。V2 で、②（`vm_metrics_enabled`）が有効なときも 5 秒にする。**ほかのコレクタと、① も ② も無効にしたときの動きは変わらない。** plugin-api の契約には入れない。外部プラグインは別のプロセスで動くので、対象にしない。
+
+**コレクタの上限が先に来ないようにする（D1 のレビューで足した）。** 30 秒の固定だと、`timeout_seconds` が短い環境や、ホストと VM の読み取りが長引いた回に、データストアの要求の途中で上限が来て、取れた行を全部失う。そこで `plugins/runtime.py` が上限の時刻を内部の変数（`collectors/collection_deadline.py`）に入れ、データストアの要求の前に残りを見る。`CollectionContext` は変えない。見るのはこのコレクタだけ。V2 の時間の予算は、VM の取得に使う時間を決めるもので、上限の残りの代わりにはならない。VM の取得を打ち切る時刻も、同じ変数で上限の残りに収められる。
 
 **守った後にも残ること**
 
@@ -273,7 +275,7 @@ Issue #563（TSF-03）の、実装の前の計画である。Issue の 2 つの�
 |---|---|---|
 | `vm_metrics_enabled` | `false` | 常時の取得 |
 | `vm_metrics_limit` | 200 | 対象の VM の数の上限（1〜2000）。**vCenter 1 台ごと** |
-| `read_budget_seconds` | 240 | 1 回の収集の時間の予算（60〜3600）。V2 で足す。② が有効なときだけ、VM の取得とデータストアの要求に効く。② が無効なら、データストアの要求は D1 の 30 秒のまま |
+| `read_budget_seconds` | 240 | 1 回の収集の時間の予算（60〜3600）。V2 で足す。② が有効なときだけ、VM の取得とデータストアの要求に効く。② が無効なら、データストアの要求は D1 の決め方（30 秒と、コレクタの上限の残り）のまま |
 
 環境変数は `VEA_COLLECTOR__BUILTIN_VCENTER_HOST_TOP_VMS__VM_METRICS_ENABLED=true` の形。アプリの `Settings` には足さない。`configuration_schema` も宣言しない（2026-12-03 の計画書の 2 章と同じ理由）。
 
@@ -308,7 +310,7 @@ Issue #563（TSF-03）の、実装の前の計画である。Issue の 2 つの�
 - 残した 30 秒を、データストアの要求が使う（2.2）。早く終わっても、データストアの要求は 30 秒まで。
 - ホストの読み取りだけで予算を使い切った回は、VM もデータストアも読まず、ホストの行だけを返す。
 - **高負荷のホストの VM を先に読む。** 打ち切ったときに、今ある上位の記録を失いにくくするためである。その中と残りは moid の順。
-- 既定では、予算 240 秒、切断 5 秒で、300 秒に収まる見込みである。**ただし、接続と、ホストの読み取りには時間切れが無い**（2.2）。コレクタの上限はコレクタから見えないので（1.1）、`timeout_seconds` を短くした環境では、`read_budget_seconds` も短くする。ガイドに書く。
+- 既定では、予算 240 秒、切断 5 秒で、300 秒に収まる見込みである。**ただし、接続と、ホストの読み取りには時間切れが無い**（2.2）。コレクタの上限は `CollectionContext` からは見えないが（1.1）、D1 で足した内部の変数（2.2）で残りが分かる。V2 では、VM の取得の終わりも、予算と上限の残りの早い方にする。
 
 #### 記録（受け入れ条件 3）
 
@@ -491,7 +493,7 @@ vCenter 1 台の、間隔 300 秒の値である。60 秒にすると 5 倍に�
 
 ### D1. ① 収集と保存
 
-- **触るファイル:** `collectors/datastore_latency.py`（新規。識別子、対応、行）、`collectors/vm_perf.py`、`plugins/builtin.py`（説明文と `disconnect_limit`）、`plugins/runtime.py`（切断の上限）、`services/llm/incident_llm_values.py`、`tests/fixtures/datastore_perf_samples.py`（新規）、`tests/collectors/test_datastore_latency.py`（新規）、`tests/collectors/test_vm_perf.py`、`tests/test_collector_plugins.py`、2.11 の文書
+- **触るファイル:** `collectors/datastore_latency.py`（新規。識別子、対応、行）、`collectors/vm_perf.py`、`plugins/builtin.py`（説明文と `disconnect_limit`）、`plugins/runtime.py`（切断の上限と、収集の上限の時刻）、`collectors/collection_deadline.py`（新規）、`services/llm/incident_llm_values.py`、`tests/fixtures/datastore_perf_samples.py`（新規）、`tests/collectors/test_datastore_latency.py`（新規）、`tests/collectors/test_vm_perf.py`、`tests/test_collector_plugins.py`、2.11 の文書
 - **テスト:**
   - 2 台のホストが同じデータストアを使うとき、読み書きそれぞれで、全ホストの最大が 1 行になる（受け入れ条件 1）
   - 対応の取れないインスタンスと、重なった識別子は行にならず、数がログに出る。URL・識別子・名前はログに出ない
@@ -603,7 +605,7 @@ vCenter 1 台の、間隔 300 秒の値である。60 秒にすると 5 倍に�
 |---|---|
 | キーは `datastore.latency.read_ms` と `datastore.latency.write_ms`。幅の中も、ホストの間も、最大を取る | D1 |
 | 対応は `summary.url` の最後の区切りとの完全一致だけ。重なったら捨てて数える | D1 |
-| データストアの属性は、既存の要求に足さず、別の要求で最後に読む。30 秒で必ず終わらせ、切断にも 5 秒の上限を付ける | D1 |
+| データストアの属性は、既存の要求に足さず、別の要求で最後に読む。30 秒（コレクタの上限の残りが少なければ、その前）で必ず終わらせ、切断にも 5 秒の上限を付ける | D1 |
 | グラフの最初の指標は、今のままに保つ | G |
 | VM の取得に時間の予算（既定 240 秒）を置く。打ち切った回にも `truncated` を立てる | V2 |
 | 枠は「電源が入っている・テンプレートでない」だけで数える | V2 |
