@@ -35,6 +35,8 @@ const METRIC_LABELS: ReadonlyArray<readonly [string, MetricLabel]> = [
   ['vm.disk.latency_ms', { group: 'VM', name: 'ディスク遅延', unit: 'ms' }],
   ['datastore.space.used_pct', { group: 'データストア', name: '容量の使用率', unit: '%' }],
   ['datastore.space.used_bytes', { group: 'データストア', name: '容量の使用量', unit: 'バイト' }],
+  ['datastore.latency.read_ms', { group: 'データストア', name: '読み取りの遅延', unit: 'ms' }],
+  ['datastore.latency.write_ms', { group: 'データストア', name: '書き込みの遅延', unit: 'ms' }],
 ]
 
 const labelsByKey = new Map<string, MetricLabel>(METRIC_LABELS)

@@ -117,17 +117,29 @@ class LimitedRead[T]:
         return f"seconds={self.seconds:.3f} limit_seconds={self.limit:.1f}"
 
 
-def limited_read[T](content: Any, seconds: float, read: Callable[[float], T]) -> LimitedRead[T]:
-    """同期の最後の読み取りと同じく、接続を開き直して ``read(締め切り)`` を呼び、``seconds`` 秒で切る。"""
+def is_fatal(exc: Exception) -> bool:
+    return isinstance(exc, (OSError, HTTPException, vim.fault.NotAuthenticated))
+
+
+def timed_read[T](seconds: float, read: Callable[[float], T]) -> LimitedRead[T]:
+    """``read(締め切り)`` の結果と時間。自分で ``RequestDeadline`` を使う本体の読み取りに使う（入れ子にできない）。"""
     started = monotonic()
     value, error, fatal = None, None, False
     try:
-        with RequestDeadline(content.propertyCollector._stub, seconds):
-            value = read(started + seconds)
+        value = read(started + seconds)
     except Exception as exc:
-        error = type(exc).__name__
-        fatal = isinstance(exc, (OSError, HTTPException, vim.fault.NotAuthenticated))
+        error, fatal = type(exc).__name__, is_fatal(exc)
     return LimitedRead(value, error, monotonic() - started, seconds, fatal)
+
+
+def limited_read[T](content: Any, seconds: float, read: Callable[[float], T]) -> LimitedRead[T]:
+    """同期の最後の読み取りと同じく、接続を開き直して ``read(締め切り)`` を呼び、``seconds`` 秒で切る。"""
+
+    def cut(deadline: float) -> T:
+        with RequestDeadline(content.propertyCollector._stub, seconds):
+            return read(deadline)
+
+    return timed_read(seconds, cut)
 
 
 def read_login(content: Any) -> tuple[str | None, str]:
@@ -142,8 +154,10 @@ def read_login(content: Any) -> tuple[str | None, str]:
     return (None, "none") if session is None else (session.key, "ok")
 
 
-def session_line(content: Any, login: tuple[str | None, str], seconds: float) -> str:
-    """接続を開き直した後も、``login`` と同じログインが続いているか。"""
+def session_line(
+    content: Any, login: tuple[str | None, str], seconds: float, label: str = "8-7"
+) -> str:
+    """接続を開き直した後も、``login`` と同じログインが続いているか。``label`` は計画書の項目の番号。"""
     key, before = login
     after = limited_read(content, seconds, lambda _deadline: content.sessionManager.currentSession)
     if key is None:
@@ -154,7 +168,7 @@ def session_line(content: Any, login: tuple[str | None, str], seconds: float) ->
         status = "lost"
     else:
         status = "kept" if after.value.key == key else "changed"
-    return f"[8-7] session_after_reconnect={status}"
+    return f"[{label}] session_after_reconnect={status}"
 
 
 def emit(*lines: str) -> None:
@@ -175,11 +189,11 @@ def counted(prefix: str, make: Callable[[], Iterable[str]]) -> list[str]:
     return guarded(prefix, lambda: [f"{key} count={n}" for key, n in sorted(Counter(make()).items())])
 
 
-def version_line(content: Any) -> str:
+def version_line(content: Any, label: str = "3.4-8") -> str:
     """版だけを出す（ビルド番号・名前・instanceUuid は出さない）。"""
     found = (str(getattr(content.about, name, None)) for name in ("version", "apiVersion"))
     version, api = (text if re.fullmatch(r"\d+(\.\d+)*", text) else "unknown" for text in found)
-    return f"[3.4-8] vcenter version={version} api_version={api}"
+    return f"[{label}] vcenter version={version} api_version={api}"
 
 
 def keep_alive_wait(si: Any, seconds: int, sleep: Callable[[float], None], every: int = 60) -> None:

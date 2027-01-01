@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 import { apiGet } from '../../api'
-import { metricName } from '../../metrics/metricLabels'
+import { groupMetricKeys, metricName } from '../../metrics/metricLabels'
 import type { TimelineSourceKind, TimelineSymptomId } from '../../routing/timelineHash'
 
 /**
@@ -63,6 +63,20 @@ function collectorLabel(collector: CollectionFacts['collectors'][number]): strin
   return `${collector.display_name ?? collector.id}${kinds ? `（${kinds}）` : ''}`
 }
 
+/** 英数字と日本語の間に空白を入れてつなぐ。 */
+function joinSpaced(...parts: readonly string[]): string {
+  return parts.reduce((left, right) => left + (/[\x21-\x7e]$/.test(left) || /^[\x21-\x7e]/.test(right) ? ' ' : '') + right)
+}
+
+/** 記録するコレクタが読み込まれていない指標の注記。「ディスク遅延」だけでは何の遅延か分からないので、対象の種類ごとに 1 行にする。 */
+function missingCollectorNotes(metricKeys: readonly string[]): string[] {
+  return groupMetricKeys(metricKeys).map(({ label, keys }) => {
+    const names = keys.map((key) => metricName(key) ?? key).join('・')
+    const subject = label === 'その他' ? names : joinSpaced(label, 'の', names)
+    return joinSpaced(subject, 'を記録するコレクタは読み込まれていません。')
+  })
+}
+
 export type CollectionScope = {
   /** 読み込んだ結果の種別。 */
   readonly sources: readonly TimelineSourceKind[]
@@ -86,11 +100,13 @@ export function collectionNotes(facts: CollectionFacts, scope: CollectionScope):
     if (eventCollectors.length === 0) notes.push('イベントを収集するコレクタがありません。')
     for (const collector of eventCollectors) related.add(collector.id)
   }
+  const missing: string[] = []
   for (const key of scope.metricKeys) {
     const owner = facts.catalog.find((definition) => definition.key === key)?.collector_id
     if (owner) related.add(owner)
-    else notes.push(`${metricName(key) ?? key}を記録するコレクタは読み込まれていません。`)
+    else missing.push(key)
   }
+  notes.push(...missingCollectorNotes(missing))
   for (const id of related) {
     const collector = byId.get(id)
     if (!collector) continue

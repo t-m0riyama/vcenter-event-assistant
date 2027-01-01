@@ -328,7 +328,10 @@ describe('症状・対象・期間を替えたとき、前の症状・条件の�
       target: { kind: 'Datastore', detailHref: null },
       metrics: { ...later, vcenterId: VC, entityMoid: 'datastore-5', entityName: 'ds01' },
     })} />)
-    expect(names()).toEqual(['容量の使用率をグラフで開く（すべてのデータストア）', 'ディスク遅延をグラフで開く（対象で絞らない）'])
+    expect(names()).toEqual([
+      '容量の使用率をグラフで開く（すべてのデータストア）', '読み取りの遅延をグラフで開く（すべてのデータストア）',
+      '書き込みの遅延をグラフで開く（すべてのデータストア）', 'ディスク遅延をグラフで開く（対象で絞らない）',
+    ])
     fireEvent.click(within(guide()).getByRole('button', { name: '容量の使用率をグラフで開く（すべてのデータストア）' }))
     // 新しい期間で、対象で絞らずに開く（前の対象のホストを渡さない）
     expect(onOpenInMetrics).toHaveBeenCalledWith({ ...later, vcenterId: VC, markerUtc: null, metricKey: 'datastore.space.used_pct' })

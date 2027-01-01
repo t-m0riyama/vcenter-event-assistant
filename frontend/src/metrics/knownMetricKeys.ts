@@ -3,6 +3,8 @@
  * Merged with {@link GET /api/metrics/keys} so the graph tab can target series before the first sample exists.
  */
 export const KNOWN_METRIC_KEYS: readonly string[] = [
+  'datastore.latency.read_ms',
+  'datastore.latency.write_ms',
   'datastore.space.used_bytes',
   'datastore.space.used_pct',
   'host.cpu.usage_pct',
