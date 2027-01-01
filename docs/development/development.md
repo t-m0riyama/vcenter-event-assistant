@@ -379,6 +379,10 @@ uv run --project <worktree> python <worktree>/scripts/probe_entity_state.py '<vC
 - 「スナップショットが無い VM の `snapshot` が 0 件として返るか」を確かめるときは、スナップショットを 1 つ作る前と消した後に `--once` で流し、`snapshot` の返り方の件数を比べる。
 - 道具は、本体と共有するパスの一覧（`src/vcenter_event_assistant/collectors/entity_state.py`）に加えて、道具だけで `guest.guestState` を読む。
 
+### データストアの遅延の対応を実機で確かめる
+
+`scripts/probe_perf.py --datastores` を使う（Issue #563）。流し方と出力の読み方は、[バックエンド運用ガイド](../operations/backend-operations.md#データストアの遅延の対応を実機で確認する)にある。実機の形が分かったら、`tests/fixtures/datastore_perf_samples.py` に `origin="real"` の見本を足す。
+
 ### AD / LDAP の手動確認
 
 AD / LDAP でのログインは、自動テストでは ldap3 の MOCK とスタブで確かめている。AD の入れ子グループの照合、実サーバが返す DN の表記、自己署名の証明書での TLS などは MOCK では再現できないので、ldap3 を更新したときや `auth/directory/`・ディレクトリ管理画面を変えたときは、実際のサーバでも確かめる。

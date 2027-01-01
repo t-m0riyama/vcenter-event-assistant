@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from collections.abc import Callable, Hashable, Mapping
+from collections.abc import Callable, Collection, Hashable, Mapping
 from datetime import datetime
 from time import monotonic
 from typing import Any, NamedTuple
@@ -127,6 +127,28 @@ def read_datastores(content: Any, seconds: float) -> list[_Datastore]:
     ]
 
 
+class Match(NamedTuple):
+    matched: list[_Datastore]
+    # 合うデータストアの無いインスタンスと、同じ識別子のデータストアが 2 つ以上あるインスタンス。
+    unmatched: list[str]
+    ambiguous: list[str]
+
+
+def match_datastores(datastores: list[_Datastore], instances: Collection[str]) -> Match:
+    """識別子がインスタンスと完全に一致し、ほかと重ならないデータストアを選ぶ。"""
+    # 識別子の無いデータストアは、対応の相手にも、重なりにも数えない。
+    counts = Counter(datastore.identifier for datastore in datastores if datastore.identifier)
+    matched = [
+        datastore for datastore in datastores
+        if counts[datastore.identifier] == 1 and datastore.identifier in instances
+    ]
+    return Match(
+        matched,
+        unmatched=[instance for instance in instances if not counts[instance]],
+        ambiguous=[instance for instance in instances if counts[instance] > 1],
+    )
+
+
 def collector_read_end() -> float | None:
     """読み取りを終える時刻。コレクタの上限が先に来て、取れた行まで失わないようにする。"""
     end = collection_deadline.get()
@@ -161,8 +183,7 @@ def datastore_samples(
             )
         return []
     try:
-        # 識別子の無いデータストアは、対応の相手にも、重なりにも数えない。
-        datastores = [found for found in read_datastores(content, seconds) if found.identifier]
+        datastores = read_datastores(content, seconds)
     except Exception as exc:
         error = type(exc).__name__
         if level := warnings.level((vcenter_id, "read"), error):
@@ -171,13 +192,8 @@ def datastore_samples(
     if level := warnings.level((vcenter_id, "read"), None):
         logger.log(level, "datastore latency read recovered vcenter_id=%s", vcenter_id)
 
-    counts = Counter(datastore.identifier for datastore in datastores)
-    matched = [
-        datastore for datastore in datastores
-        if counts[datastore.identifier] == 1 and datastore.identifier in latencies
-    ]
-    ambiguous = sum(counts[instance] > 1 for instance in latencies)
-    unmatched = len(latencies) - len(matched) - ambiguous
+    match = match_datastores(datastores, latencies)
+    matched, unmatched, ambiguous = match.matched, len(match.unmatched), len(match.ambiguous)
     problem = (unmatched, ambiguous) if unmatched or ambiguous else None
     if level := warnings.level((vcenter_id, "match"), problem):
         logger.log(
