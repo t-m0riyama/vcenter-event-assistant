@@ -426,7 +426,7 @@ describe('症状・対象・期間を替えたとき、前の症状・条件の�
         metrics: { ...period, vcenterId: VC, entityMoid: 'vm-42', entityName: 'db-01' },
         emptyClues: clues(VC),
       })} />)
-      expect(notes()).toContain('VM の指標は、高負荷のホストで負荷の大きい VM だけを記録します。')
+      expect(notes()).toContain('VM の指標は、既定では、負荷の高いホストの上位の VM だけを記録します。')
       rerender(<TimelineSymptomGuide {...base('unknown', { emptyClues: clues(VC) })} />)
       expect(notes()).toEqual([FAILED_A])
       expect(spans()).toHaveLength(1)
