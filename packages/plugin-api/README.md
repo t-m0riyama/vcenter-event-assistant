@@ -55,7 +55,7 @@ plugin-api 1.9 以降では、`vmware.event_arguments()` で取り出した `Eve
 捨てて「切った」と記録する。先に `limits.fit_event_arguments()` で切ったときは、2 つ目の値を `arguments_truncated` に入れる。
 同じく 1.9 以降では、件数の上限などで取得を途中で切り、情報源に読み残しがある回に `CollectionBatch.truncated` を `True` にする
 （イベントごとの `arguments_truncated` とは別の、バッチ全体の印）。`EventCollector` は `fetch_window()` が `complete=False` を返した回に自動で付ける。
-アプリは収集の実行の履歴に読み残しとして残す。
+アプリは収集の実行の履歴に読み残しとして残す。上限で対象を絞り、残りを次の回にも読まない場合にも `True` にしてよい。
 
 ```toml
 [project]

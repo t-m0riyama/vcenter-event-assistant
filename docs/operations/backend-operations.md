@@ -303,7 +303,7 @@
 | `started_at`, `finished_at` | 開始と終了の時刻（アプリの時計、UTC）。`started_at` は最新の 1 件の `last_started_at` と同じ値 |
 | `status` | `ok` か `failed`。無効な収集処理と、前の回がまだ動いていて飛ばした回は、実行していないので残さない。アプリの停止などで取り消された（`CancelledError`）回も記録しない |
 | `events_inserted`, `metrics_inserted`, `logs_inserted` | 取り込んだ件数（重複で捨てた行は数えない） |
-| `truncated` | 1 回の上限（イベントとタスクは 100 ページ × 500 件）に達して読み残した回。リモートログの収集では、1 回・1 種類あたりの割り当てを使い切って読み残した回。続きは次の回に読む |
+| `truncated` | 1 回の上限（イベントとタスクは 100 ページ × 500 件）に達して読み残した回。リモートログの収集では、1 回・1 種類あたりの割り当てを使い切って読み残した回。続きは次の回に読む。**`builtin.vcenter.host_top_vms` では意味が違い**、対象の VM を上限で絞った回と、時間の予算で VM の読み取りを打ち切った回に立つ。上限を超えた VM は次の回にも読まない（[VM の性能値の常時の取得](#vm-の性能値の常時の取得)） |
 | `error_type` | 失敗した回の例外の型の名前。外部プラグインはプラグイン側の型の名前（またはワーカーの定型句）、タイムアウトは `TimeoutError` |
 | `error_message` | 最新の 1 件の `error_message` と同じ要約。秘密の値を含みうる例外の文言は載せない（「4.1.1 プラグインの失敗を調べる」） |
 
@@ -329,13 +329,30 @@
 |---|---|
 | `datastore latency vcenter_id=… instances=5 matched=3 unmatched=1 ambiguous=1` | 対応を取れずに捨てた値がある。`unmatched` は合うデータストアの無い数、`ambiguous` は同じ識別子のデータストアが 2 つ以上ある数。両方が 0 に戻った回は INFO で 1 回出る |
 | `datastore latency read failed vcenter_id=… error=…` | データストアの要求が失敗した（例外の型の名前だけ）。戻った回は INFO の `read recovered` |
-| `datastore latency read skipped vcenter_id=…: no time left before the collector timeout` | コレクタの上限までの残りが無く、データストアを読まなかった。続くときは `timeout_seconds` を延ばす |
+| `datastore latency read skipped vcenter_id=…: no time left before the collector timeout` | コレクタの上限までの残りが無く、データストアを読まなかった。続くときは `timeout_seconds` を延ばす。VM の常時の取得が有効なときは、末尾が `collector timeout or the end of the read budget` になり、時間の予算（`read_budget_seconds`）が尽きた回にも出る |
 | `collector disconnect timed out plugin_id=… vcenter_id=… limit_seconds=5.0` | 切断が上限で切れた。vCenter にセッションが残りうる。起きた回ごとに出る |
 | `collector disconnect failed plugin_id=… vcenter_id=… error=…` | 上限つきの切断を始められなかったか、片付けに失敗した（例外の型の名前だけ）。起きた回ごとに出る |
 
 **すぐに失敗したログアウト（接続の切断、503、壊れた応答）は、どのログにも出ない**（pyVmomi が例外を捨てるため。以前からの動き）。`collector disconnect` の 2 つが出ていなくても、セッションが残ることはある。
 
 `datastore latency` で始まる WARNING は、内容が変わったときと、同じまま 24 時間たったときだけ出す（アプリの再起動と設定の再読み込みの後は、もう 1 回出る）。URL・識別子・名前は出さない。
+
+#### VM の性能値の常時の取得
+
+`builtin.vcenter.host_top_vms` の `vm_metrics_enabled`（既定 `false`。**実機では未確認**）を有効にすると、電源の入った VM の 4 つの指標を毎回記録する（Issue #563）。設定と DB の大きさの目安は [プラグインのガイド](../userguide/plugins.md#63-vm-の性能値の常時の取得)。無効のときは、vCenter への要求も記録も変わらない。
+
+- 対象の VM が載るホストごとに、VM 50 台までの性能カウンタの問い合わせを送る。高負荷のホストでは、同じ問い合わせで上位の VM の記録も兼ねる。1 つの問い合わせが失敗しても、ほかの組は残る。毎回失敗する VM が 1 台あると、同じ組の最大 49 台も毎回読めない。
+- VM の読み取りは、`read_budget_seconds`（既定 240 秒）の終わりの 30 秒前と、コレクタの上限から切断の 5 秒・余裕の 2 秒・データストアの 30 秒を引いた時刻の、早い方で打ち切る（データストアの遅延を止めていれば、30 秒は引かない）。応答が返らない問い合わせも、その時刻に切る。切断も 5 秒で終わらせる。**接続と、ホストの読み取りには時間切れが無い**。
+- VM を読む前にも接続を開き直すので、名前で登録した vCenter では DNS の問い合わせがさらに 1〜2 回増える。開き直した後にログインが続かない環境では、高負荷のホストの上位を含む VM の行がすべて無くなる（実機では未確認。vcsim では続く）。下の `QueryPerf failed` で `failed` と `queries` が同じ数のまま続くときは、この機能を止める。
+
+| ログ | 意味と対処 |
+|---|---|
+| `VM metrics limited vcenter_id=… eligible=350 limit=200 unknown=0` | 対象の VM が上限を超え、350 台のうち 200 台に絞った。**残りは次の回にも読まない。** 必要なら `vm_metrics_limit` を上げる |
+| `VM metrics targets unknown vcenter_id=… eligible=150 limit=200 unknown=3` | 電源の状態かテンプレートかを読めず、対象にしなかった VM がある。収集のアカウントの権限を確かめる。この数だけでは `truncated` は立たない |
+| `VM metrics stopped by the time budget vcenter_id=… read=150 skipped=50` | 時間の予算で打ち切った。毎回続くと、同じ VM が読めないままになる。上限を下げるか、`read_budget_seconds` と `timeout_seconds` を延ばす |
+| `VM metrics QueryPerf failed vcenter_id=… failed=1 queries=8 error=…` | 失敗した問い合わせの数と、例外の型の名前。この失敗では `truncated` は立たない |
+
+どれも、始まった回と、数が変わったとき（予算の打ち切りは数では比べない）と、同じまま 24 時間たったときだけ WARNING で出し、直った回に INFO で 1 回出す。VM とホストの名前・moid は出さない。
 
 **実行中のタスクの取得**
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 未リリース
+
+- `CollectionBatch.truncated` の説明を直した（Issue #563）。上限で対象を絞り、残りを次の回にも読まない場合にも `True` にしてよい。契約と動きは変わらない。
+
 ## 1.9.0
 
 - `EventInput` に、`EventEx` の引数を渡す `arguments`（キーと値の組のタプル）と、fault の型の名前を渡す `fault_type`、先に引数を切ったことを伝える `arguments_truncated` を追加した（Issue #570）。どれも省略できる。値は文字列・数値・真偽・None にする。

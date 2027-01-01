@@ -3,19 +3,23 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+import re
+from collections import Counter, deque
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from math import isfinite
 from statistics import fmean
-from typing import Any, cast
+from time import monotonic
+from typing import Any, NamedTuple, cast
 
 from pyVmomi import vim, vmodl
 from vcenter_event_assistant_plugin_api import MetricDefinition, MetricSampleInput
-from vcenter_event_assistant_plugin_api.config import ConfigError, get_float, get_int
+from vcenter_event_assistant_plugin_api.config import ConfigError, get_bool, get_float, get_int
 
 from vcenter_event_assistant.collectors import datastore_latency
+from vcenter_event_assistant.collectors.connection import RequestDeadline
 from vcenter_event_assistant.collectors.host_perf_counters import (
     is_aggregate_perf_instance,
     realtime_interval_id,
@@ -79,6 +83,10 @@ _VM_COUNTERS = (
     (_VM_DISK, ("virtualDisk", "totalWriteLatency", "average"), "*"),
 )
 
+# 常時の取得で、1 回の QueryPerf に入れる VM の数。消えた VM が 1 台あっても、失うのを 1 組に留める
+# （実機で測る前の仮の値。docs/plans/2027-01-01-datastore-latency-and-vm-perf.md の 2.7）。
+VMS_PER_QUERY = 50
+
 _Properties = dict[str, Any]
 # Counter ID to (output key, requested instance).
 _CounterSpecs = dict[int, tuple[str, str]]
@@ -91,6 +99,10 @@ def _threshold(config: Mapping[str, Any], key: str, default: float) -> float:
     return value
 
 
+def vm_metrics_enabled(config: Mapping[str, Any]) -> bool:
+    return get_bool(config, "vm_metrics_enabled", False)
+
+
 @dataclass(frozen=True, slots=True)
 class _Options:
     cpu_threshold_pct: float
@@ -100,6 +112,9 @@ class _Options:
     top_n: int
     window_seconds: int
     datastore_latency: bool
+    vm_metrics: bool
+    vm_metrics_limit: int
+    read_budget_seconds: int
 
     @classmethod
     def from_config(cls, config: Mapping[str, Any]) -> _Options:
@@ -115,6 +130,10 @@ class _Options:
             top_n=cast(int, get_int(config, "top_n", 5, minimum=1, maximum=20)),
             window_seconds=cast(int, get_int(config, "window_seconds", 300, minimum=60, maximum=3600)),
             datastore_latency=datastore_latency.enabled(config),
+            vm_metrics=vm_metrics_enabled(config),
+            vm_metrics_limit=cast(int, get_int(config, "vm_metrics_limit", 200, minimum=1, maximum=2000)),
+            read_budget_seconds=cast(
+                int, get_int(config, "read_budget_seconds", 240, minimum=60, maximum=3600)),
         )
 
 
@@ -216,17 +235,57 @@ def _vms_by_host(
     return by_host
 
 
-def _query_perf(
+def _moid_order(moid: str) -> tuple[bool, int, str]:
+    """末尾の数の小さい順。``vm-1000`` を ``vm-999`` の後に置き、新しい VM が古い VM を押し出さないようにする。"""
+    number = re.search(r"[0-9]+\Z", moid)
+    return number is None, int(number[0]) if number else 0, moid
+
+
+def _first_moids(moids: Iterable[str], limit: int) -> list[str]:
+    return sorted(moids, key=_moid_order)[:limit]
+
+
+class _Targets(NamedTuple):
+    """常時の取得の対象。``eligible`` は絞る前の台数、``unknown`` は対象かが分からない台数。"""
+
+    by_host: dict[str, list[_Vm]]
+    eligible: int
+    unknown: int
+
+
+def _vm_targets(vm_properties: dict[vim.VirtualMachine, _Properties], limit: int) -> _Targets:
+    """電源が入っていてテンプレートでない VM を、上限まで選ぶ。
+
+    ホストの切断や vMotion で対象が入れ替わらないよう、値を読めるか（ホストと vCPU の数）は選んだ後で見る。
+    """
+    eligible: dict[str, tuple[vim.VirtualMachine, _Properties]] = {}
+    unknown = 0
+    for vm, props in vm_properties.items():
+        power, template = props.get("runtime.powerState"), props.get("summary.config.template")
+        if power not in (None, "poweredOn") or template:
+            continue
+        if power is None or template is None:
+            unknown += 1
+        else:
+            eligible[vm._moId] = (vm, props)
+    by_host: dict[str, list[_Vm]] = {}
+    for moid in _first_moids(eligible, limit):
+        vm, props = eligible[moid]
+        host = props.get("runtime.host")
+        if host is not None:
+            # vCPU の数が 0 なら、CPU Ready だけを作らない。
+            by_host.setdefault(host._moId, []).append(
+                _Vm(vm, props.get("name") or moid, props.get("config.hardware.numCPU") or 0))
+    return _Targets(by_host, len(eligible), unknown)
+
+
+def _request_perf(
     perf: vim.PerformanceManager,
     entities: list[vim.ManagedEntity],
     counters: _CounterSpecs,
     interval: int,
     window: int,
-    *,
-    host_moid: str,
 ) -> list[Any]:
-    if not counters:
-        return []
     metric_ids = [
         vim.PerfMetricId(counterId=counter_id, instance=instance)
         for counter_id, (_, instance) in counters.items()
@@ -241,8 +300,22 @@ def _query_perf(
         )
         for entity in entities
     ]
+    return list(perf.QueryPerf(querySpec=specs) or [])
+
+
+def _query_perf(
+    perf: vim.PerformanceManager,
+    entities: list[vim.ManagedEntity],
+    counters: _CounterSpecs,
+    interval: int,
+    window: int,
+    *,
+    host_moid: str,
+) -> list[Any]:
+    if not counters:
+        return []
     try:
-        return list(perf.QueryPerf(querySpec=specs) or [])
+        return _request_perf(perf, entities, counters, interval, window)
     except Exception:
         logger.warning("top VM QueryPerf failed host=%s", host_moid, exc_info=True)
         return []
@@ -279,6 +352,16 @@ def _metric_values(
     return values
 
 
+def _vm_values(
+    result: list[Any], vms: list[_Vm], counters: _CounterSpecs, interval: int
+) -> Iterator[tuple[_Vm, dict[str, float]]]:
+    by_vm = {vm.ref._moId: vm for vm in vms}
+    for entity_metrics in result:
+        vm = by_vm.get(entity_metrics.entity._moId)
+        if vm is not None:
+            yield vm, _metric_values(entity_metrics, counters, interval, vm.vcpus)
+
+
 def _sample(
     sampled_at: datetime, key: str, moid: str, name: str, value: float
 ) -> MetricSampleInput:
@@ -305,19 +388,167 @@ def _top_vm_samples(
     ]
 
 
+class _HostVms(NamedTuple):
+    """VM を読むホスト。``vms`` は上位の候補で、高負荷のときだけ使う。"""
+
+    moid: str
+    interval: int
+    busy: bool
+    vms: list[_Vm]
+
+
+class _Group(NamedTuple):
+    """1 回の QueryPerf で読む VM。"""
+
+    host: _HostVms
+    counters: _CounterSpecs
+    vms: list[_Vm]
+
+
+class Reading(NamedTuple):
+    """1 回の収集の行と、対象の VM の一部を読まなかったか。
+
+    コレクタのインスタンスは複数の vCenter が並行に使うので、印は戻り値で渡す。
+    """
+
+    rows: tuple[MetricSampleInput, ...]
+    truncated: bool
+
+
+def _vm_groups(
+    hosts: list[_HostVms], targets: dict[str, list[_Vm]], counters: _CounterSpecs
+) -> list[_Group]:
+    """高負荷のホストを先に、moid の順で組に分ける。打ち切ったときに、上位の記録を失いにくくする。"""
+    always = {key: spec for key, spec in counters.items() if spec[0] != _VM_COSTOP}
+    groups: list[_Group] = []
+    for host in sorted(hosts, key=lambda host: (not host.busy, _moid_order(host.moid))):
+        found = [*targets.get(host.moid, []), *(host.vms if host.busy else [])]
+        members = {vm.ref._moId: vm for vm in found}
+        vms = [members[moid] for moid in sorted(members, key=_moid_order)]
+        wanted = counters if host.busy else always
+        if wanted:
+            groups.extend(
+                _Group(host, wanted, vms[start:start + VMS_PER_QUERY])
+                for start in range(0, len(vms), VMS_PER_QUERY))
+    return groups
+
+
+def _read_groups(
+    perf: vim.PerformanceManager, groups: list[_Group], window: int, end: float
+) -> tuple[list[tuple[_Group, list[Any]]], list[_Group], Counter[str]]:
+    """``end`` までに読めた組の結果と、時間が無くて読まなかった組と、失敗した組の例外の型を返す。"""
+    results: list[tuple[_Group, list[Any]]] = []
+    pending = deque(groups)
+    errors: Counter[str] = Counter()
+    seconds = end - monotonic()
+    if not groups or seconds <= 0:
+        return results, groups, errors
+    try:
+        with RequestDeadline(perf._stub, seconds):
+            while pending and monotonic() < end:
+                group = pending[0]
+                try:
+                    result = _request_perf(
+                        perf, [vm.ref for vm in group.vms], group.counters, group.host.interval, window)
+                except Exception as exc:
+                    if monotonic() >= end:
+                        break
+                    errors[type(exc).__name__] += 1
+                else:
+                    results.append((group, result))
+                pending.popleft()
+    except Exception as exc:
+        # 守りの側の失敗で、先に読めた行を失わせない。
+        errors[type(exc).__name__] += 1
+        if monotonic() < end:
+            pending.clear()
+    return results, list(pending), errors
+
+
+def _always_on_samples(
+    perf: vim.PerformanceManager,
+    groups: list[_Group],
+    targets: dict[str, list[_Vm]],
+    options: _Options,
+    *,
+    end: float,
+    sampled_at: datetime,
+    vcenter_id: Any,
+    warnings: datastore_latency.RepeatedWarnings,
+) -> Reading:
+    """対象の VM の 4 つの指標の行（0 も残す）と、まだ無い ``(moid, キー)`` の上位の行。"""
+    results, skipped, errors = _read_groups(perf, groups, options.window_seconds, end)
+    always = {vm.ref._moId for vms in targets.values() for vm in vms}
+    rows: list[MetricSampleInput] = []
+    ranked: dict[str, list[tuple[str, str, dict[str, float]]]] = {}
+    for group, result in results:
+        for vm, values in _vm_values(result, group.vms, group.counters, group.host.interval):
+            moid = vm.ref._moId
+            if moid in always:
+                rows.extend(
+                    _sample(sampled_at, key, moid, vm.name, value)
+                    for key, value in values.items() if key != _VM_COSTOP)
+            if group.host.busy and vm.vcpus:
+                ranked.setdefault(group.host.moid, []).append((moid, vm.name, values))
+    recorded = {(row.entity_moid, row.metric_key) for row in rows}
+    for candidates in ranked.values():
+        rows.extend(
+            row for row in _top_vm_samples(sampled_at, candidates, options.top_n)
+            if (row.entity_moid, row.metric_key) not in recorded)
+
+    # 読めた数は毎回変わるので、打ち切りの警告は数では比べない。
+    if level := warnings.level((vcenter_id, "vm budget"), "stopped" if skipped else None):
+        if skipped:
+            logger.log(
+                level, "VM metrics stopped by the time budget vcenter_id=%s read=%d skipped=%d", vcenter_id,
+                sum(len(group.vms) for group, _ in results), sum(len(group.vms) for group in skipped))
+        else:
+            logger.log(level, "VM metrics finished within the time budget again vcenter_id=%s", vcenter_id)
+    failed = sum(errors.values())
+    # 打ち切った回は、残りの組が失敗するかが分からないので、失敗が無くても戻ったとはしない。
+    if failed or not skipped:
+        if level := warnings.level((vcenter_id, "vm query"), tuple(sorted(errors.items())) or None):
+            if failed:
+                logger.log(
+                    level, "VM metrics QueryPerf failed vcenter_id=%s failed=%d queries=%d error=%s",
+                    vcenter_id, failed, len(groups), ",".join(sorted(errors)))
+            else:
+                logger.log(level, "VM metrics QueryPerf recovered vcenter_id=%s", vcenter_id)
+    return Reading(tuple(rows), bool(skipped))
+
+
+def _log_targets(
+    targets: _Targets, limit: int, vcenter_id: Any, warnings: datastore_latency.RepeatedWarnings
+) -> None:
+    limited = targets.eligible > limit
+    problem = (targets.eligible if limited else None, targets.unknown) if limited or targets.unknown else None
+    if level := warnings.level((vcenter_id, "vm targets"), problem):
+        state = "limited" if limited else "targets unknown" if targets.unknown else "targets ok"
+        logger.log(
+            level, "VM metrics %s vcenter_id=%s eligible=%d limit=%d unknown=%d",
+            state, vcenter_id, targets.eligible, limit, targets.unknown)
+
+
 def sample_host_top_vms(
     si: Any,
     config: Mapping[str, Any],
     *,
     vcenter_id: Any,
     warnings: datastore_latency.RepeatedWarnings,
-) -> tuple[MetricSampleInput, ...]:
+) -> Reading:
+    started = monotonic()
     options = _Options.from_config(config)
     sampled_at = datetime.now(timezone.utc)
     content = si.RetrieveContent()
     hosts, vm_properties = _read_properties(content)
+    targets = _Targets({}, 0, 0)
+    limited = False
+    if options.vm_metrics:
+        targets = _vm_targets(vm_properties, options.vm_metrics_limit)
+        limited = targets.eligible > options.vm_metrics_limit
+        _log_targets(targets, options.vm_metrics_limit, vcenter_id, warnings)
     if not hosts:
-        return ()
+        return Reading((), limited)
     by_host = _vms_by_host(vm_properties)
     perf = content.perfManager
     counter_ids = {
@@ -339,7 +570,7 @@ def sample_host_top_vms(
 
     rows: list[MetricSampleInput] = []
     latencies: datastore_latency.Latencies = {}
-    busy_hosts: list[tuple[str, int, list[_Vm]]] = []
+    vm_hosts: list[_HostVms] = []
     for host, props in hosts.items():
         moid = host._moId
         if (
@@ -366,34 +597,44 @@ def sample_host_top_vms(
             _sample(sampled_at, key, moid, props["name"], value)
             for key, value in host_values.items()
         )
-        if vms and _is_busy(options, cpu_pct, host_values):
-            busy_hosts.append((moid, interval, vms))
+        busy = bool(vms) and _is_busy(options, cpu_pct, host_values)
+        if busy or moid in targets.by_host:
+            vm_hosts.append(_HostVms(moid, interval, busy, vms))
 
-    for moid, interval, vms in busy_hosts:
-        result = _query_perf(
-            perf, [vm.ref for vm in vms], vm_counters, interval, options.window_seconds,
-            host_moid=moid,
+    read_end: float | None = None
+    if options.vm_metrics:
+        read_end = started + options.read_budget_seconds
+        if (collector_end := datastore_latency.collector_read_end()) is not None:
+            read_end = min(read_end, collector_end)
+        # 後で読むデータストアの分を残す。
+        reading = _always_on_samples(
+            perf, _vm_groups(vm_hosts, targets.by_host, vm_counters), targets.by_host, options,
+            end=read_end - (datastore_latency.REQUEST_SECONDS if options.datastore_latency else 0),
+            sampled_at=sampled_at, vcenter_id=vcenter_id, warnings=warnings,
         )
-        if not result:
-            continue
-        by_vm = {vm.ref._moId: vm for vm in vms}
-        vm_values = []
-        for entity_metrics in result:
-            vm = by_vm.get(entity_metrics.entity._moId)
-            if vm is not None:
-                values = _metric_values(entity_metrics, vm_counters, interval, vm.vcpus)
-                vm_values.append((vm.ref._moId, vm.name, values))
-        rows.extend(_top_vm_samples(sampled_at, vm_values, options.top_n))
+        rows.extend(reading.rows)
+        limited = limited or reading.truncated
+    else:
+        for host_vms in vm_hosts:
+            result = _query_perf(
+                perf, [vm.ref for vm in host_vms.vms], vm_counters, host_vms.interval,
+                options.window_seconds, host_moid=host_vms.moid,
+            )
+            vm_values = [
+                (vm.ref._moId, vm.name, values)
+                for vm, values in _vm_values(result, host_vms.vms, vm_counters, host_vms.interval)
+            ]
+            rows.extend(_top_vm_samples(sampled_at, vm_values, options.top_n))
     # 接続を開き直すので、一番最後に読む。失敗しても、コレクタの上限が近くても、ここまでの行は残る。
     rows.extend(datastore_latency.datastore_samples(
-        content, latencies, sampled_at=sampled_at, vcenter_id=vcenter_id, warnings=warnings,
+        content, latencies, sampled_at=sampled_at, vcenter_id=vcenter_id, warnings=warnings, end=read_end,
     ))
-    return tuple(rows)
+    return Reading(tuple(rows), limited)
 
 
 def sample_mock_host_top_vms(
     config: Mapping[str, Any], *, vcenter_name: str
-) -> tuple[MetricSampleInput, ...]:
+) -> Reading:
     from vcenter_event_assistant.mocks.mock_collectors import mock_host_usage_percentages
     from vcenter_event_assistant.mocks.mock_inventory import mock_inventory
 
@@ -408,6 +649,8 @@ def sample_mock_host_top_vms(
         if kind == "vm_host":
             by_host.setdefault(parent, []).append(child)
 
+    vms = [child for children in by_host.values() for child in children]
+    always = set(_first_moids(vms, options.vm_metrics_limit)) if options.vm_metrics else set()
     hosts = sorted(
         moid for moid, obj in observation.objects.items() if obj.entity_type == "HostSystem"
     )
@@ -418,8 +661,9 @@ def sample_mock_host_top_vms(
         if vm_moids:
             host_values[_HOST_READY] = (6 if index == 0 else 2) + wobble / 10
         rows.extend(_sample(sampled_at, key, host, name, value) for key, value in host_values.items())
-        if not vm_moids or not _is_busy(options, cpu_pct, host_values):
-            continue
+        busy = bool(vm_moids) and _is_busy(options, cpu_pct, host_values)
+        # 高負荷でないホストの VM は、ホストの値と食い違わないよう低くする。
+        scale = 1 if busy else 0.2
         vm_values = []
         for rank, moid in enumerate(vm_moids):
             vm_name = observation.objects[moid].name or moid
@@ -431,7 +675,14 @@ def sample_mock_host_top_vms(
                 _VM_DISK: 32 + wobble / 10 if rank % 3 == 2 else 5 + rank,
             }
             vm_values.append((moid, vm_name, values))
-        rows.extend(_top_vm_samples(sampled_at, vm_values, options.top_n))
+            if moid in always:
+                rows.extend(
+                    _sample(sampled_at, key, moid, vm_name, value * scale)
+                    for key, value in values.items() if key != _VM_COSTOP)
+        if busy:
+            rows.extend(
+                row for row in _top_vm_samples(sampled_at, vm_values, options.top_n)
+                if row.entity_moid not in always or row.metric_key == _VM_COSTOP)
     if options.datastore_latency:
         # ホストの最大遅延は全データストアの最大なので、それを超えない値にする。
         spike = 14 if wobble >= 15 else 6
@@ -444,4 +695,4 @@ def sample_mock_host_top_vms(
                 rows.append(_sample(
                     sampled_at, definition.key, moid, observation.objects[moid].name or moid, value,
                 ))
-    return tuple(rows)
+    return Reading(tuple(rows), options.vm_metrics and len(vms) > options.vm_metrics_limit)
