@@ -1,0 +1,346 @@
+"""登録済みの vCenter の性能値の返り方を確かめ、件数・形・時間だけを表示する（Issue #563 の PR B1）。
+
+``--datastores`` は、ホストの ``datastore.*`` のインスタンスと、データストアの URL の対応が取れるかを 1 回だけ読む。
+読み取りと対応は本体（``collectors/vm_perf.py``・``collectors/datastore_latency.py``）を呼ぶ。vCenter にも DB にも
+書き込まない。名前・moid・URL・識別子は出さず、形は文字と数字をすべて ``x`` に置き換える。行の頭の ``[8-2]`` などは、
+計画書 docs/plans/2027-01-01-datastore-latency-and-vm-perf.md の章と項目の番号である。
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import sys
+from collections import Counter
+from time import monotonic
+from typing import TYPE_CHECKING, Any
+
+from pyVmomi import vim
+
+from vcenter_event_assistant.collectors import datastore_latency, vm_perf
+from vcenter_event_assistant.collectors.host_perf_counters import (
+    is_aggregate_perf_instance,
+    realtime_interval_id,
+)
+from vcenter_event_assistant.collectors.inventory_config import read_overview
+from vcenter_event_assistant.plugins.runtime import _disconnect_within
+from vcenter_event_assistant.settings import get_settings
+from vcenter_event_assistant.settings_binding import bind_settings
+
+if TYPE_CHECKING or __package__:
+    from . import _probe_vcenter as lib
+    from ._probe_vcenter import _find_vcenter, connect as _connect
+else:
+    import _probe_vcenter as lib
+    from _probe_vcenter import _find_vcenter, connect as _connect
+
+_LIMIT = datastore_latency.REQUEST_SECONDS
+# 形にそのまま残す文字。ほかは、文字と数字を x に、残りを ? にする。
+_SEPARATORS = frozenset("-_.:/%+ ")
+# summary.type は自由な文字列なので、知っている種別だけを出す。
+_KINDS = {
+    kind.casefold(): kind for kind in ("VMFS", "NFS", "NFS41", "vSAN", "vVol", "VFFS", "CIFS", "PMEM")
+}
+_PATHS = ("summary.type", "summary.url", "info.url")
+
+
+class _Stopped(Exception):
+    """時間切れ・接続の失敗・ログインの切れ。残りの読み取りを送らない。"""
+
+
+def _shape(text: str) -> str:
+    shape = "".join("x" if char.isalnum() else char if char in _SEPARATORS else "?" for char in text)
+    letters = "lower" if text.islower() else "upper" if text.isupper() else (
+        "mixed" if any(char.isalpha() for char in text) else "none")
+    return f'"{shape}" length={len(text)} letters={letters}'
+
+
+class _Perf:
+    """本体に渡す perfManager の包み。本体が捨てる QueryPerf の失敗を、型の名前だけ控える。"""
+
+    def __init__(self, perf: Any) -> None:
+        self._perf = perf
+        self.errors: Counter[str] = Counter()
+        self.slowest = 0.0
+        self.fatal: str | None = None
+
+    def QueryPerfProviderSummary(self, host: Any) -> Any:
+        return self._perf.QueryPerfProviderSummary(host)
+
+    def QueryPerf(self, *, querySpec: Any) -> Any:
+        started = monotonic()
+        try:
+            return self._perf.QueryPerf(querySpec=querySpec)
+        except Exception as exc:
+            self.errors[type(exc).__name__] += 1
+            if lib.is_fatal(exc):
+                self.fatal = type(exc).__name__
+            raise
+        finally:
+            self.slowest = max(self.slowest, monotonic() - started)
+
+
+class _HostValues:
+    """本体と同じホストに、本体と同じ要求を 1 台ずつ送り、``datastore.*`` の値の返り方を数える。"""
+
+    def __init__(self, content: Any) -> None:
+        started = monotonic()
+        hosts, _ = vm_perf._read_properties(content)
+        self.visible, self.queried = len(hosts), 0
+        self.latencies: datastore_latency.Latencies = {}
+        # (指標のキー, インスタンス) から、サンプルが 1 点でも返ったかへの対応。
+        self.seen: dict[tuple[str, str], bool] = {}
+        self.series: Counter[str] = Counter()
+        self.aggregates: Counter[str] = Counter()
+        manager = content.perfManager
+        counter_ids = vm_perf._counter_ids(manager)
+        requested = vm_perf._host_counter_specs(counter_ids)
+        self.counters = {
+            counter_ids[counter]: key for key, counter in datastore_latency.COUNTERS if counter in counter_ids
+        }
+        self.perf = _Perf(manager)
+        window = vm_perf._Options.from_config({}).window_seconds
+        for host, props in hosts.items():
+            if not vm_perf._is_readable_host(props) or self.perf.fatal:
+                continue
+            self.queried += 1
+            interval = realtime_interval_id(manager, host)
+            for result in vm_perf._query_perf(
+                self.perf, [host], requested, interval, window, host_moid=host._moId  # type: ignore[arg-type]
+            ):
+                self._add(result)
+        self.seconds = monotonic() - started
+
+    def _add(self, result: Any) -> None:
+        datastore_latency.add_latencies(self.latencies, result, self.counters)
+        for series in result.value or []:
+            key, instance = self.counters.get(series.id.counterId), series.id.instance
+            if key is None:
+                continue
+            self.series[key] += 1
+            if is_aggregate_perf_instance(instance):
+                self.aggregates[key] += 1
+            else:
+                self.seen[key, instance] = self.seen.get((key, instance), False) or bool(series.value)
+
+    @property
+    def instances(self) -> set[str]:
+        return {instance for _, instance in self.seen}
+
+    def lines(self) -> list[str]:
+        failed = self.perf.errors.total()
+        lines = [
+            f"[8-1] hosts visible={self.visible} queried={self.queried} failed={failed}"
+            f" errors={lib.fault_names(self.perf.errors)}"
+            f" seconds={self.seconds:.3f} query_seconds_max={self.perf.slowest:.3f}"
+        ]
+        for key, (_, name, _) in datastore_latency.COUNTERS:
+            found = {instance: sampled for (seen, instance), sampled in self.seen.items() if seen == key}
+            values = [self.latencies[item][key] for item in found if key in self.latencies.get(item, {})]
+            without = [sampled for item, sampled in found.items() if key not in self.latencies.get(item, {})]
+            lines.append(
+                f"[8-4] instances counter={name} defined={'yes' if key in self.counters.values() else 'no'}"
+                f" series={self.series[key]} aggregate={self.aggregates[key]} distinct={len(found)}"
+                f" valid={len(values)} positive={sum(value > 0 for value in values)}"
+                f" zero={sum(value == 0 for value in values)}"
+                f" only_minus_one={sum(without)} no_sample={len(without) - sum(without)}"
+            )
+        return lines
+
+
+def _read_path(content: Any, path: str) -> dict[str, Any] | None:
+    """1 つのパスだけを読む。拒まれても、ほかのパスの結果は残る。"""
+    copy, recorder = lib.recording(content)
+    read = lib.limited_read(
+        content, _LIMIT, lambda deadline: read_overview(copy, {vim.Datastore: (path,)}, deadline=deadline)[0]
+    )
+    line = f"[8-2] path {path} {read.status}"
+    values = None
+    if read.value is not None:
+        values = {row.ref._moId: row.props[path] for row in read.value if row.props.get(path)}
+        line += f" objects={len(read.value)} values={len(values)} faults={lib.fault_names(recorder.faults)}"
+    lib.emit(f"{line} seconds={read.seconds:.3f}")
+    if read.fatal:
+        raise _Stopped(read.error)
+    return values
+
+
+def _difference(instance: str, datastores: list[Any], info_identifiers: set[str]) -> str:
+    """対応の取れないインスタンスが、データストアの何と近いか。手掛かりを出すだけで、対応の数には入れない。"""
+    def bare(text: str) -> str:
+        return "".join(filter(str.isalnum, text)).casefold()
+
+    identifiers = {found.identifier for found in datastores} - {""}
+    if instance in {found.name for found in datastores}:
+        return "name"
+    if instance in {found.moid for found in datastores}:
+        return "moid"
+    if instance in info_identifiers:
+        return "info_url"
+    if instance.casefold() in {text.casefold() for text in identifiers}:
+        return "case"
+    if bare(instance) in {bare(text) for text in identifiers} - {""}:
+        return "separators"
+    return "part" if any(instance in text or text in instance for text in identifiers) else "none"
+
+
+def _state(counts: Counter[str], unmatched: int) -> str:
+    """1 つの種別の対応が取れたか。合う相手の無いデータストアは、外れたインスタンスが残るときだけ疑う。"""
+    if not counts:
+        return "none"
+    suspect = counts["ambiguous"] + counts["no_url"] + (counts["no_instance"] if unmatched else 0)
+    if suspect:
+        return "partial" if counts["matched"] else "no"
+    return "yes" if counts["matched"] else "no_value"
+
+
+def _verdict(hosts: _HostValues, states: dict[str, str], unmatched: int, *, readable: bool) -> tuple[str, int]:
+    """受け入れ条件 1 の判定と終了コード。種別かホストが 1 つも無いことは、失敗にしない。"""
+    found = set(states.values())
+    if not readable or hosts.perf.errors:
+        return "failed（読めなかった分がある）", 1
+    if not hosts.queried:
+        return "unverified（接続中のホストが無い）", 0
+    if found & {"no", "partial"}:
+        return "not_matched（対応の取れないデータストアがある）", 1
+    if unmatched and "none" in found:
+        return "not_matched（見えるデータストアと合わない値がある）", 1
+    if "no_value" in found:
+        return "no_value（値が返らず、対応を確かめられない）", 1
+    if "none" in found:
+        return "unverified（VMFS か NFS が 1 つも見えず、その分は確かめられていない）", 0
+    return "ok", 0
+
+
+def _probe(content: Any, login: tuple[str | None, str]) -> int:
+    # 本体と同じく、ここまでは元の接続のまま読み、データストアの要求で初めて開き直す。
+    hosts = _HostValues(content)
+    lib.emit(*hosts.lines())
+    if hosts.perf.fatal:
+        raise _Stopped(hosts.perf.fatal)
+    read = lib.timed_read(_LIMIT, lambda _deadline: datastore_latency.read_datastores(content, _LIMIT))
+    count = "unread" if read.value is None else len(read.value)
+    lib.emit(
+        f"[8-3] datastore_read {read.status} objects={count} {read.timing}",
+        lib.session_line(content, login, _LIMIT, "8-3"),
+    )
+    if read.fatal:
+        raise _Stopped(read.error)
+    kinds, urls, info_urls = (_read_path(content, path) for path in _PATHS)
+
+    datastores = read.value or []
+    valued = datastore_latency.match_datastores(datastores, hosts.latencies)
+    returned = datastore_latency.match_datastores(datastores, hosts.instances)
+    for scope, instances, match in (
+        ("with_value", len(hosts.latencies), valued), ("all", len(hosts.instances), returned),
+    ):
+        lib.emit(
+            f"[8-2] match scope={scope} instances={instances} matched={len(match.matched)}"
+            f" unmatched={len(match.unmatched)} ambiguous={len(match.ambiguous)}"
+        )
+    unmatched = returned.unmatched
+
+    def status(found: Any) -> str:
+        if not found.identifier:
+            return "no_url"
+        if found in valued.matched:
+            return "matched"
+        if found in returned.matched:
+            return "no_value"
+        return "ambiguous" if found.identifier in returned.ambiguous else "no_instance"
+
+    def kind_of(moid: str) -> str:
+        return "unread" if not kinds or moid not in kinds else _KINDS.get(str(kinds[moid]).casefold(), "other")
+
+    by_kind: dict[str, Counter[str]] = {}
+    for found in datastores:
+        by_kind.setdefault(kind_of(found.moid), Counter())[status(found)] += 1
+    for kind, counts in sorted(by_kind.items()):
+        lib.emit(f"[8-2] match type={kind} datastores={counts.total()} " + " ".join(
+            f"{name}={counts[name]}" for name in ("matched", "ambiguous", "no_value", "no_instance", "no_url")
+        ))
+    states = {kind: _state(by_kind.get(kind, Counter()), len(unmatched)) for kind in ("VMFS", "NFS")}
+    readable = read.value is not None and kinds is not None and "unread" not in by_kind
+    verdict, code = _verdict(hosts, states, len(unmatched), readable=readable)
+    name, _, reason = verdict.partition("（")
+    lib.emit(
+        f"[3.3-2] verdict={name} vmfs={states['VMFS']} nfs={states['NFS']}"
+        f" unmatched_instances={len(unmatched)} failed_hosts={hosts.perf.errors.total()}"
+        + (f"（{reason}" if reason else "")
+    )
+
+    lib.emit("== 内訳")
+    identify = datastore_latency._identifier
+    summary, info = urls or {}, info_urls or {}
+    for kind in sorted(by_kind):
+        moids = [found.moid for found in datastores if kind_of(found.moid) == kind]
+        both = [(summary[moid], info[moid]) for moid in moids if moid in summary and moid in info]
+        lib.emit(
+            f"[8-2] url type={kind} summary_url={sum(moid in summary for moid in moids)}"
+            f" info_url={sum(moid in info for moid in moids)} same={sum(one == two for one, two in both)}"
+            f" same_identifier={sum(identify(one) == identify(two) for one, two in both)}"
+        )
+        for source, values in (("summary.url", summary), ("info.url", info)):
+            lib.emit(*lib.counted(f"[8-2] identifier_shape type={kind} source={source}", lambda: (
+                _shape(identify(values[moid])) for moid in moids if moid in values
+            )))
+    lib.emit(
+        *lib.counted("[8-1] instance_shape", lambda: map(_shape, hosts.instances)),
+        *lib.counted("[8-1] unmatched_instance_shape", lambda: map(_shape, unmatched)),
+        *lib.counted("[8-2] unmatched_instance", lambda: (
+            "difference=" + _difference(item, datastores, {identify(url) for url in info.values()})
+            for item in unmatched
+        )),
+    )
+    return code
+
+
+def probe_datastores(content: Any) -> int:
+    login = lib.read_login(content)
+    lib.emit("== 判定の材料（計画書 3.3 の 2）", lib.version_line(content, "3.3-7"))
+    try:
+        code = _probe(content, login)
+    except _Stopped as stopped:
+        lib.emit(f"== 中止 {stopped}。残りの読み取りを送らずに止めた")
+        code = 1
+    # pyVim の Disconnect は例外を捨てるので、ログアウトが通るかはここで見る。
+    logout = lib.limited_read(
+        content, datastore_latency.DISCONNECT_SECONDS, lambda _deadline: content.sessionManager.Logout()
+    )
+    lib.emit(f"[8-3] logout {logout.status} {logout.timing}")
+    return 1 if logout.error else code
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("vcenter_name", help="登録済みの vCenter の名前")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--datastores", action="store_true", help="データストアごとの遅延の対応を確かめる")
+    args = parser.parse_args(argv)
+    # 本体の警告には、ホストの moid と fault の中身が入る。
+    previous_level = logging.root.manager.disable
+    logging.disable(sys.maxsize)
+    try:
+        settings = get_settings()
+        bind_settings(settings)
+        center = asyncio.run(_find_vcenter(args.vcenter_name, settings))
+        if center is None:
+            print("登録済みの vCenter が見つかりません。", file=sys.stderr)
+            return 1
+        si = _connect(center, settings)
+        try:
+            return probe_datastores(si.RetrieveContent())
+        finally:
+            _disconnect_within(si, datastore_latency.DISCONNECT_SECONDS, "")
+    except KeyboardInterrupt:
+        return 130
+    except Exception as exc:
+        print(type(exc).__name__, file=sys.stderr)
+        return 1
+    finally:
+        logging.disable(previous_level)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
