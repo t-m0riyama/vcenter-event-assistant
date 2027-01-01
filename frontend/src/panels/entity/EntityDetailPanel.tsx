@@ -303,6 +303,7 @@ export function EntityDetailPanel({
           vcenterId={parsed.vcenterId}
           moid={parsed.moid}
           kind={kind}
+          entityType={data.target.entity_type}
           inInventory={IN_INVENTORY_STATUSES.has(data.status)}
           range={parsed.range}
           period={sectionPeriod}

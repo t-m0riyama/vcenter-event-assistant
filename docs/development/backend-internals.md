@@ -219,7 +219,7 @@ Issue #564 の状態の記録は、構成の記録（`inventory_config_states`�
   - 前回あった種類が 1 つも返らない回は、1 回目は行を残して失敗にし（`config_dvs_empty_held` に種類を残す）、次も返らなければ消す。見えた対象の値を 1 つも読めない回も失敗で、行と成功の列は動かさない。
   - `config_dvs_instance_uuid` が違えば（空を含む）① の行だけを消してやり直す。行が 1 つも無い状態から書いた回も、`config_dvs_first_success_at` をやり直す。
   - **`config_dvs_*` の列は直接読まず、`services/inventory_config_diffs.py` の `dvs_config_column` を通す**（差分の API・`/status`・構成変更のカード）。作り直す前の vCenter の成功の列と、もう読まない vCenter に残った失敗を隠す。読む対象があるかの条件は `_dvs_config_tail` の `wanted` と同じにする。
-  - 分散ポートグループの継承の印（`inherited`）は、差分を読む `_to_item` で「DVS の既定に従う」に替える。種類か項目を足したら、同じファイルの表示名も足す（`tests/test_inventory_api.py` の一覧に書く）。
+  - 分散ポートグループの継承の印（`inherited`）は、差分を読む `_to_item` で「DVS の既定に従う」に替える。種類か項目を足したら、同じファイルの表示名も足す（`tests/test_inventory_api.py` の一覧に書く）。差分を記録する対象の種類を足したら、画面の判定（`frontend/src/panels/timeline/configDiffTargets.ts`）にも足す（足さないと「記録していません」と出る）。
   - **実機では未確認。** 値の返り方の推測は `tests/fixtures/dvs_samples.py` の 1 か所に集めている。
 - **ホストごとのマウントの状態（Issue #562 の PR E1）:** 正本は [計画書](../plans/2026-12-08-storage-paths.md) の 2.9。今の値と変化は同じ表で、収集の状態は新しい表 `inventory_storage_sync_states`（`vcenter_id` が主キー、`mount_*` の列）。
   - 読み取りは `collectors/storage_mounts.py` の `read_storage_mounts`（`STORAGE_MOUNT_PATHS` を `read_overview` で 1 回の要求）と純粋な関数 `normalize_storage_mounts`。`host` のマウントの読み方と値の形は `collectors/storage_paths.py` の `read_mounts`・`mount_value`（調べる道具と共有）。データストアのパスが 1 つでも missingSet なら、そのデータストアは「読めなかった」とする。

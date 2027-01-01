@@ -499,9 +499,42 @@ test('イベントの区画: データストアでは構成の差分を読まず
   } }))
   await page.goto(`/${ENTITY_HASH}`)
   const section = page.getByRole('region', { name: '直近のイベントと構成の差分' })
-  await expect(section.getByRole('region', { name: '構成の差分' })).toContainText('この種類（データストア・ネットワーク）の構成の差分は記録していません。')
+  await expect(section.getByRole('region', { name: '構成の差分' })).toContainText('この種類（データストア）の構成の差分は記録していません。')
   await expect(section.getByRole('region', { name: '直近のイベント' })).toContainText('スコア 1 以上のイベント: 2 件')
   expect(diffRequests).toBe(0)
+})
+
+test('イベントの区画: 分散ポートグループでは構成の差分を読み、前後の値と実機で未確認の注記を出す（Issue #567）', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-09T06:00:00Z'))
+  await mockApis(page)
+  const target = { moid: 'dvportgroup-1', entity_type: 'DistributedVirtualPortgroup', name: `dvpg-${'long-name-'.repeat(8)}` }
+  await page.route('**/api/entities/summary?*', (route) => route.fulfill({ json: { ...summary, target: { ...target, removed_at: null } } }))
+  const diff = {
+    vcenter_id: VC, entity_moid: target.moid, entity_name: target.name, category: 'dvs_portgroup', category_label: '分散ポートグループ',
+    element: null, element_label: null, truncated: false, changed_after: '2026-12-09T01:00:00Z', observed_at: '2026-12-09T01:10:00Z',
+  }
+  let recording: Record<string, unknown> = { items: [
+    { ...diff, id: 2, attribute: 'vlan', attribute_label: 'VLAN', old_value: 'DVS の既定に従う', new_value: '20' },
+    { ...diff, id: 1, attribute: 'active_uplinks', attribute_label: 'アクティブなアップリンク', old_value: ['Uplink 1'], new_value: ['Uplink 1', 'Uplink 2'] },
+  ], total: 2 }
+  await page.route('**/api/inventory/config-diffs?*', (route) => route.fulfill({ json: {
+    target, source: 'dvs', status: 'ok', disabled_by: null, first_success_at: '2026-12-01T00:00:00Z', recorded_since: '2026-12-01T00:00:00Z',
+    last_success_at: '2026-12-09T05:50:00Z', last_failure_at: null, ...recording,
+  } }))
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(`/#/entity/${VC}/${target.moid}`)
+  const diffs = page.getByRole('region', { name: '構成の差分', exact: true })
+  await expect(diffs).toContainText('分散ポートグループ・VLAN: DVS の既定に従う → 20')
+  await expect(diffs).toContainText('分散スイッチの構成の読み方は、実機で確かめていません。')
+  const over = await diffs.evaluate((el) => el.scrollWidth - el.clientWidth)
+  expect(over).toBeLessThanOrEqual(0)
+
+  // 既定（無効）では、差分が無いと書かずに設定の名前を出す
+  recording = { status: 'disabled', disabled_by: 'INVENTORY_CONFIG_DVS_ENABLED', items: [], total: 0 }
+  await page.reload()
+  await expect(diffs).toContainText('分散スイッチの構成の記録は無効です（INVENTORY_CONFIG_DVS_ENABLED）。')
+  await expect(diffs).not.toContainText('差分はありません')
+  await expect(diffs).not.toContainText('実機で確かめていません')
 })
 
 const metricDef = (key: string, entityType: string) => ({

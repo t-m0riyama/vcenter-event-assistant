@@ -26,6 +26,8 @@ export type EntitySectionTarget = {
 export type EntitySectionProps = EntitySectionTarget & {
   readonly vcenterId: string
   readonly moid: string
+  /** 種類の名前（``DistributedVirtualPortgroup`` など）。分からないときは null。区分（``kind``）では分かれない判定に使う。 */
+  readonly entityType: string | null
   readonly range: EntityRangeKey
   /**
    * 区画が読む期間（パネルが 1 回だけ決め、全区画に同じ値を渡す。``useEntityPeriod``）。区画は自分で時刻を読まない。
