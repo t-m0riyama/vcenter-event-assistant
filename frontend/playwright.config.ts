@@ -55,6 +55,14 @@ const LLM_SPEC = /incident-llm-summary\.spec\.ts/
  */
 const runLlmSummary =
   !useExistingServerOnly || !!process.env.E2E_LLM_BASE_URL || !!process.env.E2E_LLM_PORT
+
+/**
+ * ログのホストの対応（Issue #569）の E2E は、IP で集めたログとインベントリのホストが要るので、シードを入れた専用のサーバーで流す
+ * （ログを作る HTTP の経路は無い）。対応を変えるので、既に起動済みのサーバーには向けない。
+ */
+const logHostsPort = process.env.E2E_LOG_HOSTS_PORT ?? String(Number(port) + 2)
+const logHostsBaseURL = `http://127.0.0.1:${logHostsPort}`
+const LOG_HOSTS_SPEC = /log-host-links\.spec\.ts/
 const screenshotsIgnore = process.env.E2E_RUN_SCREENSHOTS_SPEC === '1' ? [] : ['**/screenshots.spec.ts']
 
 /**
@@ -81,7 +89,7 @@ export default defineConfig({
       use: { ...devices['Desktop Chrome'], storageState: AUTH_STATE_FILE },
       dependencies: ['setup'],
       // プロジェクトの testIgnore は全体の指定を上書きするので、スクリーンショットの除外も並べる。
-      testIgnore: [...screenshotsIgnore, LLM_SPEC],
+      testIgnore: [...screenshotsIgnore, LLM_SPEC, LOG_HOSTS_SPEC],
     },
     ...(runLlmSummary
       ? [{
@@ -90,6 +98,13 @@ export default defineConfig({
           use: { ...devices['Desktop Chrome'], baseURL: llmBaseURL },
         }]
       : []),
+    ...(useExistingServerOnly
+      ? []
+      : [{
+          name: 'log-host-links',
+          testMatch: LOG_HOSTS_SPEC,
+          use: { ...devices['Desktop Chrome'], baseURL: logHostsBaseURL },
+        }]),
   ],
   webServer: useExistingServerOnly
     ? undefined
@@ -109,6 +124,12 @@ export default defineConfig({
         cwd: repoRoot,
         url: `${llmBaseURL}/health`,
         // 隣の番号のポートで別の作業ツリーのサーバーが動いていても、黙ってつながらない（起動できずに落ちる）。
+        reuseExistingServer: false,
+        timeout: 120 * 1000,
+      }, {
+        command: `DATABASE_URL=sqlite+aiosqlite:///:memory: SCHEDULER_ENABLED=false VEA_AUTH_ENABLED=false SCREENSHOT_E2E_SEED=1 uv run uvicorn vcenter_event_assistant.main:create_app --factory --host 127.0.0.1 --port ${logHostsPort}`,
+        cwd: repoRoot,
+        url: `${logHostsBaseURL}/health`,
         reuseExistingServer: false,
         timeout: 120 * 1000,
       }],

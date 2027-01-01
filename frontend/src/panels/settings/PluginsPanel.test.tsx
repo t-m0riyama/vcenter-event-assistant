@@ -8,6 +8,9 @@ import { DISPLAY_TIME_ZONE_STORAGE_KEY } from '../../datetime/timeZoneStorage'
 import { answerConfirm } from '../../test/confirmDialog'
 import { PluginsPanel } from './PluginsPanel'
 
+// 区画の要求が、この画面の応答の差し替えの順と回数に混ざらないようにする（区画は PluginsPanel.logHosts.test.tsx）。
+vi.mock('./LogHostLinks', () => ({ LogHostLinks: () => null }))
+
 const pluginResponse = {
   generation: 7,
   collectors: [
