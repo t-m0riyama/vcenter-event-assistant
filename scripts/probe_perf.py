@@ -1,7 +1,8 @@
 """登録済みの vCenter の性能値の返り方を確かめ、件数・形・時間だけを表示する（Issue #563 の PR B1・B2）。
 
 ``--datastores`` は、ホストの ``datastore.*`` のインスタンスと、データストアの URL の対応が取れるかを 1 回だけ読む。
-``--vms N`` は、N 台までの VM の 4 つの指標が返るかと、QueryPerf の 1 組の大きさごとの時間を読む。N は少なく始める。
+``--vms N`` は、N 台までの VM の 4 つの指標が返るかを、本体と同じ大きさの組で読む。N は少なく始める。
+``--compare`` を足すと、判定の後で、1 組の大きさを変えた QueryPerf の時間も読む。
 読み取りと対応は本体（``collectors/vm_perf.py``・``collectors/datastore_latency.py``）を呼ぶ。vCenter にも DB にも
 書き込まない。名前・moid・URL・識別子は出さず、形は文字と数字をすべて ``x`` に置き換える。行の頭の ``[8-2]`` などは、
 計画書 docs/plans/2027-01-01-datastore-latency-and-vm-perf.md の章と項目の番号である。
@@ -48,8 +49,13 @@ _SHAPE_CHARS = 100
 _NOT_KEPT = "session_not_kept（接続を開き直した後に、同じログインが続いたことを確かめられない）"
 _DIRECTIONS = tuple(zip(("read", "write"), (key for key, _ in datastore_latency.COUNTERS), strict=True))
 
-# 1 回の実行で送る VM の QueryPerf の、組の大きさ（計画書 3.2）ごとの上限。本体の大きさで対象を全部読み、ほかは時間を比べる分だけ読む。
+# 1 回の実行で送る VM の QueryPerf の、組の大きさごとの上限。本体の大きさで対象を全部読む。計画書 3.2 のほかの大きさは、
+# ``--compare`` のときだけ、時間を比べる分を読む。
 _QUERY_LIMITS = {10: 10, 200: 10} | {vm_perf.VMS_PER_QUERY: 80}
+# 続けてこの回数だけ失敗したら、残りの組を送らない。
+_FAILURES_IN_A_ROW = 3
+# 属性を読み始めてから、VM の読み取りを終えるまでの秒数。本体の既定の予算から、データストアの分を引く。
+_VM_SECONDS = vm_perf._Options.from_config({}).read_budget_seconds - datastore_latency.REQUEST_SECONDS
 
 
 class _Stopped(Exception):
@@ -83,17 +89,7 @@ class _Perf:
         # 続きの要求も同じ結果になる失敗の、型の名前。
         self.interval_fatal: str | None = None
         self.fatal: str | None = None
-        # 送った QueryPerf ごとの、秒数と、値が返ったか。
-        self.sent: list[tuple[float, bool]] = []
-
-    @property
-    def _stub(self) -> Any:
-        """本体の ``RequestDeadline`` が包む接続。"""
-        return self._perf._stub
-
-    @property
-    def slowest(self) -> float:
-        return max((seconds for seconds, _ in self.sent), default=0.0)
+        self.slowest = 0.0
 
     def QueryPerfProviderSummary(self, host: Any) -> Any:
         try:
@@ -105,21 +101,16 @@ class _Perf:
             raise
 
     def QueryPerf(self, *, querySpec: Any) -> Any:
-        if self.fatal:
-            # 本体は残りの組も送るので、ここで止める。
-            raise _Stopped(self.fatal)
-        started, returned = monotonic(), False
+        started = monotonic()
         try:
-            result = self._perf.QueryPerf(querySpec=querySpec)
-            returned = True
-            return result
+            return self._perf.QueryPerf(querySpec=querySpec)
         except Exception as exc:
             self.errors[type(exc).__name__] += 1
             if lib.is_fatal(exc):
                 self.fatal = type(exc).__name__
             raise
         finally:
-            self.sent.append((monotonic() - started, returned))
+            self.slowest = max(self.slowest, monotonic() - started)
 
 
 def _host_state(props: dict[str, Any] | None) -> str:
@@ -413,38 +404,87 @@ def _probe(content: Any, login: tuple[str | None, str]) -> int:
     return code
 
 
+class _VmPerf:
+    """本体に渡す perfManager の包み。VM の QueryPerf ごとに、台数・時間・結果の 1 行をその場で出す。
+
+    本体は、失敗しても残りの組を送る。続けても同じ結果になる失敗と、続いた失敗の後は、ここで送るのをやめる。
+    """
+
+    def __init__(self, perf: Any, size: int, end: float) -> None:
+        self._perf, self._size, self._end = perf, size, end
+        self._stub = perf._stub
+        self.sent = self._streak = 0
+        self.errors: Counter[str] = Counter()
+        # やめた理由。締め切りなら budget、続いた失敗なら failures、続けられない失敗ならその型の名前。
+        self.stopped = "-"
+        # 読めた問い合わせの、VM の数ごとの時間（ミリ秒）。
+        self.ms: dict[int, list[int]] = {}
+
+    def QueryPerf(self, *, querySpec: Any) -> Any:
+        if self.stopped != "-":
+            raise _Stopped(self.stopped)
+        vms, reconnect = len(querySpec), "no" if self._stub.pool else "yes"
+        self.sent += 1
+        started = monotonic()
+        try:
+            result = self._perf.QueryPerf(querySpec=querySpec)
+        except Exception as exc:
+            ms = round((monotonic() - started) * 1000)
+            self._line(vms, ms, "series=- samples=- json_bytes=-", reconnect, self._failed(exc))
+            raise
+        ms = round((monotonic() - started) * 1000)
+        self._streak = 0
+        self.ms.setdefault(vms, []).append(ms)
+        series = [one for entity in result or [] for one in entity.value or []]
+        try:
+            size = str(lib.json_size(result))
+        except Exception as exc:
+            size = f"unknown:{type(exc).__name__}"
+        answer = f"series={len(series)} samples={sum(len(one.value or []) for one in series)} json_bytes={size}"
+        self._line(vms, ms, answer, reconnect, "ok")
+        return result
+
+    def _line(self, vms: int, ms: int, answer: str, reconnect: str, outcome: str) -> None:
+        lib.emit(f"[8-5] q size={self._size} vms={vms} ms={ms} {answer} reconnect={reconnect} result={outcome}")
+
+    def _failed(self, exc: Exception) -> str:
+        if monotonic() >= self._end:
+            # 締め切りで切れた応答の例外は、届いていた分によって型が変わる。
+            self.stopped = "budget"
+            return self.stopped
+        name = type(exc).__name__
+        self.errors[name] += 1
+        self._streak += 1
+        if lib.is_fatal(exc):
+            self.stopped = name
+        elif self._streak == _FAILURES_IN_A_ROW:
+            self.stopped = "failures"
+        return name
+
+
 class _Pass:
     """1 つの組の大きさで、本体の関数で VM を読んだ結果。"""
 
     def __init__(self, content: Any, size: int, groups: list[vm_perf._Group], window: int, end: float) -> None:
-        self.size, self.capped = size, sum(len(group.vms) for group in groups[_QUERY_LIMITS[size]:])
-        self.groups, self.perf = groups[:_QUERY_LIMITS[size]], _Perf(content.perfManager)
+        self.size, self.capped = size, max(0, len(groups) - _QUERY_LIMITS[size])
+        self.groups = groups[:_QUERY_LIMITS[size]]
+        self.perf = _VmPerf(content.perfManager, size, end)
         # 本体と同じく、ここで接続を開き直し、締め切りで切る。
         self.results, _, errors = vm_perf._read_groups(
             self.perf, self.groups, window, end)  # type: ignore[arg-type]
         self.complete = len(self.results) == len(self.groups) and not errors
+        self.unsent = len(self.groups) - self.perf.sent
+        # 送る前に締め切りが来た。
+        self.stopped = "budget" if self.unsent and self.perf.stopped == "-" else self.perf.stopped
 
     def lines(self) -> list[str]:
-        perf, size = self.perf, self.size
-        if not self.groups:
-            return [f"[8-5] query size={size} planned=0"
-                    f"（size={vm_perf.VMS_PER_QUERY} の組と同じなので送らない。VM の数は size={vm_perf.VMS_PER_QUERY} の query_vms を見る）"]
-        lines = [
-            f"[8-5] query size={size} planned={len(self.groups)} capped={self.capped} sent={len(perf.sent)}"
-            f" failed={perf.errors.total()} errors={lib.fault_names(perf.errors)}"
-            f" unsent={len(self.groups) - len(perf.sent)} seconds_max={perf.slowest:.3f}"
-        ]
-        if not self.results:
-            return lines
-        ms = [round(seconds * 1000) for seconds, returned in perf.sent if returned]
-        series = [series for _, result in self.results for entity in result for series in entity.value or []]
+        perf = self.perf
         return [
-            *lines,
-            f"[8-5] query_vms size={size} {lib.distribution(len(group.vms) for group, _ in self.results)}",
-            f"[8-5] query_ms size={size} first={ms[0]} {lib.distribution(ms)}",
-            f"[8-5] response size={size} series={len(series)} samples={sum(len(one.value or []) for one in series)}",
-            *lib.guarded(f"[8-5] response_json_bytes size={size}", lambda: [
-                lib.distribution(lib.json_size(result) for _, result in self.results)]),
+            f"[8-5] query size={self.size} planned={len(self.groups)} capped_queries={self.capped}"
+            f" sent={perf.sent} read={len(self.results)} failed={perf.errors.total()}"
+            f" errors={lib.fault_names(perf.errors)} unsent={self.unsent} stopped={self.stopped}",
+            *(f"[8-5] query_ms size={self.size} vms={vms} count={len(ms)} {lib.distribution(ms)}"
+              for vms, ms in sorted(perf.ms.items())),
         ]
 
 
@@ -461,7 +501,7 @@ class _Metrics:
     """VM ごとに、4 つの指標が返ったか。値にするかどうかは、本体の関数で決める。"""
 
     def __init__(self, found: _Pass, counter_ids: dict[tuple[str, str, str], int]) -> None:
-        self.vms = self.absent = self.confirmed = 0
+        self.vms = self.absent = self.confirmed = self.all_but_disk = 0
         self.rows: Counter[int] = Counter()
         self.counts = {
             counter: Counter[str]() for key, counter, _ in vm_perf._VM_COUNTERS if key != vm_perf._VM_COSTOP}
@@ -469,12 +509,14 @@ class _Metrics:
         for group, result in found.results:
             entities = {entity.entity._moId: entity for entity in result}
             interval = group.host.interval
-            rows = {vm: len(values) for vm, values in vm_perf._vm_values(result, group.vms, group.counters, interval)}
+            rows = {vm: set(values) for vm, values in vm_perf._vm_values(result, group.vms, group.counters, interval)}
             for vm in group.vms:
                 entity = entities.get(vm.ref._moId)
                 self.vms += 1
                 self.absent += entity is None
-                self.rows[rows.get(vm, 0)] += 1
+                row = rows.get(vm, set())
+                self.rows[len(row)] += 1
+                self.all_but_disk += len(row - {vm_perf._VM_DISK}) == 3
                 returned = 0
                 for key, counter, instance in vm_perf._VM_COUNTERS:
                     if counter not in self.counts:
@@ -494,18 +536,14 @@ class _Metrics:
                  "no_sample", "no_series")
         return [
             f"[8-6] metrics vms={self.vms} " + " ".join(f"of{n}={self.rows[n]}" for n in (4, 3, 2, 1, 0))
-            + f" absent={self.absent}",
+            + f" all_but_disk={self.all_but_disk} absent={self.absent}",
             *(f"[8-6] counter name={'.'.join(counter[:2])} defined={'yes' if self.defined[counter] else 'no'} "
               + " ".join(f"{name}={counts[name]}" for name in names) for counter, counts in self.counts.items()),
         ]
 
 
-def _vm_verdict(
-    unread: bool, hosts: int, readable: int, selected: int, metrics: _Metrics | None
-) -> tuple[str, int]:
+def _vm_verdict(unread: bool, readable: int, selected: int, metrics: _Metrics | None) -> tuple[str, int]:
     """受け入れ条件 2 の判定と終了コード。1 台でも確かめていない VM があれば、ok にしない。"""
-    if not hosts:
-        return "unverified（ホストが 1 台も見えない）", 0
     if unread:
         return "failed（読めなかった分がある）", 1
     if metrics is None:
@@ -520,7 +558,29 @@ def _vm_verdict(
     return "ok", 0
 
 
-def _probe_vms(content: Any, login: tuple[str | None, str], limit: int) -> int:
+def _compare(
+    content: Any, hosts: list[vm_perf._HostVms], targets: dict[str, list[vm_perf._Vm]], counters: vm_perf._CounterSpecs,
+    usual: list[vm_perf._Group], window: int, end: float, *, blocked: bool,
+) -> tuple[str, int]:
+    """組の大きさを変えて時間を測る。大きさごとの結果と、読めた組の最大の台数を返す。1 つでも失敗したら、次へ進まない。"""
+    states, largest = [], 0
+    for size in sorted(size for size in _QUERY_LIMITS if size != vm_perf.VMS_PER_QUERY):
+        # 上限で切っても大きい組が残るよう、VM の多い順に送る。本体の大きさの組と同じになる組は、もう読んである。
+        groups = sorted(
+            (group for group in vm_perf._vm_groups(hosts, targets, counters, size) if group not in usual),
+            key=lambda group: -len(group.vms))
+        state = "skipped" if blocked else "no_group"
+        if groups and not blocked:
+            one = _Pass(content, size, groups, window, end)
+            lib.emit(*one.lines())
+            largest = max([largest, *one.perf.ms])
+            state = "ok" if one.complete else "failed"
+            blocked = not one.complete
+        states.append(f"{size}:{state}")
+    return ",".join(states), largest
+
+
+def _probe_vms(content: Any, login: tuple[str | None, str], limit: int, compare: bool) -> int:
     started = monotonic()
     hosts, vms = _stage("properties", lambda: vm_perf._read_properties(content))
     targets = vm_perf._vm_targets(vms, limit)
@@ -539,12 +599,15 @@ def _probe_vms(content: Any, login: tuple[str | None, str], limit: int) -> int:
         f" no_vcpu={sum(not vm.vcpus for members in targets.by_host.values() for vm in members)}"
         f" hosts={len(readable)}",
     )
-    passes: list[_Pass] = []
-    metrics = None
+    found: list[vm_perf._HostVms] = []
+    counters: vm_perf._CounterSpecs = {}
+    usual: list[vm_perf._Group] = []
+    one, metrics = None, None
+    window, end = vm_perf._Options.from_config({}).window_seconds, started + _VM_SECONDS
     if readable:
         counter_ids = _stage("perf_counters", lambda: vm_perf._counter_ids(content.perfManager))
         counters = vm_perf._vm_counter_specs(counter_ids)
-        perf, found = _Perf(content.perfManager), []
+        perf = _Perf(content.perfManager)
         asked = monotonic()
         for host in readable:
             interval = realtime_interval_id(perf, host)  # type: ignore[arg-type]
@@ -556,38 +619,34 @@ def _probe_vms(content: Any, login: tuple[str | None, str], limit: int) -> int:
             f"[8-5] intervals hosts={len(found)} failed={perf.interval_errors.total()}"
             f" errors={lib.fault_names(perf.interval_errors)} seconds={monotonic() - asked:.3f}"
         )
-        options = vm_perf._Options.from_config({})
-        seconds = options.read_budget_seconds - datastore_latency.REQUEST_SECONDS
         usual = vm_perf._vm_groups(found, targets.by_host, counters)
-        # 本体の大きさを先に読む。大きい組は、小さい組が通った後に送る。
-        for size in sorted(_QUERY_LIMITS, key=lambda size: (size != vm_perf.VMS_PER_QUERY, size)):
-            groups = usual
-            if size != vm_perf.VMS_PER_QUERY:
-                # 上限で切っても大きい組が残るよう、VM の多い順に送る。
-                groups = sorted(
-                    (group for group in vm_perf._vm_groups(found, targets.by_host, counters, size)
-                     if group not in usual), key=lambda group: -len(group.vms))
-            passes.append(one := _Pass(content, size, groups, options.window_seconds, started + seconds))
-            lib.emit(*one.lines())
-            if metrics is None:
-                metrics = _Metrics(one, counter_ids)
-                lib.emit(*metrics.lines())
-            if one.perf.fatal:
-                break
-        lib.emit(f"[8-5] vm_read seconds={monotonic() - started:.3f} limit_seconds={seconds:.1f}")
+        one = _Pass(content, vm_perf.VMS_PER_QUERY, usual, window, end)
+        lib.emit(*one.lines())
+        metrics = _Metrics(one, counter_ids)
+        lib.emit(
+            f"[8-5] vm_read seconds={monotonic() - started:.3f} limit_seconds={_VM_SECONDS:.1f}"
+            f" unread_vms={counts['readable'] - metrics.vms}",
+            *metrics.lines(),
+        )
     session = lib.session_line(content, login, _LIMIT, "8-3")
     lib.emit(session)
-    if passes and passes[-1].perf.fatal:
-        raise _Stopped(f"{passes[-1].perf.fatal} stage=vm_query")
-    unread = bool(targets.unknown or no_host or counts["unreadable"]) or not all(one.complete for one in passes)
-    verdict, code = _vm_verdict(unread, len(hosts), counts["readable"], targets.selected, metrics)
+    complete = one is None or one.complete
+    unread = bool(targets.unknown or no_host or counts["unreadable"]) or not complete
+    verdict, code = _vm_verdict(unread, counts["readable"], targets.selected, metrics)
     if code == 0 and not session.endswith("=kept"):
         verdict, code = _NOT_KEPT, 1
-    largest = max((len(group.vms) for one in passes for group, _ in one.results), default=0)
     _print_verdict(
         "3.3-5", verdict, f"truncated={truncated} selected={targets.selected}"
-        f" confirmed={metrics.confirmed if metrics else 0} largest_query_vms={largest}"
+        f" confirmed={metrics.confirmed if metrics else 0} stopped={one.stopped if one else '-'}"
     )
+    # ここから後は時間の比較だけなので、問い合わせがどう失敗しても、判定と終了コードは変えない。
+    sizes, largest = "not_requested", max(one.perf.ms, default=0) if one else 0
+    if compare:
+        sizes, compared = _compare(
+            content, found, targets.by_host, counters, usual, window, end,
+            blocked=not complete or not session.endswith("=kept"))
+        largest = max(largest, compared)
+    lib.emit(f"[3.3-4] compare={sizes} largest_query_vms={largest}")
     return code
 
 
@@ -595,8 +654,8 @@ def probe_datastores(content: Any) -> int:
     return _run(content, "計画書 3.3 の 2", _probe)
 
 
-def probe_vms(content: Any, limit: int) -> int:
-    return _run(content, "計画書 3.3 の 4〜6", lambda content, login: _probe_vms(content, login, limit))
+def probe_vms(content: Any, limit: int, compare: bool) -> int:
+    return _run(content, "計画書 3.3 の 4〜6", lambda content, login: _probe_vms(content, login, limit, compare))
 
 
 def _run(content: Any, title: str, probe: Callable[[Any, tuple[str | None, str]], int]) -> int:
@@ -633,8 +692,12 @@ def main(argv: list[str] | None = None) -> int:
     target.add_argument("--datastores", action="store_true", help="データストアごとの遅延の対応を確かめる")
     target.add_argument(
         "--vms", nargs="?", type=_vm_limit, const=10, metavar="N",
-        help="VM の 4 つの指標と QueryPerf の時間を、N 台まで確かめる（省くと 10 台）")
+        help="VM の 4 つの指標が返るかを、N 台まで確かめる（省くと 10 台）")
+    parser.add_argument(
+        "--compare", action="store_true", help="--vms の判定の後で、1 組の大きさを変えた時間も測る")
     args = parser.parse_args(argv)
+    if args.compare and args.datastores:
+        parser.error("--compare は --vms と一緒に指定する")
     # 本体の警告には、ホストの moid と fault の中身が入る。
     previous_level = logging.root.manager.disable
     logging.disable(sys.maxsize)
@@ -648,7 +711,7 @@ def main(argv: list[str] | None = None) -> int:
         si = _connect(center, settings)
         try:
             content = si.RetrieveContent()
-            return probe_datastores(content) if args.datastores else probe_vms(content, args.vms)
+            return probe_datastores(content) if args.datastores else probe_vms(content, args.vms, args.compare)
         finally:
             _disconnect_within(si, datastore_latency.DISCONNECT_SECONDS, "")
     except KeyboardInterrupt:
