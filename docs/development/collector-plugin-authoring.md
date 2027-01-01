@@ -381,6 +381,7 @@ PerformanceManager の値は、名前から想像する意味と違うことが�
 | `mem.vmmemctl`・VM の `mem.swapped`・ホストの `mem.swapused` | バイト | KB | 1024 を掛ける |
 | 実時間の QueryPerf の `maxSample=1` | 収集の間隔のあいだの代表値 | 20 秒の 1 点だけ（`maxSample` が効くのは実時間の問い合わせだけで、履歴の間隔では無視される）。300 秒おきの収集では、残りの 14 点を捨てている | `maxSample` を「間隔 ÷ 20」にして、平均か最大にまとめる。`refreshRate` が取得の幅より大きいと 0 になり、上限なしの重い問い合わせになるので、1 を下限にする |
 | サンプルの値 `-1` | 0 と同じ | その点が取れなかった印 | 集計の前に除く。最新の点だけを使う指標では、最後の有効な点を使う |
+| ホストの `datastore.*` のインスタンス | データストアの名前か moid | **実機では未確認。** データストアの `summary.url` の最後の区切りと同じ文字列だと推測している（`collectors/datastore_latency.py`） | 完全に一致したときだけ対応を付け、外れた数をログに出す。実機の値は `tests/fixtures/datastore_perf_samples.py` に `origin="real"` で足す |
 
 新しいカウンタやプロパティのパスを使うときは、マージの前に `scripts/probe_collector.py` で
 実機から 1 回だけ収集し、返る値と点の数を確かめてください（使い方は

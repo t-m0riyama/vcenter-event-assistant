@@ -11,11 +11,10 @@ import asyncio
 import socket
 import ssl
 from collections.abc import Callable
-from contextlib import suppress
 from dataclasses import replace
 from datetime import datetime, timedelta
 from http.client import HTTPException
-from threading import Event, Thread
+from threading import Event
 from types import SimpleNamespace as Obj
 from typing import Any
 from unittest.mock import Mock
@@ -30,6 +29,7 @@ from pyVmomi import vim, vmodl
 from sqlalchemy import select
 
 from tests.fixtures.fake_vcenter import BASE_PATHS_BEFORE, REQUESTS_BEFORE, FakeVCenter
+from tests.fixtures.slow_receiver import REAL_GETADDRINFO, Receiver
 from vcenter_event_assistant.auth.timeutil import utcnow
 from vcenter_event_assistant.collectors import entity_state, inventory_config
 from vcenter_event_assistant.collectors.connection import RequestDeadline, build_ssl_context
@@ -43,7 +43,6 @@ from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services import inventory
 from vcenter_event_assistant.settings_binding import require_settings
 
-REAL_GETADDRINFO = socket.getaddrinfo
 PATH = "config.network.pnic"
 both_databases = pytest.mark.parametrize("incident_db", ["sqlite", "postgres"], indirect=True)
 
@@ -530,47 +529,6 @@ def test_every_tail_source_has_its_result_columns():
 
 
 # --- 締め切り（127.0.0.1 の受け側と、pyVmomi の本物の接続の経路） ---
-
-
-class Receiver:
-    """応答の仕方の悪い受け側。``silent`` は何も返さず、ほかは終わらない応答を少しずつ送り続ける。
-
-    ``dribble-status`` は最初の行、``dribble-body`` は本文、``dribble-tls`` は TLS の握手の途中で遅くなる。
-    """
-
-    def __init__(self, mode: str, context: ssl.SSLContext | None) -> None:
-        self.mode, self.context = mode, context
-        self.closed = Event()
-        self.server = socket.create_server(("127.0.0.1", 0))
-        self.port = self.server.getsockname()[1]
-        Thread(target=self._accept, daemon=True).start()
-
-    def _accept(self) -> None:
-        with suppress(OSError):
-            while True:
-                conn, _ = self.server.accept()
-                Thread(target=self._answer, args=(conn,), daemon=True).start()
-
-    def _answer(self, conn: Any) -> None:
-        with suppress(OSError):
-            if self.mode == "dribble-tls":
-                conn.recv(65536)
-                # 長さ 16 KB の握手のレコードの、頭だけを送って続きを遅らせる。
-                conn.sendall(b"\x16\x03\x03\x40\x00\x02\x00\x3f\xfc")
-            elif self.context is not None:
-                conn = self.context.wrap_socket(conn, server_side=True)
-            if self.mode != "dribble-tls":
-                conn.recv(65536)
-            if self.mode == "dribble-body":
-                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\n\r\n<")
-            while not self.closed.wait(0.02):
-                if self.mode != "silent":
-                    conn.sendall(b"a")
-        conn.close()
-
-    def close(self) -> None:
-        self.closed.set()
-        self.server.close()
 
 
 @pytest.fixture(scope="module")

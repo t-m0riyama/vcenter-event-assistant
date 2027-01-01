@@ -42,6 +42,7 @@ ENTITY_TYPES = frozenset({
 HOST_ENTITY_TYPES = frozenset({"HostSystem", LOG_ENTITY_TYPE})
 # 組み込みのコレクタのメトリクスのキー。
 METRIC_KEYS = frozenset({
+    "datastore.latency.read_ms", "datastore.latency.write_ms",
     "datastore.space.used_bytes", "datastore.space.used_pct", "host.cpu.ready_pct", "host.cpu.usage_pct",
     "host.disk.max_latency_ms", "host.disk.read_kbps", "host.disk.usage_kbps", "host.disk.write_kbps",
     "host.mem.state", "host.mem.usage_pct", "host.net.bytes_rx_kbps", "host.net.bytes_tx_kbps",

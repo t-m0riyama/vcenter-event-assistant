@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
@@ -20,7 +21,7 @@ from vcenter_event_assistant_plugin_api.collector import (
 )
 from vcenter_event_assistant_plugin_api.cursors import TimestampCursor
 
-from vcenter_event_assistant.collectors import vm_perf
+from vcenter_event_assistant.collectors import datastore_latency, vm_perf
 
 
 def _metric(row: dict[str, Any]) -> MetricSampleInput:
@@ -320,11 +321,22 @@ class HostTopVmCollector(MetricCollector):
         description=(
             "ESXi ホストの CPU Ready・メモリ状態・ディスク最大遅延を取得し、"
             "高負荷のホストでは CPU 待ち・メモリ圧迫・ディスク遅延の大きい VM を記録します。"
+            "データストアごとの読み書きの遅延も記録します（全ホストの最大。実機では未確認）。"
         ),
     )
 
+    def __init__(self) -> None:
+        super().__init__()
+        self._warnings = datastore_latency.RepeatedWarnings()
+
+    def disconnect_limit(self, config: Mapping[str, Any]) -> float | None:
+        """切断の上限の秒数（``plugins/runtime.py`` だけが読む。plugin-api の契約ではない）。"""
+        return datastore_latency.disconnect_limit(config)
+
     def sample(self, si: Any, context: CollectionContext) -> tuple[MetricSampleInput, ...]:
-        return vm_perf.sample_host_top_vms(si, context.config)
+        return vm_perf.sample_host_top_vms(
+            si, context.config, vcenter_id=context.target.id, warnings=self._warnings,
+        )
 
     def sample_mock(self, context: CollectionContext) -> tuple[MetricSampleInput, ...]:
         return vm_perf.sample_mock_host_top_vms(context.config, vcenter_name=context.target.name)
