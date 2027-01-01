@@ -352,6 +352,76 @@ describe('VCentersPanel protocol selector', () => {
     })
   })
 
+  describe('分散スイッチの読み取り（Issue #567）', () => {
+    const success = '2026-04-24T00:00:00Z'
+    const failure = '2026-04-24T00:05:00Z'
+    const NO_TARGETS = '分散ポートグループが見えないため、読み取っていません'
+    async function renderDvs(status: Record<string, unknown>, vcenter: Record<string, unknown> = {}) {
+      const row = {
+        vcenter_id: center.id, vcenter_name: center.name, is_enabled: true, first_success_at: null, last_started_at: null,
+        last_success_at: null, last_failure_at: null, last_error: null, last_warning: null, last_warning_at: null,
+        object_count: null, relation_count: null, config_dvs_has_targets: true, ...vcenter,
+      }
+      localStorage.setItem(DISPLAY_TIME_ZONE_STORAGE_KEY, 'UTC')
+      vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/inventory/status'
+        ? jsonResponse({ ...inventory, config_enabled: true, ...status, vcenters: [row] })
+        : jsonResponse([{ ...center, is_enabled: row.is_enabled }])))
+      render(<TimeZoneProvider><VCentersPanel onError={vi.fn()} /></TimeZoneProvider>)
+      await screen.findByRole('group', { name: '構成の読み取り' })
+      return screen.queryByRole('group', { name: '分散スイッチの読み取り' })
+    }
+
+    it.each([
+      ['設定が無効（既定）', { dvs_enabled: false }, {}, '無効（INVENTORY_CONFIG_DVS_ENABLED）'],
+      ['設定が無効で、読む対象も無い', { dvs_enabled: false }, { config_dvs_has_targets: false }, '無効（INVENTORY_CONFIG_DVS_ENABLED）'],
+      ['構成の読み取りが無効', { dvs_enabled: false, config_enabled: false }, {}, '無効（スケジューラ、関係の収集、または構成の読み取りが無効のため収集しません）'],
+      ['接続が無効', { dvs_enabled: true }, { is_enabled: false }, '無効（接続が無効のため収集しません）'],
+    ])('無効の理由だけを出す（%s）', async (_name, status, vcenter, text) => {
+      const group = (await renderDvs(status, vcenter))!
+      expect(group.textContent).toBe(`分散スイッチの読み取り${text}`)
+    })
+
+    it('読む対象が無ければ、失敗や未収集でなく、そのことを出す', async () => {
+      const group = (await renderDvs({ dvs_enabled: true }, { config_dvs_has_targets: false }))!
+      expect(group.textContent).toBe(`分散スイッチの読み取り${NO_TARGETS}`)
+    })
+
+    it('読む対象が無くなっても、最後の成功は残す', async () => {
+      const section = within((await renderDvs({ dvs_enabled: true }, { config_dvs_has_targets: false, config_dvs_last_success_at: success }))!)
+      expect(section.getByText(NO_TARGETS)).toBeInTheDocument()
+      expect(section.getByText('最後の成功')).toHaveTextContent(formatIsoInTimeZone(success, 'UTC'))
+    })
+
+    it.each([['関係をまだ読めていない', null], ['対象はある', true]])('まだ読めていなければ未収集と出す（%s）', async (_name, hasTargets) => {
+      const group = (await renderDvs({ dvs_enabled: true }, { config_dvs_has_targets: hasTargets }))!
+      expect(group.textContent).toBe('分散スイッチの読み取り最後の成功 未収集')
+    })
+
+    it('一度も読めずに失敗が続いているときは、失敗中と未収集と理由を出す', async () => {
+      const error = 'DvsReadMissing: 分散スイッチの値を 1 つも読めませんでした。'
+      const section = within((await renderDvs({ dvs_enabled: true }, { config_dvs_last_failure_at: failure, config_dvs_last_error: error }))!)
+      expect(section.getByText('失敗中')).toBeInTheDocument()
+      expect(section.getByText('最後の成功 未収集')).toBeInTheDocument()
+      expect(section.getByText(error)).toBeInTheDocument()
+      expect(within(screen.getByRole('group', { name: '構成の読み取り' })).queryByText('失敗中')).not.toBeInTheDocument()
+    })
+
+    it('成功・件数・警告を出す', async () => {
+      const warning = '分散スイッチの構成を読めなかった対象が 1 件あり、前回の値を残しました。'
+      const section = within((await renderDvs({ dvs_enabled: true }, {
+        config_dvs_last_success_at: success, config_dvs_object_count: 12, config_dvs_last_warning: warning, config_dvs_last_warning_at: success,
+      }))!)
+      expect(section.getByText('最後の成功')).toHaveTextContent(formatIsoInTimeZone(success, 'UTC'))
+      expect(section.getByText('分散スイッチと分散ポートグループ 12 件')).toBeInTheDocument()
+      expect(section.getByText(warning)).toBeInTheDocument()
+      expect(section.queryByText(/無効|失敗|見えない/)).not.toBeInTheDocument()
+    })
+
+    it('dvs_enabled の無い古い応答では出さない', async () => {
+      expect(await renderDvs({})).toBeNull()
+    })
+  })
+
   it('state_enabled の無い古い応答では状態の読み取りを出さない', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/inventory/status'
       ? jsonResponse({ ...inventory, vcenters: [] })

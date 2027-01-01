@@ -169,6 +169,7 @@
 }
 
 .vcenter-config-status,
+.vcenter-dvs-status,
 .vcenter-state-status,
 .vcenter-pnic-status,
 .vcenter-storage-status {

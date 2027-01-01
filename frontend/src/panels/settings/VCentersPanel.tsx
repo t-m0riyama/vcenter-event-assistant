@@ -612,6 +612,15 @@ export function VCentersPanel({ onError, active = true }: { onError: (e: string 
                           timeZone={timeZone}
                         />
                       )}
+                      {inventory && inventory !== 'error' && inventory.dvs_enabled !== undefined && (
+                        <DvsReadStatus
+                          status={inventoryById.get(v.id)}
+                          collectionEnabled={inventory.dvs_enabled}
+                          configEnabled={inventory.config_enabled}
+                          connectionEnabled={v.is_enabled}
+                          timeZone={timeZone}
+                        />
+                      )}
                       {inventory && inventory !== 'error' && inventory.state_enabled !== undefined && (
                         <StateReadStatus
                           status={inventoryById.get(v.id)}
@@ -747,6 +756,8 @@ function ConnectionTestStatus({ result }: { result: ConnectionTestResult | undef
   )
 }
 
+const CONFIG_FLAGS = 'スケジューラ、関係の収集、または構成の読み取り'
+
 function ConfigReadStatus({ status, collectionEnabled, connectionEnabled, timeZone }: {
   status?: InventoryVCenterStatus
   collectionEnabled: boolean
@@ -758,7 +769,7 @@ function ConfigReadStatus({ status, collectionEnabled, connectionEnabled, timeZo
     <ReadStatus
       label="構成の読み取り"
       className="vcenter-config-status"
-      flagsLabel="スケジューラ、関係の収集、または構成の読み取り"
+      flagsLabel={CONFIG_FLAGS}
       status={status}
       record={{
         success: status?.config_last_success_at ?? null,
@@ -771,6 +782,42 @@ function ConfigReadStatus({ status, collectionEnabled, connectionEnabled, timeZo
       connectionEnabled={connectionEnabled}
       timeZone={timeZone}
       extra={deferred != null ? <div>読み残した VM {deferred} 台</div> : null}
+    />
+  )
+}
+
+/**
+ * 分散スイッチと分散ポートグループの構成の読み取り（Issue #567。既定で無効）。成否は構成の読み取りと別に記録する。
+ * 読む対象が無い vCenter では読まないので、「未収集」と区別する。
+ */
+function DvsReadStatus({ status, collectionEnabled, configEnabled, connectionEnabled, timeZone }: {
+  status?: InventoryVCenterStatus
+  collectionEnabled: boolean
+  configEnabled: boolean
+  connectionEnabled: boolean
+  timeZone: string
+}) {
+  const count = status?.config_dvs_object_count
+  return (
+    <ReadStatus
+      label="分散スイッチの読み取り"
+      className="vcenter-dvs-status"
+      flagsLabel={CONFIG_FLAGS}
+      disabledSetting={configEnabled ? 'INVENTORY_CONFIG_DVS_ENABLED' : undefined}
+      briefWhenDisabled
+      skippedReason={status?.config_dvs_has_targets === false ? '分散ポートグループが見えないため、読み取っていません' : undefined}
+      status={status}
+      record={{
+        success: status?.config_dvs_last_success_at ?? null,
+        failure: status?.config_dvs_last_failure_at ?? null,
+        error: status?.config_dvs_last_error ?? null,
+        warning: status?.config_dvs_last_warning ?? null,
+        warningAt: status?.config_dvs_last_warning_at ?? null,
+      }}
+      collectionEnabled={collectionEnabled}
+      connectionEnabled={connectionEnabled}
+      timeZone={timeZone}
+      extra={count != null ? <div>分散スイッチと分散ポートグループ {count} 件</div> : null}
     />
   )
 }
@@ -927,9 +974,9 @@ function SettingName({ name }: { name: string }) {
   return name.split(/(?<=_)/).map((part, i) => <Fragment key={part}>{i > 0 && <wbr />}{part}</Fragment>)
 }
 
-/** 関係の収集の下に並べる読み取り（構成・状態・物理 NIC）の最後の成功・失敗・警告。 */
+/** 関係の収集の下に並べる読み取り（構成・分散スイッチ・状態・物理 NIC）の最後の成功・失敗・警告。 */
 function ReadStatus({
-  label, className, flagsLabel, status, record, collectionEnabled, connectionEnabled, timeZone, extra, disabledSetting, briefWhenDisabled = false,
+  label, className, flagsLabel, status, record, collectionEnabled, connectionEnabled, timeZone, extra, disabledSetting, briefWhenDisabled = false, skippedReason,
 }: {
   label: string
   className: string
@@ -950,6 +997,8 @@ function ReadStatus({
   disabledSetting?: string
   /** 無効で一度も読めていなければ「最後の成功 未収集」を省く（既定で無効の読み取りで、一覧の行を高くしない） */
   briefWhenDisabled?: boolean
+  /** 有効でも読んでいない理由（読む対象が無い）。あれば、失敗中と「最後の成功 未収集」の代わりに出す */
+  skippedReason?: string
 }) {
   const { success, failure, error, warning, warningAt } = record
   const enabled = status?.is_enabled ?? connectionEnabled
@@ -963,8 +1012,9 @@ function ReadStatus({
     <div className={`vcenter-inventory-status ${className}`} role="group" aria-label={label}>
       <strong>{label}</strong>
       {disabledReason && <div>無効（{disabledReason}）</div>}
-      {!disabledReason && failureState === 'current' && <CurrentCollectionFailure />}
-      {(success || !disabledReason || !briefWhenDisabled) && <div>最後の成功 {success ? showTime(success) : '未収集'}</div>}
+      {!disabledReason && skippedReason && <div>{skippedReason}</div>}
+      {!disabledReason && !skippedReason && failureState === 'current' && <CurrentCollectionFailure />}
+      {(success || (disabledReason ? !briefWhenDisabled : !skippedReason)) && <div>最後の成功 {success ? showTime(success) : '未収集'}</div>}
       <CollectionFailure
         state={failureState}
         targetName={`${status?.vcenter_name ?? ''} の${label}`}
