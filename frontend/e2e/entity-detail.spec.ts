@@ -548,6 +548,7 @@ async function mockMetrics(page: Page) {
     metricDef('host.cpu.ready_pct', 'HostSystem'), metricDef('host.disk.max_latency_ms', 'HostSystem'),
     metricDef('vm.cpu.ready_pct', 'VirtualMachine'), metricDef('vm.mem.balloon_bytes', 'VirtualMachine'),
     metricDef('vm.disk.latency_ms', 'VirtualMachine'), metricDef('datastore.space.used_pct', 'Datastore'),
+    metricDef('datastore.latency.read_ms', 'Datastore'), metricDef('datastore.latency.write_ms', 'Datastore'),
   ] } }))
   await page.route('**/api/metrics?*', (route) => {
     const params = new URL(route.request().url()).searchParams
@@ -615,6 +616,33 @@ test('メトリクスの区画: VM は 3 つの指標を読み、平常の帯は
   await expect(section).toContainText('VM の値は、負荷の高いホストの上位の VM だけを記録します。')
   await expect.poll(() => metricRequests.length).toBe(4)
   expect(metricRequests.filter((u) => u.pathname === '/api/metrics/baseline')).toHaveLength(0)
+})
+
+test('メトリクスの区画: データストアは容量と読み書きの遅延を出し、遅延の記録が無いことを「遅延が無い」と読ませない（Issue #563）', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-09T06:00:00Z'))
+  await mockApis(page)
+  await mockMetrics(page)
+  await page.route(/\/api\/metrics\?.*metric_key=datastore\.latency\.write_ms/, (route) => route.fulfill({ json: { points: [], total: 0 } }))
+  await page.route('**/api/entities/summary?*', (route) => route.fulfill({ json: {
+    ...summary, target: { ...summary.target, moid: 'datastore-1', entity_type: 'Datastore', name: 'ds-01' },
+  } }))
+  const baselines: string[] = []
+  page.on('request', (request) => {
+    if (request.url().includes('/api/metrics/baseline')) baselines.push(request.url())
+  })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(`/#/entity/${VC}/datastore-1`)
+  const section = page.getByRole('region', { name: '主なメトリクス' })
+  await expect(section.getByRole('figure')).toHaveCount(3)
+  await expect(section.getByRole('figure', { name: '容量の使用率（%）' })).toContainText('最新 21 %')
+  const read = section.getByRole('figure', { name: '読み取りの遅延（ms）' })
+  await expect(read).toContainText('最新 21 ms')
+  await expect(read).toContainText('このデータストアを使う全ホストの最大値です。平均ではありません。')
+  await expect(section.getByRole('figure', { name: '書き込みの遅延（ms）' }))
+    .toContainText('この期間は記録がありません（遅延が無いという意味ではありません。')
+  await expect(section.locator('.recharts-surface')).toHaveCount(2)
+  expect(baselines).toHaveLength(0)
+  expect(await section.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
 })
 
 test('関係とインシデントの区画: 関係する対象から別の対象の詳細へ移れ、紐付いたインシデントと見出しの件数が合う（初回の要求はホストで 22 本）', async ({ page }) => {

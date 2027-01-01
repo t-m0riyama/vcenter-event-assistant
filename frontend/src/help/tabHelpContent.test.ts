@@ -69,6 +69,12 @@ describe('tabHelpContent', () => {
     expect(summary).toContain('追加のコマンドが読み取り専用かどうかは本体では確かめません。')
   })
 
+  it('対象の詳細のヘルプで、データストアの遅延の読み方と、記録が無いことの意味を説明する（Issue #563）', () => {
+    const entry = Object.values(MAIN_TAB_HELP).find(({ summary }) => summary.startsWith('【対象の詳細】'))!
+    expect(entry.summary).toContain('そのデータストアを使う全ホストの最大値で、平均ではありません。')
+    expect(entry.summary).toContain('遅延が無いという意味ではありません')
+  })
+
   it('アラート設定のヘルプで障害パターンのルールと通知のまとめ方を説明する', () => {
     const { summary } = resolveTabHelp('settings', 'alerts')
     expect(summary).toContain('障害パターン')

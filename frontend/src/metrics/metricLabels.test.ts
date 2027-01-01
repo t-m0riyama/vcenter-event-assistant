@@ -4,6 +4,8 @@ import { groupMetricKeys, metricName, metricOptionLabel } from './metricLabels'
 
 /** バックエンドの組み込みのコレクタが保存する全キー（collectors/ と plugins/builtin.py）。 */
 const COLLECTED_KEYS = [
+  'datastore.latency.read_ms',
+  'datastore.latency.write_ms',
   'datastore.space.used_bytes',
   'datastore.space.used_pct',
   'host.cpu.ready_pct',
@@ -48,6 +50,11 @@ describe('metricOptionLabel', () => {
       .toEqual(['CPU Ready', 'Co-Stop', 'バルーン', 'スワップ', 'ディスク遅延'])
   })
 
+  it('データストアの遅延は、ミリ秒の単位と読み書きの名前で出す（Issue #563）', () => {
+    expect(metricOptionLabel('datastore.latency.read_ms')).toBe('読み取りの遅延（ms）— datastore.latency.read_ms')
+    expect(metricOptionLabel('datastore.latency.write_ms')).toBe('書き込みの遅延（ms）— datastore.latency.write_ms')
+  })
+
   it('対応のないキーは内部の名前のまま', () => {
     expect(metricName('plugin.foo.bar')).toBeUndefined()
     expect(metricOptionLabel('plugin.foo.bar')).toBe('plugin.foo.bar')
@@ -79,6 +86,12 @@ describe('groupMetricKeys', () => {
     ])
     expect(groupMetricKeys(['vm.disk.latency_ms', 'vm.cpu.ready_pct'])).toEqual([
       { label: 'VM', keys: ['vm.cpu.ready_pct', 'vm.disk.latency_ms'] },
+    ])
+  })
+
+  it('データストアの区切りは、容量、遅延の順に並べる', () => {
+    expect(groupMetricKeys(COLLECTED_KEYS).find((g) => g.label === 'データストア')?.keys).toEqual([
+      'datastore.space.used_pct', 'datastore.space.used_bytes', 'datastore.latency.read_ms', 'datastore.latency.write_ms',
     ])
   })
 

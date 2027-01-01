@@ -30,6 +30,12 @@ export type MetricDefault = {
 
 const NO_DATA = 'この期間は記録がありません。'
 const VM_NO_DATA = 'この期間は記録がありません（負荷の高いホストの上位の VM だけを記録します）。'
+/**
+ * データストアの遅延の、値が無い期間の文（Issue #563）。無い理由（対応が取れない・記録を止めている・ホストを読めなかったなど）は
+ * 画面からは分からないので、1 つに決めず、「遅延が無い」と読ませない。
+ */
+const DATASTORE_LATENCY_NO_DATA = 'この期間は記録がありません（遅延が無いという意味ではありません。性能値とデータストアの対応が取れないときや、記録を止めているときなども、値が出ません）。'
+const DATASTORE_LATENCY_NOTE = '収集の幅の中の、このデータストアを使う全ホストの最大値です。平均ではありません。'
 
 /** 名前と単位は ``metricLabels`` の正本から引く（グラフのタブ・タイムラインと同じ名前にする。区画で手書きしない）。 */
 function labelled(key: string, rest: Omit<MetricDefault, 'key' | 'title' | 'name' | 'unit'>): MetricDefault {
@@ -53,6 +59,8 @@ export const ENTITY_METRIC_DEFAULTS: Readonly<Record<MetricKind, readonly Metric
   ],
   datastore: [
     labelled('datastore.space.used_pct', { band: false, empty: NO_DATA }),
+    labelled('datastore.latency.read_ms', { band: false, empty: DATASTORE_LATENCY_NO_DATA, note: DATASTORE_LATENCY_NOTE }),
+    labelled('datastore.latency.write_ms', { band: false, empty: DATASTORE_LATENCY_NO_DATA, note: DATASTORE_LATENCY_NOTE }),
   ],
 }
 

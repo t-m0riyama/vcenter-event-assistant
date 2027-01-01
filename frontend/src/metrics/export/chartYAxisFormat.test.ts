@@ -140,6 +140,15 @@ describe('formatChartYAxisTick bitrate metrics', () => {
   })
 })
 
+describe('データストアの遅延（_ms）', () => {
+  it.each(['datastore.latency.read_ms', 'datastore.latency.write_ms'])('値をバイトやビットレートに換算しない: %s', (key) => {
+    expect(getMetricStorageScale(key)).toBe(null)
+    expect(getMetricBitrateScale(key)).toBe(null)
+    expect(formatChartYAxisTick(1500, 'metric', key)).toBe('1,500')
+    expect(formatChartTooltipNumber(12.34, { metricKey: key })).toBe('12.34')
+  })
+})
+
 describe('formatChartTooltipNumber', () => {
   it('uses storage format for byte metrics and plain for evCount', () => {
     expect(formatChartTooltipNumber(2048, { metricKey: 'datastore.space.used_bytes' })).toMatch(
