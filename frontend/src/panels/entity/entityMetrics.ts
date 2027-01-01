@@ -29,7 +29,9 @@ export type MetricDefault = {
 }
 
 const NO_DATA = 'この期間は記録がありません。'
-const VM_NO_DATA = 'この期間は記録がありません（負荷の高いホストの上位の VM だけを記録します）。'
+// 画面はコレクタの設定を知らない。VM の値が無い理由は設定と VM の状態で変わるので、言い切らない（Issue #563）。
+// 上位の VM だけの記録（既定）では、値が 0 の指標は行を残さない
+const VM_NO_DATA = 'この期間は記録がありません（値が 0、記録の対象外、収集の失敗などが考えられます）。'
 /**
  * データストアの遅延の、値が無い期間の文（Issue #563）。無い理由（対応が取れない・記録を止めている・ホストを読めなかったなど）は
  * 画面からは分からないので、1 つに決めず、「遅延が無い」と読ませない。記録できない場合の一覧は利用者ガイド（entity-detail.md）に書く。
@@ -71,7 +73,8 @@ export const CATALOG_ENTITY_TYPES: Readonly<Record<MetricKind, string>> = {
   datastore: 'Datastore',
 }
 
-export const VM_METRICS_NOTE = 'VM の値は、負荷の高いホストの上位の VM だけを記録します。VM の CPU・メモリの使用率は収集していません。'
+/** 設定（``vm_metrics_enabled``）で常時記録する環境でも誤りにならないよう、「既定では」と書く（Issue #563）。 */
+export const VM_METRICS_NOTE = 'VM の値は、既定では、負荷の高いホストの上位の VM だけを記録します。VM の CPU・メモリの使用率は収集していません。'
 export const NO_METRICS_IN_CATALOG = 'この種類の主な指標は、収集の定義にありません。'
 
 /** 性能の間隔が分からないとき（設定を読む前）に仮定する間隔。下限（60 秒）にして、点を取りこぼさない。 */
