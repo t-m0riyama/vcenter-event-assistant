@@ -10,6 +10,7 @@ import {
   pickMetricKeyAfterFetch,
 } from '../metrics/fetchMetricKeys'
 import {
+  isSeriesResponseTruncated,
   normalizeMetricSeriesResponse,
   type MetricPoint,
 } from '../metrics/normalizeMetricSeriesResponse'
@@ -55,10 +56,13 @@ export function useMetricDataFetch(options: UseMetricDataFetchOptions) {
     ranged: boolean
     points: MetricPoint[]
     total: number | null
+    /** 点の上限で一部の点が欠けているか。 */
+    truncated: boolean
   } | null>(null)
   const currentSeries = series?.entityScope === entityScope ? series : null
   const points = currentSeries?.points ?? EMPTY_POINTS
   const metricTotal = currentSeries?.total ?? null
+  const pointsTruncated = currentSeries?.truncated ?? false
   const pointsLoadedFor = currentSeries
     ? { vcenterId: currentSeries.vcenterId, metricKey: currentSeries.metricKey, ranged: currentSeries.ranged }
     : null
@@ -138,7 +142,7 @@ export function useMetricDataFetch(options: UseMetricDataFetchOptions) {
         const normalized = normalizeMetricSeriesResponse(data)
         setSeries({
           entityScope, vcenterId, metricKey: key, ranged: graphRange.mode === 'range',
-          points: normalized.points, total: normalized.total,
+          points: normalized.points, total: normalized.total, truncated: isSeriesResponseTruncated(data, normalized.total),
         })
         return true
       } catch (e) {
@@ -210,6 +214,7 @@ export function useMetricDataFetch(options: UseMetricDataFetchOptions) {
     metricKeys,
     points,
     metricTotal,
+    pointsTruncated,
     pointsLoadedFor,
     loading,
     eventRateBuckets,

@@ -105,6 +105,7 @@ export function useMetricsPanelController(
     metricKeys,
     points,
     metricTotal,
+    pointsTruncated,
     pointsLoadedFor,
     loading,
     eventRateBuckets,
@@ -130,8 +131,6 @@ export function useMetricsPanelController(
    */
   /** 表示している点が、今の vCenter と指標で読み込んだものか（替えた直後と、替えた先の取得の失敗のあとは偽）。 */
   const loadedForCurrent = pointsLoadedFor?.vcenterId === vcenterId && pointsLoadedFor.metricKey === metricKey
-  /** 点の上限で、条件に合う点の一部が欠けているか。 */
-  const pointsTruncated = metricTotal !== null && metricTotal > points.length
   /**
    * 点が欠けたことの知らせ（Issue #563）。今の vCenter・指標で読み込んだ点のときだけ出す。再読み込みの間も、点が
    * 残っている間は出したままにする（消して出し直すとグラフの位置が動く）。期間の有無は取得したときのもので決める
@@ -275,7 +274,7 @@ export function useMetricsPanelController(
   /**
    * 対象の候補（Issue #548）。対象で絞っていないときに、今の vCenter・指標で読み込んだ点から作る（点が 0 件なら
    * 候補も空にする）。絞っている間は前の候補を残す（ほかの対象へ切り替えられるように）。vCenter と対象の種類が
-   * 同じ間だけ使う。点が表示の上限で切れていれば（条件一致の件数が点の数より多い）、候補は一部だと示す。
+   * 同じ間だけ使う。点が表示の上限で切れていれば（`pointsTruncated`）、候補は一部だと示す。
    */
   const targetKind = metricTargetKind(metricKey)
   const freshCandidates = useMemo(

@@ -297,6 +297,19 @@ describe('点が欠けたことの知らせ（Issue #563）', () => {
     await waitFor(() => expect(hook.result.current.truncationNotice).toBe(`${NEWER}期間を短くしてください。`))
   })
 
+  it('読めない点を除いて点が減っただけなら、点が多いとは知らせない', async () => {
+    const answer = vi.mocked(apiGet).getMockImplementation()!
+    vi.mocked(apiGet).mockImplementation(async (path) => {
+      const data = await answer(path)
+      if (!path.startsWith('/api/metrics?')) return data
+      const { points, total } = data as ReturnType<typeof seriesFor>
+      return { points: points.map((p, i) => (i === 0 ? { ...p, value: null } : p)), total }
+    })
+    const hook = await ready()
+    await waitFor(() => expect(hook.result.current.points.length).toBe(hook.result.current.metricTotal! - 1))
+    expect(hook.result.current.truncationNotice).toBeNull()
+  })
+
   it('データストアの指標では、対象を絞ることを勧めない', async () => {
     extraTotal = 1
     const hook = await ready({ metric: DS_METRIC })
