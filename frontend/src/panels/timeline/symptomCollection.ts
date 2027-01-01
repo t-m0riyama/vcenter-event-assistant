@@ -115,7 +115,7 @@ export function collectionNotes(facts: CollectionFacts, scope: CollectionScope):
     notes.push(`${collector ? collectorLabel(collector) : collectorId}の収集が、期間の中で途切れています（${vcenterName}）。`)
   }
   if (facts.spansTotal > facts.spans.length) notes.push('収集の記録が多いため、収集の途切れは一部の記録だけで確かめました。')
-  // 事実として常に添える（builtin.vcenter.host_top_vms の説明: 高負荷のホストでは負荷の大きい VM を記録する）
-  if (scope.symptomId === 'vm-slow') notes.push('VM の指標は、高負荷のホストで負荷の大きい VM だけを記録します。')
+  // 事実として常に添える。画面は builtin.vcenter.host_top_vms の設定（vm_metrics_enabled）を知らないので、既定の範囲として書く
+  if (scope.symptomId === 'vm-slow') notes.push('VM の指標は、既定では、負荷の高いホストの上位の VM だけを記録します。')
   return notes
 }

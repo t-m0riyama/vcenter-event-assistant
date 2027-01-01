@@ -82,7 +82,7 @@ export const SYMPTOMS: readonly Symptom[] = [
     clueTab: 'comparison',
     none: { checks: [COMPARISON, METRIC_LIST, check('負荷の高い VM の区画は、ホストで絞ると出ます', null)], metricKeys: HOST_LOAD },
     byKind: {
-      // VM の指標は、高負荷のホストの上位の VM だけを記録する（builtin.vcenter.host_top_vms）
+      // VM の指標は、既定では高負荷のホストの上位の VM だけを記録する（builtin.vcenter.host_top_vms。vm_metrics_enabled で常時の記録にできる）
       VirtualMachine: {
         checks: [COMPARISON, METRIC_LIST, check('負荷の高い VM の区画は、VM が載っているホストで絞ると出ます', null)],
         metricKeys: ['vm.cpu.ready_pct', 'vm.mem.balloon_bytes', 'vm.disk.latency_ms'],

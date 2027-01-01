@@ -90,7 +90,7 @@ describe('収集していないデータの注記（Issue #554）', () => {
       catalog: [{ key: 'vm.cpu.ready_pct', collector_id: 'builtin.vcenter.host_quickstats' }],
     }
     expect(collectionNotes(facts, { ...scope, symptomId: 'vm-slow', metricKeys: ['vm.cpu.ready_pct'] })).toEqual([
-      'VM の指標は、高負荷のホストで負荷の大きい VM だけを記録します。',
+      'VM の指標は、既定では、負荷の高いホストの上位の VM だけを記録します。',
     ])
   })
 })

@@ -599,6 +599,7 @@ test('メトリクスの区画: ホストは 4 つの指標と平常の帯を同
 })
 
 test('メトリクスの区画: VM は 3 つの指標を読み、平常の帯は読まない（初回の要求は 4 本）', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-09T06:00:00Z'))
   await mockApis(page)
   await mockMetrics(page)
   await page.route('**/api/entities/summary?*', (route) => route.fulfill({ json: {
@@ -612,7 +613,7 @@ test('メトリクスの区画: VM は 3 つの指標を読み、平常の帯は
   await page.goto(`/#/entity/${VC}/vm-1`)
   const section = page.getByRole('region', { name: '主なメトリクス' })
   await expect(section.getByRole('figure')).toHaveCount(3)
-  await expect(section).toContainText('VM の値は、負荷の高いホストの上位の VM だけを記録します。')
+  await expect(section).toContainText('VM の値は、既定では、負荷の高いホストの上位の VM だけを記録します。')
   await expect.poll(() => metricRequests.length).toBe(4)
   expect(metricRequests.filter((u) => u.pathname === '/api/metrics/baseline')).toHaveLength(0)
 })

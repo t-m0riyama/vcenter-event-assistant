@@ -119,7 +119,7 @@ it('reads three VM metrics without bands (4 requests) and one datastore metric w
   expect(calls('/api/metrics?').map((p) => query(p).metric_key)).toEqual(['vm.cpu.ready_pct', 'vm.mem.balloon_bytes', 'vm.disk.latency_ms'])
   expect(calls('/api/metrics/baseline')).toHaveLength(0)
   expect(paths()).toHaveLength(4)
-  expect(screen.getByText(/負荷の高いホストの上位の VM だけを記録します/)).toBeInTheDocument()
+  expect(screen.getByText('VM の値は、既定では、負荷の高いホストの上位の VM だけを記録します。VM の CPU・メモリの使用率は収集していません。')).toBeInTheDocument()
   vm.unmount()
 
   vi.mocked(apiGet).mockClear()
@@ -158,7 +158,7 @@ it('shows the latest value, explains the disk latency and does not draw missing 
 it.each([
   ['host', 'host-10', 'CPU 使用率（%）', 'この期間は記録がありません。'],
   ['host', 'host-10', 'CPU Ready（%）', 'この期間は記録がありません（電源の入った VM が無いホストでは記録しません）。'],
-  ['vm', 'vm-1', 'CPU Ready（%）', 'この期間は記録がありません（負荷の高いホストの上位の VM だけを記録します）。'],
+  ['vm', 'vm-1', 'CPU Ready（%）', 'この期間は記録がありません（記録の対象にならなかったか、収集できなかった可能性があります）。'],
 ] as const)('shows a no-data state for %s %s', async (kind, moid, name, text) => {
   route({ metrics: () => ({ points: [], total: 0 }) })
   renderSection({ kind, moid })
