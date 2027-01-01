@@ -285,6 +285,23 @@ def _vm_targets(vm_properties: dict[vim.VirtualMachine, _Properties], limit: int
     return _Targets(by_host, len(eligible), unknown)
 
 
+def _is_readable_host(props: _Properties) -> bool:
+    return props.get("runtime.connectionState") == "connected" and all(
+        props.get(path) is not None for path in _HOST_PROPERTIES
+    )
+
+
+def _counter_ids(perf: vim.PerformanceManager) -> dict[tuple[str, str, str], int]:
+    return {(c.groupInfo.key, c.nameInfo.key, c.rollupType): c.key for c in perf.perfCounter}
+
+
+def _host_counter_specs(counter_ids: Mapping[tuple[str, str, str], int]) -> _CounterSpecs:
+    return {
+        counter_ids[counter]: (key, instance)
+        for key, counter, instance in _HOST_COUNTERS if counter in counter_ids
+    }
+
+
 def _request_perf(
     perf: vim.PerformanceManager,
     entities: list[vim.ManagedEntity],
@@ -559,13 +576,8 @@ def sample_host_top_vms(
         return Reading((), limited)
     by_host = _vms_by_host(vm_properties)
     perf = content.perfManager
-    counter_ids = {
-        (c.groupInfo.key, c.nameInfo.key, c.rollupType): c.key for c in perf.perfCounter
-    }
-    host_counters = {
-        counter_ids[counter]: (key, instance)
-        for key, counter, instance in _HOST_COUNTERS if counter in counter_ids
-    }
+    counter_ids = _counter_ids(perf)
+    host_counters = _host_counter_specs(counter_ids)
     vm_counters = {
         counter_ids[counter]: (key, instance)
         for key, counter, instance in _VM_COUNTERS if counter in counter_ids
@@ -581,10 +593,7 @@ def sample_host_top_vms(
     vm_hosts: list[_HostVms] = []
     for host, props in hosts.items():
         moid = host._moId
-        if (
-            props.get("runtime.connectionState") != "connected"
-            or any(props.get(path) is None for path in _HOST_PROPERTIES)
-        ):
+        if not _is_readable_host(props):
             continue
         vms = by_host.get(moid, [])
         cpu_pct = host_cpu_usage_pct(
