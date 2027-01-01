@@ -13,6 +13,7 @@ import asyncio
 import logging
 import sys
 from collections import Counter
+from collections.abc import Callable
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 
@@ -42,17 +43,27 @@ _SEPARATORS = frozenset("-_.:/%+ ")
 _KINDS = {
     kind.casefold(): kind for kind in ("VMFS", "NFS", "NFS41", "vSAN", "vVol", "VFFS", "CIFS", "PMEM")
 }
-_PATHS = ("summary.type", "summary.url", "info.url")
+_SHAPE_CHARS = 100
+_DIRECTIONS = tuple(zip(("read", "write"), (key for key, _ in datastore_latency.COUNTERS), strict=True))
 
 
 class _Stopped(Exception):
-    """時間切れ・接続の失敗・ログインの切れ。残りの読み取りを送らない。"""
+    """続けられない失敗。残りの性能値とデータストアの読み取りを送らない（ログインの確認とログアウトは送る）。"""
+
+
+def _stage[T](name: str, read: Callable[[], T]) -> T:
+    try:
+        return read()
+    except Exception as exc:
+        raise _Stopped(f"{type(exc).__name__} stage={name}") from None
 
 
 def _shape(text: str) -> str:
     shape = "".join("x" if char.isalnum() else char if char in _SEPARATORS else "?" for char in text)
     letters = "lower" if text.islower() else "upper" if text.isupper() else (
         "mixed" if any(char.isalpha() for char in text) else "none")
+    if len(shape) > _SHAPE_CHARS:
+        shape = shape[:_SHAPE_CHARS] + "…"
     return f'"{shape}" length={len(text)} letters={letters}'
 
 
@@ -62,8 +73,17 @@ class _Perf:
     def __init__(self, perf: Any) -> None:
         self._perf = perf
         self.errors: Counter[str] = Counter()
+        # 間隔の問い合わせの失敗。本体は既定の 20 秒で続けるので、読めなかったホストには数えない。
+        self.interval_errors: Counter[str] = Counter()
         self.slowest = 0.0
         self.fatal: str | None = None
+
+    def QueryPerfProviderSummary(self, host: Any) -> Any:
+        try:
+            return self._perf.QueryPerfProviderSummary(host)
+        except Exception as exc:
+            self.interval_errors[type(exc).__name__] += 1
+            raise
 
     def QueryPerf(self, *, querySpec: Any) -> Any:
         started = monotonic()
@@ -83,15 +103,17 @@ class _HostValues:
 
     def __init__(self, content: Any) -> None:
         started = monotonic()
-        hosts, _ = vm_perf._read_properties(content)
+        hosts, _ = _stage("host_properties", lambda: vm_perf._read_properties(content))
         self.visible, self.queried = len(hosts), 0
+        # 本体が読まないホスト。切断中と、接続中だが属性を読めない（権限など）を分ける。
+        self.disconnected = self.unreadable = 0
         self.latencies: datastore_latency.Latencies = {}
         # (指標のキー, インスタンス) から、サンプルが 1 点でも返ったかへの対応。
         self.seen: dict[tuple[str, str], bool] = {}
         self.series: Counter[str] = Counter()
         self.aggregates: Counter[str] = Counter()
         manager = content.perfManager
-        counter_ids = vm_perf._counter_ids(manager)
+        counter_ids = _stage("perf_counters", lambda: vm_perf._counter_ids(manager))
         requested = vm_perf._host_counter_specs(counter_ids)
         self.counters = {
             counter_ids[counter]: key for key, counter in datastore_latency.COUNTERS if counter in counter_ids
@@ -99,10 +121,15 @@ class _HostValues:
         self.perf = _Perf(manager)
         window = vm_perf._Options.from_config({}).window_seconds
         for host, props in hosts.items():
-            if not vm_perf._is_readable_host(props) or self.perf.fatal:
+            if not vm_perf._is_readable_host(props):
+                unreadable = props.get("runtime.connectionState") in (None, "connected")
+                self.unreadable += unreadable
+                self.disconnected += not unreadable
+                continue
+            if self.perf.fatal:
                 continue
             self.queried += 1
-            interval = realtime_interval_id(manager, host)
+            interval = realtime_interval_id(self.perf, host)  # type: ignore[arg-type]
             for result in vm_perf._query_perf(
                 self.perf, [host], requested, interval, window, host_moid=host._moId  # type: ignore[arg-type]
             ):
@@ -126,10 +153,11 @@ class _HostValues:
         return {instance for _, instance in self.seen}
 
     def lines(self) -> list[str]:
-        failed = self.perf.errors.total()
+        perf = self.perf
         lines = [
-            f"[8-1] hosts visible={self.visible} queried={self.queried} failed={failed}"
-            f" errors={lib.fault_names(self.perf.errors)}"
+            f"[8-1] hosts visible={self.visible} queried={self.queried} disconnected={self.disconnected}"
+            f" unreadable={self.unreadable} failed={perf.errors.total()} errors={lib.fault_names(perf.errors)}"
+            f" interval_failed={perf.interval_errors.total()} interval_errors={lib.fault_names(perf.interval_errors)}"
             f" seconds={self.seconds:.3f} query_seconds_max={self.perf.slowest:.3f}"
         ]
         for key, (_, name, _) in datastore_latency.COUNTERS:
@@ -143,11 +171,11 @@ class _HostValues:
                 f" zero={sum(value == 0 for value in values)}"
                 f" only_minus_one={sum(without)} no_sample={len(without) - sum(without)}"
             )
-        return lines
+        return [*lines, *lib.counted("[8-1] instance_shape", lambda: map(_shape, self.instances))]
 
 
-def _read_path(content: Any, path: str) -> dict[str, Any] | None:
-    """1 つのパスだけを読む。拒まれても、ほかのパスの結果は残る。"""
+def _read_path(content: Any, path: str) -> tuple[dict[str, Any] | None, str | None]:
+    """1 つのパスだけを読み、値と、続きの要求を送れない失敗の型の名前を返す。拒まれても、ほかのパスの結果は残る。"""
     copy, recorder = lib.recording(content)
     read = lib.limited_read(
         content, _LIMIT, lambda deadline: read_overview(copy, {vim.Datastore: (path,)}, deadline=deadline)[0]
@@ -158,9 +186,7 @@ def _read_path(content: Any, path: str) -> dict[str, Any] | None:
         values = {row.ref._moId: row.props[path] for row in read.value if row.props.get(path)}
         line += f" objects={len(read.value)} values={len(values)} faults={lib.fault_names(recorder.faults)}"
     lib.emit(f"{line} seconds={read.seconds:.3f}")
-    if read.fatal:
-        raise _Stopped(read.error)
-    return values
+    return values, read.error if read.fatal else None
 
 
 def _difference(instance: str, datastores: list[Any], info_identifiers: set[str]) -> str:
@@ -189,13 +215,15 @@ def _state(counts: Counter[str], unmatched: int) -> str:
     suspect = counts["ambiguous"] + counts["no_url"] + (counts["no_instance"] if unmatched else 0)
     if suspect:
         return "partial" if counts["matched"] else "no"
-    return "yes" if counts["matched"] else "no_value"
+    if not counts["read"] or not counts["write"]:
+        return "no_write" if counts["read"] else "no_read" if counts["write"] else "no_value"
+    return "yes"
 
 
 def _verdict(hosts: _HostValues, states: dict[str, str], unmatched: int, *, readable: bool) -> tuple[str, int]:
     """受け入れ条件 1 の判定と終了コード。種別かホストが 1 つも無いことは、失敗にしない。"""
     found = set(states.values())
-    if not readable or hosts.perf.errors:
+    if not readable or hosts.perf.errors or hosts.unreadable:
         return "failed（読めなかった分がある）", 1
     if not hosts.queried:
         return "unverified（接続中のホストが無い）", 0
@@ -203,8 +231,8 @@ def _verdict(hosts: _HostValues, states: dict[str, str], unmatched: int, *, read
         return "not_matched（対応の取れないデータストアがある）", 1
     if unmatched and "none" in found:
         return "not_matched（見えるデータストアと合わない値がある）", 1
-    if "no_value" in found:
-        return "no_value（値が返らず、対応を確かめられない）", 1
+    if found & {"no_value", "no_read", "no_write"}:
+        return "no_value（読み取りか書き込みの値が返らず、確かめられない）", 1
     if "none" in found:
         return "unverified（VMFS か NFS が 1 つも見えず、その分は確かめられていない）", 0
     return "ok", 0
@@ -215,13 +243,12 @@ def _probe(content: Any, login: tuple[str | None, str]) -> int:
     hosts = _HostValues(content)
     lib.emit(*hosts.lines())
     if hosts.perf.fatal:
-        raise _Stopped(hosts.perf.fatal)
+        raise _Stopped(f"{hosts.perf.fatal} stage=host_values")
     read = lib.timed_read(_LIMIT, lambda _deadline: datastore_latency.read_datastores(content, _LIMIT))
     count = "unread" if read.value is None else len(read.value)
-    lib.emit(
-        f"[8-3] datastore_read {read.status} objects={count} {read.timing}",
-        lib.session_line(content, login, _LIMIT, "8-3"),
-    )
+    lib.emit(f"[8-3] datastore_read {read.status} objects={count} {read.timing}")
+    session = lib.session_line(content, login, _LIMIT, "8-3")
+    lib.emit(session)
     datastores = read.value or []
     valued = datastore_latency.match_datastores(datastores, hosts.latencies)
     returned = datastore_latency.match_datastores(datastores, hosts.instances)
@@ -237,8 +264,10 @@ def _probe(content: Any, login: tuple[str | None, str]) -> int:
     # 読めなかったときは、どのインスタンスも「合わない」とは言えない。
     unmatched = [] if read.value is None else returned.unmatched
     if read.fatal:
-        raise _Stopped(read.error)
-    kinds, summary, info = (_read_path(content, path) for path in _PATHS)
+        raise _Stopped(f"{read.error} stage=datastores")
+    kinds, fatal = _read_path(content, "summary.type")
+    if fatal:
+        raise _Stopped(f"{fatal} stage=datastore_kinds")
 
     def status(found: Any) -> str:
         if not found.identifier:
@@ -254,25 +283,33 @@ def _probe(content: Any, login: tuple[str | None, str]) -> int:
 
     by_kind: dict[str, Counter[str]] = {}
     for found in datastores:
-        by_kind.setdefault(kind_of(found.moid), Counter())[status(found)] += 1
+        counts = by_kind.setdefault(kind_of(found.moid), Counter())
+        counts.update(["datastores", status(found)])
+        if found in valued.matched:
+            counts.update(name for name, key in _DIRECTIONS if key in hosts.latencies[found.identifier])
+    names = ("datastores", "matched", "ambiguous", "no_value", "no_instance", "no_url", "read", "write")
     for kind, counts in sorted(by_kind.items()):
-        lib.emit(f"[8-2] match type={kind} datastores={counts.total()} " + " ".join(
-            f"{name}={counts[name]}" for name in ("matched", "ambiguous", "no_value", "no_instance", "no_url")
-        ))
+        lib.emit(f"[8-2] match type={kind} " + " ".join(f"{name}={counts[name]}" for name in names))
     readable = read.value is not None and kinds is not None and "unread" not in by_kind
     states = {
         kind: _state(by_kind.get(kind, Counter()), len(unmatched)) if readable or kind in by_kind else "unread"
         for kind in ("VMFS", "NFS")
     }
     verdict, code = _verdict(hosts, states, len(unmatched), readable=readable)
+    if code == 0 and not session.endswith("=kept"):
+        verdict, code = "session_not_kept（接続を開き直した後に、同じログインが続いたことを確かめられない）", 1
     name, _, reason = verdict.partition("（")
     lib.emit(
         f"[3.3-2] verdict={name} vmfs={states['VMFS']} nfs={states['NFS']}"
-        f" unmatched_instances={'unread' if read.value is None else len(unmatched)} failed_hosts={hosts.perf.errors.total()}"
+        f" unmatched_instances={'unread' if read.value is None else len(unmatched)}"
+        f" failed_hosts={hosts.perf.errors.total()} unreadable_hosts={hosts.unreadable}"
         + (f"（{reason}" if reason else "")
     )
 
+    # ここから後は材料だけなので、どう失敗しても、判定と終了コードは変えない。
     lib.emit("== 内訳")
+    summary, fatal = _read_path(content, "summary.url")
+    info = _read_path(content, "info.url")[0] if fatal is None else None
     identify = datastore_latency._identifier
     everything = {found.moid for found in datastores}.union(kinds or (), summary or (), info or ())
     for kind in sorted(set(map(kind_of, everything))):
@@ -292,7 +329,6 @@ def _probe(content: Any, login: tuple[str | None, str]) -> int:
                 _shape(identify(values[moid])) for moid in moids if moid in values
             )))
     lib.emit(
-        *lib.counted("[8-1] instance_shape", lambda: map(_shape, hosts.instances)),
         *lib.counted("[8-1] unmatched_instance_shape", lambda: map(_shape, unmatched)),
         *lib.counted("[8-2] unmatched_instance", lambda: (
             "difference=" + _difference(item, datastores, {identify(url) for url in (info or {}).values()})
@@ -308,7 +344,10 @@ def probe_datastores(content: Any) -> int:
     try:
         code = _probe(content, login)
     except _Stopped as stopped:
-        lib.emit(f"== 中止 {stopped}。残りの読み取りを送らずに止めた")
+        lib.emit(f"== 中止 {stopped}。残りの性能値とデータストアの読み取りは送らない")
+        code = 1
+    except Exception as exc:
+        lib.emit(f"== 中止 {type(exc).__name__} stage=summary。集計を終えられなかった")
         code = 1
     # pyVim の Disconnect は例外を捨てるので、ログアウトが通るかはここで見る。
     logout = lib.limited_read(
