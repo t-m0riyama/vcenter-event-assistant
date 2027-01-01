@@ -700,6 +700,8 @@ _OBSERVATION = {
 }
 # 0 件や空の節を「なし」とだけ書かない（集めていない・観測していない場合と区別できないため）。
 _NO_RECORD = "記録がありません（集めていない場合を含みます）"
+# 原因の候補の VM は、値が 0 の記録を数えない（``services/top_vms.py``）。0 の記録はあるかもしれない。
+_NO_POSITIVE_RECORD = "0 より大きい値の記録がありません（集めていない場合を含みます）"
 
 
 def _missing_section(
@@ -775,7 +777,7 @@ def _top_vms_section(
         for peak in top_vms.host_peaks
     ] or [f"- ホストの最大値: {_NO_RECORD}"]
     if not top_vms.metrics:
-        lines.append(f"- VM の指標: {_NO_RECORD}")
+        lines.append(f"- VM の指標: {_NO_POSITIVE_RECORD}")
     for metric in top_vms.metrics:
         lines.extend(("", f"### {_code(metric.metric_key)}", ""))
         lines.extend(
@@ -783,7 +785,7 @@ def _top_vms_section(
             for vm in metric.vms
         )
         if not metric.vms:
-            lines.append(_NO_RECORD)
+            lines.append(_NO_POSITIVE_RECORD)
     return lines
 
 
