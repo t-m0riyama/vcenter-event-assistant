@@ -3,6 +3,7 @@ import { asArray } from '../utils/asArray'
 import {
   installMetricCatalog,
   mergeMetricKeyOptions,
+  pickDefaultMetricKey,
   type MetricCatalogDefinition,
 } from './knownMetricKeys'
 
@@ -22,8 +23,8 @@ export async function fetchMetricKeysForVcenter(vcenterId: string): Promise<stri
 }
 
 /**
- * 取得後も有効なら前回選択を維持し、なければ先頭（または空文字）。
+ * 取得後も有効なら前回選択を維持し、なければ最初の指標（`pickDefaultMetricKey`）にする。
  */
 export function pickMetricKeyAfterFetch(previous: string, keys: string[]): string {
-  return keys.includes(previous) ? previous : (keys[0] ?? '')
+  return keys.includes(previous) ? previous : pickDefaultMetricKey(keys)
 }

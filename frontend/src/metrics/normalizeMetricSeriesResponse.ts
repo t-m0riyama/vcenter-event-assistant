@@ -54,3 +54,12 @@ export function normalizeMetricSeriesResponse(data: unknown): MetricSeriesRespon
   const total = typeof totalRaw === 'number' && Number.isFinite(totalRaw) ? totalRaw : 0
   return { points, total }
 }
+
+/**
+ * 点の上限で、条件に合う点の一部が応答に入っていないか。正規化で除いた不正な点は、届いているので欠けに数えない
+ * （除いた後の点の数と件数を比べると、上限に達していなくても欠けたことになる）。
+ */
+export function isSeriesResponseTruncated(data: unknown, total: number): boolean {
+  const raw = data && typeof data === 'object' ? (data as Record<string, unknown>).points : null
+  return total > (Array.isArray(raw) ? raw.length : 0)
+}

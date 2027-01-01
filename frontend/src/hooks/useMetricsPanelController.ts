@@ -22,6 +22,8 @@ import {
   type MetricTargetKind,
   type MetricTargetOption,
 } from '../metrics/metricTarget'
+import { pickDefaultMetricKey } from '../metrics/knownMetricKeys'
+import { truncatedPointsNotice } from '../metrics/truncatedPointsNotice'
 import { asArray } from '../utils/asArray'
 import { useGraphRangeState } from './useGraphRangeState'
 import { resolveMetricsReplay, type MetricsReplayInput } from './metricsReplay'
@@ -103,6 +105,7 @@ export function useMetricsPanelController(
     metricKeys,
     points,
     metricTotal,
+    pointsTruncated,
     pointsLoadedFor,
     loading,
     eventRateBuckets,
@@ -128,6 +131,14 @@ export function useMetricsPanelController(
    */
   /** 表示している点が、今の vCenter と指標で読み込んだものか（替えた直後と、替えた先の取得の失敗のあとは偽）。 */
   const loadedForCurrent = pointsLoadedFor?.vcenterId === vcenterId && pointsLoadedFor.metricKey === metricKey
+  /**
+   * 点が欠けたことの知らせ（Issue #563）。今の vCenter・指標で読み込んだ点のときだけ出す。再読み込みの間も、点が
+   * 残っている間は出したままにする（消して出し直すとグラフの位置が動く）。期間の有無は取得したときのもので決める
+   * （期間を替えた先の取得に失敗すると、前の期間の点が残る）。
+   */
+  const truncationNotice = loadedForCurrent && pointsTruncated
+    ? truncatedPointsNotice({ ranged: pointsLoadedFor.ranged, metricKey, vcenterId, entityMoid })
+    : null
   const pickKey = JSON.stringify([vcenterId, metricKey, entityMoid])
   const [picked, setPicked] = useState<{ ms: number; key: string } | null>(null)
   const pickTime = useCallback((ms: number | null) => {
@@ -170,7 +181,7 @@ export function useMetricsPanelController(
       setChartResetKey((k) => k + 1)
     }
   } else if (!metricKey && metricKeys.length > 0) {
-    setMetricKey(metricKeys[0])
+    setMetricKey(pickDefaultMetricKey(metricKeys))
   }
 
   /** 「タイムラインの条件を使う」を押した回数。同じ条件でも系列を読み直すため、系列の取得の effect に混ぜる。 */
@@ -224,7 +235,7 @@ export function useMetricsPanelController(
     }
     if (condition.anchor) notCopied.push('起点')
     if (wasRolling) notes.push('期間を固定し、直近の自動の追従を止めました')
-    // vCenter が替わると、その vCenter の指標の一覧から選び直す（今の指標が無ければ先頭）ので、同じときだけ言う
+    // vCenter が替わると、その vCenter の指標の一覧から選び直す（今の指標が無ければ最初の指標）ので、同じときだけ言う
     if (sameVcenter && metricKey) notes.push('指標は今のまま')
     const result: TimelineCopyResult = { copied, notCopied, notes }
     if (sameVcenter || !copyTarget) {
@@ -263,17 +274,17 @@ export function useMetricsPanelController(
   /**
    * 対象の候補（Issue #548）。対象で絞っていないときに、今の vCenter・指標で読み込んだ点から作る（点が 0 件なら
    * 候補も空にする）。絞っている間は前の候補を残す（ほかの対象へ切り替えられるように）。vCenter と対象の種類が
-   * 同じ間だけ使う。点が表示の上限で切れていれば（条件一致の件数が点の数より多い）、候補は一部だと示す。
+   * 同じ間だけ使う。点が表示の上限で切れていれば（`pointsTruncated`）、候補は一部だと示す。
    */
   const targetKind = metricTargetKind(metricKey)
   const freshCandidates = useMemo(
     () => (vcenterId && targetKind && !entityMoid && loadedForCurrent
       ? {
           options: targetCandidatesFromPoints(points, { vcenterId, metricKey }) ?? [],
-          partial: metricTotal !== null && metricTotal > points.length,
+          partial: pointsTruncated,
         }
       : null),
-    [points, metricTotal, vcenterId, metricKey, targetKind, entityMoid, loadedForCurrent],
+    [points, pointsTruncated, vcenterId, metricKey, targetKind, entityMoid, loadedForCurrent],
   )
   const [candidates, setCandidates] = useState<{
     vcenterId: string
@@ -523,6 +534,7 @@ export function useMetricsPanelController(
     setMetricKey: changeMetricKey,
     points,
     metricTotal,
+    truncationNotice,
     loading,
     chartResetKey,
     setChartResetKey,

@@ -121,7 +121,7 @@ describe('MetricsToolbar の対象の欄（Issue #548）', () => {
     })
     const select = screen.getByRole('combobox', { name: '対象' })
     const options = within(select).getAllByRole('option') as HTMLOptionElement[]
-    expect(options.map((o) => o.textContent)).toEqual(['すべて', 'esx（host-1）', '候補は一部です（期間を短くすると増えます）'])
+    expect(options.map((o) => o.textContent)).toEqual(['すべて', 'esx（host-1）', '候補は一部です（期間を絞ると増えます）'])
     expect(options.at(-1)).toBeDisabled()
   })
 

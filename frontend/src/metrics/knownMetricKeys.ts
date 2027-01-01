@@ -43,6 +43,14 @@ export function metricSeriesMode(metricKey: string): 'entity' | 'single' {
   return ['host.', 'datastore.', 'vm.'].some((prefix) => key.startsWith(prefix)) ? 'entity' : 'single'
 }
 
+/** グラフで最初に選ぶ指標。並びでこれより前に来るキーが増えても変えない（Issue #563）。 */
+const DEFAULT_METRIC_KEY = 'datastore.space.used_bytes'
+
+/** 一覧から、グラフで最初に選ぶ指標を決める。既定の指標が無ければ先頭、一覧が空なら空文字。 */
+export function pickDefaultMetricKey(keys: readonly string[]): string {
+  return keys.includes(DEFAULT_METRIC_KEY) ? DEFAULT_METRIC_KEY : (keys[0] ?? '')
+}
+
 /**
  * Returns sorted unique keys: catalog plus anything already stored for the vCenter.
  */

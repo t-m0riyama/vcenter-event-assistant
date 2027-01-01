@@ -186,7 +186,7 @@ async def run_screenshot_e2e_seed_if_enabled() -> None:
         await _seed_timeline_demo(session, vc.id, now)
         _seed_top_vms(session, vc.id, now)
 
-        # グラフタブはキー一覧の先頭（`datastore.space.used_bytes`）が既定選択になるため、その系列を投入する。
+        # グラフタブで最初に選ばれる指標（`datastore.space.used_bytes`。frontend の `pickDefaultMetricKey`）なので、その系列を投入する。
         _doc_metric_key = "datastore.space.used_bytes"
         ds_moid, ds_name = SCREENSHOT_DATASTORE
         for i in range(32):

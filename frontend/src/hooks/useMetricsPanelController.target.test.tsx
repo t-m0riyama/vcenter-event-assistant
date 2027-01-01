@@ -69,7 +69,9 @@ beforeEach(() => {
 afterEach(() => localStorage.removeItem('vea.displayTimeZone'))
 
 async function ready({ vcenterId = VC, metric = HOST_METRIC }: { vcenterId?: string; metric?: string } = {}) {
-  const hook = renderHook(() => useMetricsPanelController(vi.fn(), 300), { wrapper })
+  // onError は外で 1 つだけ作る。描画のたびに作ると、取得に失敗したとき「失敗 → 再描画 → 再取得」が止まらない
+  const onError = vi.fn()
+  const hook = renderHook(() => useMetricsPanelController(onError, 300), { wrapper })
   await waitFor(() => expect(metricRequests().length).toBeGreaterThan(0))
   await waitFor(() => expect(hook.result.current.loading).toBe(false))
   if (vcenterId) {
@@ -279,5 +281,96 @@ describe('グラフで選んだ時刻（Issue #548）', () => {
     act(() => result.current.runMetricsAutoRefresh())
     await waitFor(() => expect(result.current.chartPeak).not.toBeNull())
     expect(result.current.pickedTimeMs).toBeNull()
+  })
+})
+
+describe('点が欠けたことの知らせ（Issue #563）', () => {
+  const NEWER = '点が多いため、新しい側を表示していません。'
+  const clearRange = { fromDate: '', fromTime: '', toDate: '', toTime: '' }
+
+  it('条件に合う点が取得した点と同じ数なら出さず、多いと出す。対象を絞ると文が変わる', async () => {
+    const hook = await ready()
+    expect(hook.result.current.truncationNotice).toBeNull()
+    extraTotal = 1
+    act(() => hook.result.current.reloadMetricsSeries())
+    await waitFor(() => expect(hook.result.current.truncationNotice)
+      .toBe(`${NEWER}期間を短くするか、対象を 1 つに絞ってください。`))
+    act(() => hook.result.current.selectTarget('host-1'))
+    await waitFor(() => expect(hook.result.current.truncationNotice).toBe(`${NEWER}期間を短くしてください。`))
+  })
+
+  it('読めない点を除いて点が減っただけなら、点が多いとは知らせない', async () => {
+    const answer = vi.mocked(apiGet).getMockImplementation()!
+    vi.mocked(apiGet).mockImplementation(async (path) => {
+      const data = await answer(path)
+      if (!path.startsWith('/api/metrics?')) return data
+      const { points, total } = data as ReturnType<typeof seriesFor>
+      return { points: points.map((p, i) => (i === 0 ? { ...p, value: null } : p)), total }
+    })
+    const hook = await ready()
+    await waitFor(() => expect(hook.result.current.points.length).toBe(hook.result.current.metricTotal! - 1))
+    expect(hook.result.current.truncationNotice).toBeNull()
+  })
+
+  it('データストアの指標では、対象を絞ることを勧めない', async () => {
+    extraTotal = 1
+    const hook = await ready({ metric: DS_METRIC })
+    await waitFor(() => expect(hook.result.current.truncationNotice).toBe(`${NEWER}期間を短くしてください。`))
+  })
+
+  it('再読み込みの間も、同じ条件の点が残っている間は出したままにする', async () => {
+    extraTotal = 1
+    const hook = await ready()
+    await waitFor(() => expect(hook.result.current.truncationNotice).not.toBeNull())
+    const answer = vi.mocked(apiGet).getMockImplementation()!
+    let respond = () => {}
+    const held = new Promise<void>((resolve) => { respond = resolve })
+    vi.mocked(apiGet).mockImplementation(async (path) => {
+      if (path.startsWith('/api/metrics?')) await held
+      return answer(path)
+    })
+    act(() => hook.result.current.reloadMetricsSeries())
+    await waitFor(() => expect(hook.result.current.loading).toBe(true))
+    expect(hook.result.current.truncationNotice).not.toBeNull()
+    respond()
+    await waitFor(() => expect(hook.result.current.loading).toBe(false))
+  })
+
+  it('期間を消すと、期間の指定を勧める文に変わる。取得に失敗して前の点が残ったら、前の点の文のままにする', async () => {
+    extraTotal = 1
+    const hook = await ready()
+    await waitFor(() => expect(hook.result.current.truncationNotice).toContain(NEWER))
+    const answer = vi.mocked(apiGet).getMockImplementation()!
+    vi.mocked(apiGet).mockImplementation(async (path) => {
+      if (path.startsWith('/api/metrics?')) throw new Error('failed')
+      return answer(path)
+    })
+    const before = metricRequests().length
+    act(() => hook.result.current.onGraphRangeFieldsChange(clearRange))
+    await waitFor(() => expect(metricRequests().length).toBeGreaterThan(before))
+    expect(lastParams().has('from')).toBe(false)
+    await waitFor(() => expect(hook.result.current.loading).toBe(false))
+    expect(hook.result.current.truncationNotice).toContain(NEWER)
+
+    vi.mocked(apiGet).mockImplementation(answer)
+    act(() => hook.result.current.reloadMetricsSeries())
+    await waitFor(() => expect(hook.result.current.truncationNotice)
+      .toBe('点が多いため、新しい側を表示していません。期間を指定してください。'))
+  })
+
+  it('指標を替えた先の取得に失敗したら、前の指標の点の知らせを出さない', async () => {
+    extraTotal = 1
+    const hook = await ready()
+    await waitFor(() => expect(hook.result.current.truncationNotice).not.toBeNull())
+    const answer = vi.mocked(apiGet).getMockImplementation()!
+    vi.mocked(apiGet).mockImplementation(async (path) => {
+      if (path.startsWith('/api/metrics?')) throw new Error('failed')
+      return answer(path)
+    })
+    act(() => hook.result.current.setMetricKey(DS_METRIC))
+    await waitFor(() => expect(lastParams().get('metric_key')).toBe(DS_METRIC))
+    await waitFor(() => expect(hook.result.current.loading).toBe(false))
+    expect(hook.result.current.points.length).toBeGreaterThan(0)
+    expect(hook.result.current.truncationNotice).toBeNull()
   })
 })
