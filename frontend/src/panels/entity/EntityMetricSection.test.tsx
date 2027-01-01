@@ -35,6 +35,7 @@ const CATALOG = {
     def('host.disk.max_latency_ms', 'HostSystem'), def('host.net.usage_kbps', 'HostSystem'),
     def('vm.cpu.ready_pct', 'VirtualMachine'), def('vm.mem.balloon_bytes', 'VirtualMachine'), def('vm.disk.latency_ms', 'VirtualMachine'),
     def('datastore.space.used_pct', 'Datastore'), def('datastore.space.used_bytes', 'Datastore'),
+    def('datastore.latency.read_ms', 'Datastore'), def('datastore.latency.write_ms', 'Datastore'),
   ],
 }
 const sample = (key: string, at: string, value: number, moid = 'host-10') => ({
@@ -44,6 +45,9 @@ const BAND = {
   enabled: true, weeks: 4,
   points: [{ hour_start: '2026-12-09T04:00:00Z', low: 10, median: 20, high: 30, weeks: 3 }],
 }
+
+/** 値が無い理由は画面からは分からない（対応が取れない・収集を止めている・読めなかった）ので、遅延が無いと読めない文だけにする。 */
+const NO_LATENCY = 'この期間は記録がありません（遅延が無いとは限りません。環境や設定によっては記録できません）。'
 
 type Route = {
   catalog?: unknown
@@ -111,7 +115,7 @@ it('reads the catalog, four host metrics and four bands on first display (9 requ
   }
 })
 
-it('reads three VM metrics without bands (4 requests) and one datastore metric without a band (2 requests)', async () => {
+it('reads three VM metrics without bands (4 requests) and three datastore metrics without bands (4 requests)', async () => {
   route({ metrics: (key) => ({ points: [sample(key, '2026-12-09T05:00:00Z', 1, 'vm-1')], total: 1 }) })
   const vm = renderSection({ kind: 'vm', moid: 'vm-1' })
   await findChart('ディスク遅延（ms）')
@@ -126,9 +130,11 @@ it('reads three VM metrics without bands (4 requests) and one datastore metric w
   route()
   renderSection({ kind: 'datastore', moid: 'datastore-1' })
   await findChart('容量の使用率（%）')
-  await waitFor(() => expect(calls('/api/metrics?').map((p) => query(p).metric_key)).toEqual(['datastore.space.used_pct']))
+  await waitFor(() => expect(calls('/api/metrics?').map((p) => query(p).metric_key)).toEqual([
+    'datastore.space.used_pct', 'datastore.latency.read_ms', 'datastore.latency.write_ms',
+  ]))
   expect(calls('/api/metrics/baseline')).toHaveLength(0)
-  expect(paths()).toHaveLength(2)
+  expect(paths()).toHaveLength(4)
 })
 
 it('skips default metrics that the catalog does not define for the kind', async () => {
@@ -155,11 +161,25 @@ it('shows the latest value, explains the disk latency and does not draw missing 
   expect(await within(chart('CPU 使用率（%）')).findByText(/最新 12\.5/)).toBeInTheDocument()
 })
 
+it('shows the datastore latency in ms with the explanation that it is the maximum of all hosts', async () => {
+  route()
+  renderSection({ kind: 'datastore', moid: 'datastore-1' })
+  for (const name of ['読み取りの遅延（ms）', '書き込みの遅延（ms）']) {
+    const figure = await findChart(name)
+    expect(within(figure).getByText('1 回の収集で読んだ時間（既定 5 分）の中の、このデータストアを使う全ホストの最大値です。平均ではありません。')).toBeInTheDocument()
+    expect(await within(figure).findByText(/^最新 12\.5 ms（.*）・期間の最大 12\.5 ms$/)).toBeInTheDocument()
+  }
+  expect(within(chart('容量の使用率（%）')).queryByText(/最大値です/)).not.toBeInTheDocument()
+})
+
 it.each([
   ['host', 'host-10', 'CPU 使用率（%）', 'この期間は記録がありません。'],
   ['host', 'host-10', 'CPU Ready（%）', 'この期間は記録がありません（電源の入った VM が無いホストでは記録しません）。'],
+  ['datastore', 'datastore-1', '容量の使用率（%）', 'この期間は記録がありません。'],
+  ['datastore', 'datastore-1', '読み取りの遅延（ms）', NO_LATENCY],
+  ['datastore', 'datastore-1', '書き込みの遅延（ms）', NO_LATENCY],
   ['vm', 'vm-1', 'CPU Ready（%）', 'この期間は記録がありません（負荷の高いホストの上位の VM だけを記録します）。'],
-] as const)('shows a no-data state for %s %s', async (kind, moid, name, text) => {
+] as const)('shows a no-data state for %s %s %s', async (kind, moid, name, text) => {
   route({ metrics: () => ({ points: [], total: 0 }) })
   renderSection({ kind, moid })
   const figure = await findChart(name)

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { collectionNotes, type CollectionFacts } from './symptomCollection'
+import { findSymptom, symptomView } from './symptoms'
 
 const VC_A = '11111111-1111-4111-8111-11111111111a'
 const VC_B = '11111111-1111-4111-8111-11111111111b'
@@ -69,7 +70,20 @@ describe('収集していないデータの注記（Issue #554）', () => {
 
   it('確かめるメトリクスを記録するコレクタが読み込まれていなければ出す', () => {
     const facts: CollectionFacts = { ...healthy, catalog: [healthy.catalog[0]] }
-    expect(collectionNotes(facts, scope)).toEqual(['メモリ使用率を記録するコレクタは読み込まれていません。'])
+    expect(collectionNotes(facts, scope)).toEqual(['ホストのメモリ使用率を記録するコレクタは読み込まれていません。'])
+  })
+
+  it('記録するコレクタが無い指標は対象の種類ごとに 1 行にまとめ、何の遅延かを書く（Issue #563）', () => {
+    const facts: CollectionFacts = { ...healthy, catalog: [] }
+    const metricKeys = symptomView(findSymptom('storage')!, 'Datastore').metricKeys
+    expect(collectionNotes(facts, { ...scope, symptomId: 'storage', metricKeys })).toEqual([
+      'ホストのディスク遅延を記録するコレクタは読み込まれていません。',
+      'データストアの容量の使用率・読み取りの遅延・書き込みの遅延を記録するコレクタは読み込まれていません。',
+    ])
+    expect(collectionNotes(facts, { ...scope, metricKeys: ['plugin.a', 'vm.cpu.ready_pct', 'plugin.b'] })).toEqual([
+      'VM の CPU Ready を記録するコレクタは読み込まれていません。',
+      'plugin.a・plugin.b を記録するコレクタは読み込まれていません。',
+    ])
   })
 
   it('同じ vCenter・コレクタの取りきった範囲が期間に 2 つ以上あれば、収集が途切れたと出す（1 つなら出さない）', () => {

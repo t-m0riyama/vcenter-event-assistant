@@ -129,7 +129,7 @@ export const SYMPTOMS: readonly Symptom[] = [
     byKind: {
       Datastore: {
         checks: [check('自動で見つけた手掛かりの「検知と変更」の障害パターン（APD・PDL）', 'clue-detection'), check('絞った対象の影響範囲（マウントしているホストとパス）', 'impact')],
-        metricKeys: ['datastore.space.used_pct', 'host.disk.max_latency_ms'],
+        metricKeys: ['datastore.space.used_pct', 'datastore.latency.read_ms', 'datastore.latency.write_ms', 'host.disk.max_latency_ms'],
       },
       HostSystem: {
         checks: [check('自動で見つけた手掛かりの「検知と変更」の障害パターン（APD・PDL）', 'clue-detection'), check('絞った対象の影響範囲（ストレージのマウントとパス）', 'impact')],

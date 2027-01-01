@@ -51,7 +51,10 @@ describe('症状と条件の対応の表（Issue #554）', () => {
     expect(keys('vm-slow', 'HostSystem')).toEqual(['host.cpu.usage_pct', 'host.mem.usage_pct', 'host.cpu.ready_pct'])
     expect(keys('vm-slow', null)).toEqual(['host.cpu.usage_pct', 'host.mem.usage_pct', 'host.cpu.ready_pct'])
     expect(keys('host-down', 'HostSystem')).toEqual(['host.cpu.usage_pct', 'host.mem.usage_pct'])
-    expect(keys('storage', 'Datastore')).toEqual(['datastore.space.used_pct', 'host.disk.max_latency_ms'])
+    expect(keys('storage', 'Datastore')).toEqual([
+      'datastore.space.used_pct', 'datastore.latency.read_ms', 'datastore.latency.write_ms', 'host.disk.max_latency_ms',
+    ])
+    expect(keys('storage', null)).toEqual(['datastore.space.used_pct', 'host.disk.max_latency_ms'])
     expect(keys('storage', 'HostSystem')).toEqual(['host.disk.max_latency_ms', 'datastore.space.used_pct'])
     expect(keys('task-failed', 'VirtualMachine')).toEqual([])
     expect(keys('network', null)).toEqual(['host.net.errors_rx_total', 'host.net.errors_tx_total', 'host.net.dropped_rx_total', 'host.net.dropped_tx_total'])
@@ -175,9 +178,11 @@ describe('症状で確かめるメトリクスをグラフで開く条件（Issu
     const ds = symptomMetricLinks(keysOf('storage', 'Datastore'), { ...period, vcenterId: VC, entityMoid: 'datastore-3', entityName: 'ds01' })
     expect(ds.map(({ key, narrowed }) => [key, narrowed])).toEqual([
       ['datastore.space.used_pct', false],
+      ['datastore.latency.read_ms', false],
+      ['datastore.latency.write_ms', false],
       ['host.disk.max_latency_ms', false],
     ])
-    expect(ds[0].focus.entityMoid).toBeUndefined()
+    expect(ds.every(({ focus }) => focus.entityMoid === undefined)).toBe(true)
     const none = symptomMetricLinks(keysOf('host-down', null), { ...period, vcenterId: null, entityMoid: null, entityName: null })
     expect(none.map(({ narrowed, focus }) => [narrowed, focus.vcenterId, focus.entityMoid])).toEqual([
       [false, null, undefined], [false, null, undefined],
