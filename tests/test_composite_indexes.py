@@ -292,6 +292,8 @@ async def test_top_vms_searches_metric_samples_by_entity_key_and_time(
         if "vm_rank" in statement:
             # まとめる select と時刻を引き直す select の両方で、索引を固定する。
             assert statement.count(f"metric_samples INDEXED BY {METRICS_INDEX}") == 2, statement
+    # 上の検査が、別名の変更で黙って外れないようにする。
+    assert sum("vm_rank" in statement for statement, _ in captured) == 1
 
 
 @pytest.mark.asyncio
