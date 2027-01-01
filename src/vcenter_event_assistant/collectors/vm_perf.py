@@ -318,23 +318,6 @@ def _vm_counter_specs(counter_ids: Mapping[tuple[str, str, str], int]) -> _Count
     }
 
 
-def _is_readable_host(props: _Properties) -> bool:
-    return props.get("runtime.connectionState") == "connected" and all(
-        props.get(path) is not None for path in _HOST_PROPERTIES
-    )
-
-
-def _counter_ids(perf: vim.PerformanceManager) -> dict[tuple[str, str, str], int]:
-    return {(c.groupInfo.key, c.nameInfo.key, c.rollupType): c.key for c in perf.perfCounter}
-
-
-def _host_counter_specs(counter_ids: Mapping[tuple[str, str, str], int]) -> _CounterSpecs:
-    return {
-        counter_ids[counter]: (key, instance)
-        for key, counter, instance in _HOST_COUNTERS if counter in counter_ids
-    }
-
-
 def _request_perf(
     perf: vim.PerformanceManager,
     entities: list[vim.ManagedEntity],
