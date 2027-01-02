@@ -29,6 +29,7 @@ from vcenter_event_assistant.db.models import (
 )
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.event_patterns import history, query
+from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 from vcenter_event_assistant.services.event_patterns.group_relations import read_group_relations_safely
 from vcenter_event_assistant.services.event_patterns.grouping import DetectionGroup, group_detections
 from vcenter_event_assistant.services.ingestion import purge_old_detection_records
@@ -778,6 +779,7 @@ async def test_detections_that_group_together_are_recorded_together(seed, interv
     async with session_scope() as session:
         detections, omitted = await query.query_event_patterns(
             session, _at(-1000), _at(end), vcenter_id=vid, entity_moid=None,
+            patterns=BUILTIN_PATTERNS,
         )
         relations = await read_group_relations_safely(session, detections, context="test", now=_at(end))
     assert omitted == []

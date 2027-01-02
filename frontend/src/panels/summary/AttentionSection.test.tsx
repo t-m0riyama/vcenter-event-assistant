@@ -324,7 +324,7 @@ describe('対処が必要なもの（Issue #542）', () => {
     render(tree())
     expect(await within(card('発火中のアラート')).findByText('有効なルール 2 件で、発火中のアラートはありません')).toBeInTheDocument()
     expect(await within(card('重大アラーム')).findByText('1 台の vCenter で、重大アラームはありません')).toBeInTheDocument()
-    expect(await within(card('障害パターン（直近 24 時間）')).findByText('組み込みの 8 パターンで、検知はありません')).toBeInTheDocument()
+    expect(await within(card('障害パターン（直近 24 時間）')).findByText('8 パターンで、検知はありません')).toBeInTheDocument()
     expect(await within(card('未解決のインシデント')).findByText('対応中・様子見のインシデントはありません')).toBeInTheDocument()
     expect(await screen.findByText('確かめた範囲で、対処が必要なものはありません。')).toBeInTheDocument()
   })

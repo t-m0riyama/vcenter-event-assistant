@@ -451,7 +451,7 @@ export function AttentionSection({ active = true, summaryFailed = false, vcenter
                 <Empty>
                   {omittedPatterns > 0
                     ? `${patterns.data.pattern_count} パターンのうち ${patterns.data.pattern_count - omittedPatterns} パターンで、検知はありません`
-                    : `組み込みの ${patterns.data.pattern_count} パターンで、検知はありません`}
+                    : `${patterns.data.pattern_count} パターンで、検知はありません`}
                 </Empty>
               ) : (
                 <ul className="summary-attention__rows">

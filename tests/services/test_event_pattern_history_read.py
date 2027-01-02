@@ -27,6 +27,7 @@ from vcenter_event_assistant.db.session import get_engine, session_scope
 from vcenter_event_assistant.services.event_patterns import history, query
 from vcenter_event_assistant.services.event_patterns.group_relations import read_group_relations_safely
 from vcenter_event_assistant.services.event_patterns.grouping import DetectionGroup, group_detections
+from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 from vcenter_event_assistant.services.event_patterns.query import query_event_patterns
 from vcenter_event_assistant.settings import get_settings
 
@@ -46,6 +47,7 @@ async def _current(vid, from_minute: float, to_minute: float, now=None, **overri
             now = _NOW if cursor is None else as_utc(cursor.updated_at) + timedelta(minutes=1)
         detections, _ = await query_event_patterns(
             session, _at(from_minute), _at(to_minute), vcenter_id=vid, entity_moid=None,
+            patterns=BUILTIN_PATTERNS,
         )
         relations = await read_group_relations_safely(session, detections, context="test")
         groups = [g for g in group_detections(detections, relations.clusters, relations.local_devices)

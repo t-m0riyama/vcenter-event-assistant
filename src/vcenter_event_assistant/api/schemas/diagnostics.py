@@ -167,7 +167,8 @@ class ProcedureRead(BaseModel):
                         for command_id in step.command_ids
                     ],
                 )
-                for step in BUILTIN_PROCEDURES[pattern.id]
+                # 手順を同梱していない定義は、空の一覧にする。
+                for step in BUILTIN_PROCEDURES.get(pattern.id, ())
             ],
         )
 

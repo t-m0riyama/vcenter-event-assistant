@@ -23,6 +23,7 @@ from vcenter_event_assistant.auth.timeutil import as_utc
 from vcenter_event_assistant.db.models import EventPatternDetectionRecord
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.event_patterns import history, query
+from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 from vcenter_event_assistant.services.event_patterns.query import query_event_patterns
 from vcenter_event_assistant.services.event_patterns.record_bound import EVENT_PURGE_KIND, events_kept_from
 from vcenter_event_assistant.services.ingestion import purge_old_detection_records, purge_old_events
@@ -57,6 +58,7 @@ class _World:
             async with session_scope() as session:
                 answer, omitted = await query_event_patterns(
                     session, _at(-30 * DAY), _at(end_minute), vcenter_id=twin, entity_moid=None,
+                    patterns=BUILTIN_PATTERNS,
                 )
         finally:
             monkeypatch.setattr(query, "PATTERN_ROW_LIMIT", limit)

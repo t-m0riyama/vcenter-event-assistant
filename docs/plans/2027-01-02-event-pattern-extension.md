@@ -43,7 +43,7 @@ Issue #575（TSF-15）の、実装の前の計画である。元の設計は [�
 
 | PR | 内容 | 状態 |
 |----|------|------|
-| A | 本計画書 |  |
+| A | 本計画書 | PR #790（2027-01-02） |
 | B1 | 定義を 1 か所から引く下地。動きは変えない |  |
 | B2 | 定義の始まりを、vCenter とパターンごとに持つ（移行あり） |  |
 | H | ③ タスクのパターンとモック。操作の名前は候補のまま |  |
@@ -746,7 +746,8 @@ Webhook の `reason` は `quiet` のままにし、**理由が確かなときだ
 
 ### E2. 管理者の定義を通す
 
-- **触るファイル:** `EP/catalog.py`・`starts.py`、`api/schemas/alerts.py`、`api/routes/alerts.py`・`event_patterns.py`・`event_pattern_definitions.py`、`services/alerting/alert_eval_event_pattern.py`・`entity_alert_keys.py`、`services/entity_alerts.py`、`services/incident_timeline_view.py`
+- **触るファイル:** `EP/catalog.py`・`starts.py`、`api/schemas/alerts.py`、`api/routes/alerts.py`・`event_patterns.py`・`event_pattern_definitions.py`、`services/alerting/alert_eval_event_pattern.py`・`entity_alert_keys.py`、`services/entity_alerts.py`、`services/incident_timeline_view.py`、`docs/operations/backend-operations.md`（検知の記録の節の「4 時間」と「+ 60 分」は、今の 8 種類の幅から書いた値で、定義を足すと変わる）
+- **決めること:** `build_alarm_clues` の定義の読み取りを、集計の枠（`timeline_aggregation_slot`）の中へ移すか。B1 では枠を取る前に読む（まだ DB を読まない）。
 - **テスト:**
   - API で取り込んだ定義が、タイムライン・概要・記録・「全部」のルール・名指しのルールに出る（受け入れ条件 ③）。役割 `entity` のタスクの定義（①）と、`absence` の定義（②）を含む
   - 無効にすると、次の評価で通知なしで解消し、記録の題は残る。有効に戻せる

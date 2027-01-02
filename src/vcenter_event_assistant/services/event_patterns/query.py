@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vcenter_event_assistant.api.datetime_utils import to_utc
 from vcenter_event_assistant.db.models import EventEntity, EventRecord
 from vcenter_event_assistant.db.sqlite_hints import indexed_by
-from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS, EventPattern
+from vcenter_event_assistant.services.event_patterns.definitions import EventPattern
 from vcenter_event_assistant.services.event_patterns.detection import (
     PatternDetection,
     PatternEvent,
@@ -102,9 +102,12 @@ async def query_event_patterns(
     *,
     vcenter_id: UUID | None,
     entity_moid: str | None,
-    patterns: Sequence[EventPattern] = BUILTIN_PATTERNS,
+    patterns: Sequence[EventPattern],
 ) -> tuple[list[PatternDetection], list[str]]:
-    """期間内に使ったイベントがある検知と、行数の上限で省いたパターンを返す。"""
+    """期間内に使ったイベントがある検知と、行数の上限で省いたパターンを返す。
+
+    ``patterns`` は呼ぶ側が ``catalog.read_pattern_catalog`` から渡す。
+    """
     detections: list[PatternDetection] = []
     omitted: list[str] = []
     for pattern in patterns:

@@ -20,6 +20,7 @@ from vcenter_event_assistant.auth.timeutil import as_utc
 from vcenter_event_assistant.db.models import EventPatternDetectionRecord, EventPatternRecordCursor
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.event_patterns import history, query
+from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 from vcenter_event_assistant.services.event_patterns.query import query_event_patterns
 from vcenter_event_assistant.services.ingestion import purge_old_detection_records
 from vcenter_event_assistant.settings import get_settings
@@ -34,6 +35,7 @@ async def _answer(vid, end_minute: float, monkeypatch):
     async with session_scope() as session:
         detections, omitted = await query_event_patterns(
             session, _at(-30 * DAY), _at(end_minute), vcenter_id=vid, entity_moid=None,
+            patterns=BUILTIN_PATTERNS,
         )
     assert omitted == []
     return [d for d in detections if d.pattern.id == FLAPPING]

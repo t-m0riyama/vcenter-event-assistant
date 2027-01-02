@@ -37,10 +37,12 @@ from tests.services.alerting.test_webhook_outbox import (
     forget_targets,  # noqa: F401
     sqlite_only,
 )
+from tests.services.test_event_pattern_catalog import EXTRA_TYPE, LONG
 from vcenter_event_assistant.db.models import (
     AlertHistory,
     AlertRule,
     AlertState,
+    EventEntity,
     EventRecord,
     IncidentTimelineManualSnapshot,
     VCenter,
@@ -56,6 +58,8 @@ from vcenter_event_assistant.services.alerting.webhook_outbox import deliver_web
 from vcenter_event_assistant.services.baseline.dirty import mark_dirty_hours
 from vcenter_event_assistant.services.baseline.rollup import run_rollup
 from vcenter_event_assistant.services.dashboard_attention import latest_fired_history_id
+from vcenter_event_assistant.services.event_patterns import catalog
+from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 
 pytestmark = pytest.mark.needs_loopback
 
@@ -616,6 +620,34 @@ async def test_scenario_f1_hosts_join_a_group(database, inbox) -> None:
     assert await world.evaluate() == 0 and await inbox.deliver() == ([], {})  # 変わらない評価では何も出ない
     await world.resolve(_C1)
     assert await inbox.deliver() == (["resolved"], {"ops": [("resolved", "manual", _C1)]})
+
+
+async def test_quiet_resolution_names_an_added_pattern(database, inbox, monkeypatch) -> None:
+    """検知が範囲から出て解消した知らせの本文に、定義の入口に足した定義の題が入る（Issue #575 の PR B1）。"""
+    settings, _ = database
+    monkeypatch.setattr(catalog, "BUILTIN_PATTERNS", (*BUILTIN_PATTERNS, LONG))
+    world = await _pattern_world(settings, pattern_ids=[LONG.id])
+    async with session_scope(settings=settings) as session:
+        session.add_all(
+            EventRecord(
+                vcenter_id=world.vid, vmware_key=next(_vmware_keys), occurred_at=world.at(minutes),
+                event_type=EXTRA_TYPE, message="本文",
+                entities=[EventEntity(
+                    vcenter_id=world.vid, role="host", position=0, is_primary=True,
+                    entity_moid=_A, entity_name="esx-100", entity_type="HostSystem",
+                )],
+            )
+            for minutes in (40, 20)
+        )
+    key = world.key(_A, LONG.id)
+    assert await world.evaluate() == 1
+    assert await inbox.deliver() == (["firing"], {"ops": [("firing", None, key)]})
+    async with session_scope(settings=settings) as session:
+        for event_row in await session.scalars(select(EventRecord)):
+            event_row.occurred_at -= timedelta(hours=2)
+    assert await world.evaluate() == 0
+    assert await inbox.deliver() == ([], {"ops": [("resolved", "quiet", key)]})
+    assert f"パターン: {LONG.title}\n" in inbox.bodies["ops"][-1]["text"]
 
 
 async def test_scenario_f2_one_host_leaves_the_group(database, inbox) -> None:
