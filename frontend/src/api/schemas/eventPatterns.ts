@@ -45,6 +45,10 @@ export const detectionHistoryPageSchema = z.object({
   reason: z.string().nullish(),
   recorded_since: z.string().nullish(),
   window_days: z.number().int().nullish(),
+  // 記録の始まりが recorded_since より遅いパターン（Issue #575）。まだ記録していないものは null。
+  later_starts: z.array(z.object({
+    pattern_id: z.string(), title: z.string(), recorded_since: z.string().nullable(),
+  })).default([]),
   items: z.array(detectionRecordSchema),
   next_cursor: z.string().nullish(),
 })

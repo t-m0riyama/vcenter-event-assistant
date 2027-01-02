@@ -81,9 +81,9 @@ class _World:
     async def check(self, now_minute: float, monkeypatch) -> None:
         settings = get_settings().model_copy(update=self.settings)
         async with session_scope() as session:
-            state = (await history.recording_states(session, [self.vid], settings=settings, now=_at(now_minute)))[
-                self.vid
-            ]
+            state = (await history.pattern_recording_states(
+                session, [self.vid], {p.id: p for p in BUILTIN_PATTERNS}, settings=settings, now=_at(now_minute),
+            ))[self.vid, FLAPPING]
         if not state.recording:
             return
         assert state.recorded_since is not None

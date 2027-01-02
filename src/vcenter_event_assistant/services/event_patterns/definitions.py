@@ -11,6 +11,8 @@ PatternSubject = Literal["device"]
 PatternGroupBy = Literal["cluster", "device_or_cluster"]
 
 
+# 下の 3 つの型の、欄の既定値は変えない。既定値のままの欄はハッシュ（``starts.definition_hash``）に入らないので、変えると、
+# 今ある定義のハッシュが変わらないまま判定だけが変わり、回数を数え直さない。
 @dataclass(frozen=True, slots=True)
 class TargetRule:
     roles: frozenset[str]
@@ -59,6 +61,8 @@ _CLUSTER = TargetRule(frozenset({"computeResource"}), frozenset({"ClusterCompute
 _HOST_CONNECTION_LOST = _step("vim.event.HostConnectionLostEvent")
 _APD_START = _step("esx.problem.storage.apd.start")
 
+# 判定に関わる欄を変える PR は、``event_pattern_starts`` の空のハッシュの行を、変える前の定義のハッシュで埋める移行を
+# 一緒に入れる。空は「今の定義と同じ」と読むので、埋めないと、まだ 1 回も記録していない環境で変更が見えない。
 BUILTIN_PATTERNS = (
     EventPattern(
         id="host-conn-flapping",

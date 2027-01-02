@@ -229,6 +229,44 @@ it('記録しているときの 0 件は、記録の始まりの日時を添え�
   )).toBeInTheDocument()
 })
 
+it.each([['行があるとき', [row()]], ['0 件のとき', []]])('記録の始まりが遅いパターンを、始まりの日時を添えて知らせる（%s）', async (_name, items) => {
+  const started = '2026-12-01T00:00:00Z'
+  const at = (value: string) => formatIsoInTimeZone(value, 'UTC', { omitSeconds: true })
+  const names = ['B', 'C', 'D', 'E', 'F', 'G'].map((title) => ({ pattern_id: title, title, recorded_since: started }))
+  respond(page({ items, later_starts: [{ pattern_id: 'pdl', title: 'PDL', recorded_since: null }, ...names] }))
+  renderSection()
+  expect(await screen.findByText(
+    `一部のパターンは、記録の始まりが vCenter の記録の始まり（${at(SINCE)}）より後です: PDL（まだ記録していません）、`
+    + `${['B', 'C', 'D', 'E'].map((title) => `${title}（${at(started)} から）`).join('、')}、ほか 2 件。`,
+  )).toBeInTheDocument()
+})
+
+it('遅いパターンが無いときと、項目の無い応答では、始まりの注記を出さない', async () => {
+  respond(page({ later_starts: [] }), page())
+  const view = renderSection()
+  await screen.findByRole('table')
+  expect(screen.queryByText(/一部のパターンは/)).not.toBeInTheDocument()
+  view.unmount()
+  renderSection()
+  await screen.findByRole('table')
+  expect(screen.queryByText(/一部のパターンは/)).not.toBeInTheDocument()
+})
+
+it('始まりの遅いパターンがあるときの 0 件は、vCenter の始まり以降に無いと言い切らない', async () => {
+  respond(page({ items: [], later_starts: [{ pattern_id: 'pdl', title: 'PDL', recorded_since: null }] }))
+  renderSection()
+  expect(await screen.findByText(
+    '記録した範囲では、この対象の障害パターンの検知はありません。記録の始まりはパターンによって違います。',
+  )).toBeInTheDocument()
+  expect(screen.queryByText(/以降、この対象の障害パターンの検知は記録されていません/)).not.toBeInTheDocument()
+})
+
+it('パターンで絞ったときの「まだ無い」は、vCenter とパターンのどちらの場合にも当たる文にする', async () => {
+  respond(page({ status: 'not_recorded', reason: 'no_cursor', recorded_since: null }))
+  renderSection({ pattern: 'host-conn-flapping' })
+  expect(await screen.findByText('この vCenter の検知の記録がまだ無いか、このパターンを今の条件でまだ記録していません。')).toBeInTheDocument()
+})
+
 it('パターンで絞って 0 件のときは、パターンの一覧から題を引いて出す（引けなければ ID）', async () => {
   respond(page({ items: [] }))
   const view = renderSection({ pattern: 'host-conn-flapping' })

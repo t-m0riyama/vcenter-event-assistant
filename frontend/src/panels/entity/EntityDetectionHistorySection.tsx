@@ -22,6 +22,11 @@ const NOT_RECORDED_TEXT: Record<string, string> = {
   no_cursor: 'この vCenter の検知の記録はまだありません。',
   stale: '検知の記録のジョブが動いていないため、最近の検知が載っていないことがあります。',
 }
+/**
+ * パターンで絞ったときの ``no_cursor``。vCenter の記録が無いのか、足した・条件を変えた直後のパターンなのかは、
+ * 応答では分からないので、両方を書く（後のほうでは、前の条件の行が残ることがある）。
+ */
+const PATTERN_NOT_STARTED = 'この vCenter の検知の記録がまだ無いか、このパターンを今の条件でまだ記録していません。'
 const NOT_RECORDED_FALLBACK = '記録していないため、一覧がすべてとは限りません。'
 export const PAGING_NOTE = 'ページを送る間に記録が延びると、行が抜けることがあります。抜けが気になるときは先頭から読み直してください。'
 export const HOLDING_NOTE = '続きを読んだ一覧を残すため、自動の読み直しを止めています。「先頭から読み直す」で再開します。'
@@ -34,6 +39,18 @@ function spanText(first: string, last: string, timeZone: string): string {
   if (!sameDay || !Number.isFinite(lastMs)) return `${start} ～ ${formatIsoInTimeZone(last, timeZone)}`
   const end = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium', timeZone }).format(new Date(lastMs))
   return `${start} ～ ${end}`
+}
+
+const LATER_STARTS_SHOWN = 5
+/** 記録の始まりが vCenter より遅いパターンの注記。無ければ null。 */
+function laterStartsText(head: DetectionHistoryPage | null | undefined, timeZone: string): string | null {
+  if (!head?.recorded_since || head.later_starts.length === 0) return null
+  const at = (value: string) => formatIsoInTimeZone(value, timeZone, { omitSeconds: true })
+  const names = head.later_starts.slice(0, LATER_STARTS_SHOWN)
+    .map((p) => `${p.title}（${p.recorded_since ? `${at(p.recorded_since)} から` : 'まだ記録していません'}）`)
+  const rest = head.later_starts.length - names.length
+  if (rest > 0) names.push(`ほか ${rest} 件`)
+  return `一部のパターンは、記録の始まりが vCenter の記録の始まり（${at(head.recorded_since)}）より後です: ${names.join('、')}。`
 }
 
 type Level = keyof typeof LEVEL_LABELS
@@ -206,14 +223,19 @@ export function EntityDetectionHistorySection({
 
   const head = data?.head
   const recorded = head?.status === 'recorded'
-  const notRecordedText = head && !recorded ? NOT_RECORDED_TEXT[head.reason ?? ''] ?? NOT_RECORDED_FALLBACK : null
+  const notRecordedText = !head || recorded ? null
+    : pattern && head.reason === 'no_cursor' ? PATTERN_NOT_STARTED
+      : NOT_RECORDED_TEXT[head.reason ?? ''] ?? NOT_RECORDED_FALLBACK
+  const laterStarts = laterStartsText(head, timeZone)
   const empty = data?.unknownPattern
     ? `このパターンは知らない ID です（${pattern}）。すべてのパターンを表示してください。`
-    : recorded
-      ? head?.recorded_since
-        ? `記録の始まり（${historyDate(head.recorded_since, timeZone)}）以降、この対象の障害パターンの検知は記録されていません。`
-        : 'この対象の障害パターンの検知は記録されていません。'
-      : '記録された検知はありません。'
+    : !recorded
+      ? '記録された検知はありません。'
+      : laterStarts
+        ? '記録した範囲では、この対象の障害パターンの検知はありません。記録の始まりはパターンによって違います。'
+        : head?.recorded_since
+          ? `記録の始まり（${historyDate(head.recorded_since, timeZone)}）以降、この対象の障害パターンの検知は記録されていません。`
+          : 'この対象の障害パターンの検知は記録されていません。'
   const retention = [
     eventRetentionDays != null && `イベントは ${eventRetentionDays} 日で消えます。`,
     head?.window_days != null && `記録は ${head.window_days} 日残ります。`,
@@ -306,6 +328,7 @@ export function EntityDetectionHistorySection({
       <ul className="hint entity-detections__notes">
         {holding && <li>{HOLDING_NOTE}</li>}
         {data && (data.next || data.pages > 1) && <li>{PAGING_NOTE}</li>}
+        {laterStarts && <li>{laterStarts}</li>}
         {retention && <li>{retention}</li>}
         <li>件数はその回にまとめたイベントの数です。まとまり（2 台以上）の記録は含みません。</li>
       </ul>
