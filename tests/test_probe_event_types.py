@@ -27,7 +27,7 @@ _DS = f"{_DS_ID}.hidden-datastore"
 _DEVICE = "naa.6000c29cfa4794a4cb279b94a5fcc47e"
 _OTHER = "eui.0011223344556677"
 _IP = "192.0.2.43"
-_NUM = "1729"
+_NUM = "172917291729"  # 出力の別名（乱数の 10 桁の 16 進）に偶然現れない長さにする
 _DETAIL = "hidden-argument-value"
 _BODY = f"Device {_DEVICE} at {_HOST} on {_DS} became unavailable."
 

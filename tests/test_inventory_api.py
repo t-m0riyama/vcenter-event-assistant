@@ -1390,7 +1390,8 @@ async def test_device_lookup_both_candidates_hit(inventory_client, inventory_ses
         body = lookup_body(await lookup(inventory_client, vc, "naa.d0b1e", T1, host_moid="h1"))
     assert body["datastore_status"] == "ok"
     assert sorted(datastore_moids(body)) == [("ds1", "shared"), ("ds2", "local")]
-    messages = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    # vCenter の ID（乱数の UUID）は、装置の ID の文字列を偶然含みうるので除いて見る。
+    messages = [r.getMessage().replace(str(vc), "") for r in caplog.records if r.levelname == "WARNING"]
     assert messages and all("d0b1e" not in m and "inventory-ds" not in m for m in messages)
 
 

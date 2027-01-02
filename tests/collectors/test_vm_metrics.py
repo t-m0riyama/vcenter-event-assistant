@@ -9,6 +9,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import socket
 from collections import Counter
 from contextlib import asynccontextmanager
@@ -222,8 +223,12 @@ async def test_only_the_limited_one_of_two_parallel_vcenters_is_marked():
 
 
 def clocked(monkeypatch: Any, stub: PerfVCenter, costs: dict[str, float]) -> float:
-    """``costs`` の対象を含む QueryPerf の間にだけ、その秒数だけ進む時計にする。今の時刻を返す。"""
-    start = monotonic()
+    """``costs`` の対象を含む QueryPerf の間にだけ、その秒数だけ進む時計にする。今の時刻を返す。
+
+    始まりは整数の秒にする（端数があると、足し引きの丸めで「残り 0 秒」がわずかに正になる）。本物の時計で締め切りを見る
+    モジュール（``inventory_config``）もあるので、固定の値にはしない。
+    """
+    start = float(math.floor(monotonic()))
     now = [start]
     for module in (vm_perf, datastore_latency):
         monkeypatch.setattr(module, "monotonic", lambda: now[0])

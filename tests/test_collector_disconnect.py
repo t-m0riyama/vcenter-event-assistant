@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import socket
 from threading import Timer
 from typing import Any
@@ -121,7 +122,8 @@ async def test_the_datastore_read_uses_only_what_is_left_of_the_collector_timeou
     monkeypatch.setattr(
         datastore_latency, "RequestDeadline",
         lambda stub, seconds: limits.append(seconds) or guard(stub, seconds))
-    now = datastore_latency.monotonic()
+    # 整数の秒にする（端数があると、足し引きの丸めで「残り 0 秒」がわずかに正になる）。本物の時計を見る所もあるので、固定の値にはしない。
+    now = float(math.floor(datastore_latency.monotonic()))
     for module in (runtime, datastore_latency):
         monkeypatch.setattr(module, "monotonic", lambda: now)
     vcenter_id, stub, plugin = await add_vcenter("vc"), PerfVCenter(), HostTopVmCollector()
