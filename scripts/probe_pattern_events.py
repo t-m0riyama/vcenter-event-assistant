@@ -26,7 +26,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from pyVmomi import vim
-from pyVmomi.VmomiSupport import ManagedMethod
+from pyVmomi.VmomiSupport import ManagedMethod, UnknownManagedMethod
 
 from vcenter_event_assistant.collectors.events import normalize_event
 from vcenter_event_assistant.collectors.inventory_config import read_overview
@@ -77,6 +77,8 @@ _OWNERS = frozenset({
 })
 _MIGRATION = re.compile(r"migrat|relocat|vmotion", re.IGNORECASE)
 _NOT_MIGRATION = re.compile(r"check|query|validate", re.IGNORECASE)
+# 移行を含むかもしれないのに、名前だけでは分からない操作（DRS と、推奨の適用）。
+_MAYBE_MIGRATION = re.compile(r"^(?:Drm|StorageResourceManager)\.|recommendation", re.IGNORECASE)
 _REASONS = (
     (vim.TaskReasonUser, "user"), (vim.TaskReasonSchedule, "schedule"), (vim.TaskReasonAlarm, "alarm"),
     (vim.TaskReasonSystem, "system"),
@@ -201,6 +203,8 @@ class _Episode:
     kind: str
     start: datetime
     last_start: str
+    # HostConnectionLostEvent を含むか。
+    lost: bool = False
     # 途中に HostDisconnectedEvent があるか。そのうち、利用者の操作によるものがあるか。
     detached: bool = False
     manual: bool = False
@@ -215,6 +219,11 @@ class _Episode:
     def seconds(self) -> int:
         assert self.end is not None
         return round((self.end - self.start).total_seconds())
+
+    @property
+    def late(self) -> bool:
+        """終わりが 30 分より後か。間で復旧し、別の理由の再接続と組になったのかもしれない。"""
+        return self.end is not None and self.end - self.start > _WAIT
 
 
 def _disconnect_reason(event: Any) -> str:
@@ -248,6 +257,8 @@ class _Reconnects:
         self.reasons: Counter[str] = Counter()
         self.episodes: list[_Episode] = []
         self.without_start = 0
+        # 前後の切断と結び付いた、停止のイベントの数。
+        self.linked_shutdowns = 0
         self.complete = history.complete
         by_host: dict[str, list[tuple[datetime, str, bool, str]]] = defaultdict(list)
         for event, row in history.rows:
@@ -259,6 +270,7 @@ class _Reconnects:
             if host is not None:
                 self.with_moid[kind] += 1
                 by_host[host].append((row["occurred_at"], kind, bool((row["user_name"] or "").strip()), reason))
+        self.without_moid = sum(self.kinds[kind] - self.with_moid[kind] for kind in _STARTS)
         connected: list[tuple[datetime, str]] = []
         for host, events in by_host.items():
             self._pair(host, events)
@@ -277,10 +289,11 @@ class _Reconnects:
 
     def _pair(self, host: str, events: list[tuple[datetime, str, bool, str]]) -> None:
         current: _Episode | None = None
-        shutdown: datetime | None = None
+        # まだ切断と結び付いていない、停止のイベント。
+        shutdowns: list[datetime] = []
         for index, (when, kind, user, reason) in enumerate(events):
             if kind == SHUTDOWN:
-                shutdown = when
+                shutdowns.append(when)
             if kind in _STARTS:
                 self.next[kind, events[index + 1][1] if index + 1 < len(events) else "none"] += 1
                 if current is None:
@@ -289,17 +302,22 @@ class _Reconnects:
                 else:
                     current.repeated += (current.last_start, kind) != (LOST, DISCONNECTED)
                     current.last_start = kind
+                current.lost |= kind == LOST
                 current.detached |= kind == DISCONNECTED
                 current.manual |= reason == "userRequest"
-            if current is not None and shutdown is not None and current.start - shutdown <= _WAIT:
-                current.shutdown = True
+            if current is not None:
+                linked = sum(current.start - shutdown <= _WAIT for shutdown in shutdowns)
+                self.linked_shutdowns += linked
+                current.shutdown |= linked > 0
+                shutdowns.clear()
             if kind in (CONNECTED, REMOVED):
                 if current is not None:
                     current.end, current.user = when, user
                     current.outcome = "reconnected" if kind == CONNECTED else "removed"
                 elif kind == CONNECTED:
                     self.without_start += 1
-                current = shutdown = None
+                current = None
+                shutdowns.clear()
 
     def lines(self) -> list[str]:
         lines = [
@@ -321,7 +339,7 @@ class _Reconnects:
                 seconds = sorted(episode.seconds for episode in done)
                 lines.append(
                     f"[8-1] reconnect_seconds start={start} min={seconds[0]} median={seconds[len(seconds) // 2]}"
-                    f" max={seconds[-1]} over_30min={sum(value > _WAIT.total_seconds() for value in seconds)}")
+                    f" max={seconds[-1]} over_30min={sum(episode.late for episode in done)}")
                 lines += [
                     f"[8-1] reconnected_by start={start} user={user} count={n}"
                     for user, n in sorted(Counter(_yes(episode.user) for episode in done).items())]
@@ -329,34 +347,53 @@ class _Reconnects:
         lines.append(f"[8-2] connected_without_start={self.without_start} max_hosts_in_60s={self.burst}")
         return lines
 
-    def _judge(self, item: str, about: str, episodes: list[_Episode], *, automatic: bool = False) -> str:
-        outcomes = Counter(episode.outcome for episode in episodes)
-        done = [episode for episode in episodes
-                if episode.outcome == "reconnected" and not (automatic and episode.user)]
-        repeated = sum(episode.repeated for episode in episodes)
+    def _judge(
+        self, item: str, about: str, episodes: list[_Episode], *, automatic: bool = False, unlinked: int | None = None,
+    ) -> str:
+        """「違った」の根拠が無く、疑わしいものが 1 つでもあれば、確かめられたとも該当なしとも言わない。"""
+        # 手動の切断が混ざる回の終わりは、自動の復旧の材料にならない。
+        judged = [episode for episode in episodes if not (automatic and episode.detached)]
+        detached = len(episodes) - len(judged)
+        outcomes = Counter(episode.outcome for episode in judged)
+        done = [episode for episode in judged if episode.outcome == "reconnected"]
+        late = sum(episode.late for episode in done)
+        by_user = sum(episode.user for episode in done)
+        counted = sum(not episode.late and not (automatic and episode.user) for episode in done)
+        repeated = sum(episode.repeated for episode in judged)
+        # 切断と再接続の組に結び付かないもの、間で復旧したかもしれないもの、読めていないもの。
+        doubtful = (
+            not self.complete or self.without_moid or detached or repeated or outcomes["removed"]
+            or outcomes["unknown"] or unlinked)
         if outcomes["no_event"]:
             state = _DIFFERENT
-        elif not episodes:
-            state = _NONE if self.complete else _UNKNOWN
-        elif done and self.complete and not repeated and not outcomes["unknown"]:
-            state = _YES
-        else:
+        elif doubtful:
             state = _UNKNOWN
+        elif not episodes:
+            state = _NONE
+        else:
+            state = _YES if counted else _UNKNOWN
         return _verdict(
-            item, state, about, f"episodes={len(episodes)} reconnected={outcomes['reconnected']} counted={len(done)}"
-            f" no_event={outcomes['no_event']} unknown={outcomes['unknown']} repeated_starts={repeated}"
-            f" complete={_yes(self.complete)}")
+            item, state, about, f"episodes={len(episodes)} reconnected={len(done)} counted={counted}"
+            f" over_30min={late} by_user={by_user} no_event={outcomes['no_event']} removed={outcomes['removed']}"
+            f" still_down={outcomes['still_down']} waiting={outcomes['waiting']} unknown={outcomes['unknown']}"
+            f" detached={detached} repeated_starts={repeated} without_moid={self.without_moid}"
+            + (f" unlinked_shutdowns={unlinked}" if unlinked is not None else "") + f" complete={_yes(self.complete)}")
 
     def verdicts(self) -> list[str]:
         removed, with_moid = self.kinds[REMOVED], self.with_moid[REMOVED]
         empty = _NONE if self.complete else _UNKNOWN
+        note = [
+            "[8-1] note 始まりのイベント（切断）が 0 件です。種別の絞り込みが効いていない場合があります。"
+            "vCenter の画面のイベントと照らしてください"] if not any(self.kinds[kind] for kind in _STARTS) else []
         return [
+            *note,
             self._judge("8-1", "切断から自動で復旧すると HostConnectedEvent が出る",
-                        [item for item in self.episodes if item.kind == LOST and not item.detached], automatic=True),
+                        [item for item in self.episodes if item.lost], automatic=True),
             self._judge("8-2a", "手動の切断から再接続すると HostConnectedEvent が出る",
                         [item for item in self.episodes if item.manual]),
             self._judge("8-2b", "ホストの停止か再起動の後に HostConnectedEvent が出る",
-                        [item for item in self.episodes if item.shutdown]),
+                        [item for item in self.episodes if item.shutdown],
+                        unlinked=self.kinds[SHUTDOWN] - self.linked_shutdowns),
             # vCenter の再起動そのものを表すイベントは読めないので、材料だけを出す。
             _verdict("8-2c", _UNKNOWN if self.kinds[CONNECTED] else empty, "vCenter の再起動の後に出るイベント",
                      f"connected_without_start={self.without_start} max_hosts_in_60s={self.burst}"),
@@ -378,10 +415,11 @@ def _around_line(history: _History, episode: _Episode) -> str:
 
 
 def _read_around(content: Any, episodes: list[_Episode], now: datetime) -> None:
-    """新しい順に、切断の前後の全種別を読む。決めた 6 種別のほかに何が出るかを見る。"""
-    newest = sorted(episodes, key=lambda episode: episode.start, reverse=True)[:_MAX_EPISODES]
+    """再接続が見つからない回を先に、残りは新しい順に、切断の前後の全種別を読む。決めた 6 種別のほかに何が出るかを見る。"""
+    chosen = sorted(
+        episodes, key=lambda episode: (episode.outcome == "no_event", episode.start), reverse=True)[:_MAX_EPISODES]
     end, read, failed, stopped = monotonic() + _AROUND_SECONDS, 0, 0, "-"
-    for number, episode in enumerate(newest, 1):
+    for number, episode in enumerate(chosen, 1):
         if (remaining := end - monotonic()) <= 0:
             stopped = "time_limit"
             break
@@ -444,6 +482,10 @@ class _Task:
     def migration(self) -> bool:
         return self.known and bool(_MIGRATION.search(self.name)) and not _NOT_MIGRATION.search(self.name)
 
+    @property
+    def unclassified(self) -> bool:
+        return self.known and not self.migration and bool(_MAYBE_MIGRATION.search(self.name))
+
     def targets(self, role: str) -> list[Any]:
         return [item for item in self.row["entities"] if item.role == role]
 
@@ -461,7 +503,8 @@ def _operation(info: Any, name: str) -> tuple[str, bool]:
     if name == "unknown":
         return name, False
     # descriptionId が無いと、本体はメソッドの名前を使う。pyVmomi の定義にあるものだけを出す。
-    if not info.descriptionId and isinstance(info.name, ManagedMethod):
+    if not info.descriptionId and isinstance(info.name, ManagedMethod) and not isinstance(
+            info.name, UnknownManagedMethod):
         return name, True
     return f"{_shape(name)}({len(name)})", False
 
@@ -529,10 +572,16 @@ def _task_verdicts(tasks: list[_Task], complete: bool) -> list[str]:
     others = sum(task.failed and task.migration and task.name not in CANDIDATES for task in tasks)
     # 表示できない名前のタスクは、移行かもしれない。
     hidden = sum(task.failed and not task.known for task in tasks)
-    state = _DIFFERENT if others else _UNKNOWN if hidden else _YES if candidates and complete else (
-        _UNKNOWN if candidates else empty)
+    unclassified = sum(task.failed and task.unclassified for task in tasks)
+    reasons = Counter(_reason(task.info) for task in tasks if task.failed and task.name in CANDIDATES)
+    by_other = sum(reasons[reason] for reason in ("system", "schedule", "alarm"))
+    # 手動の失敗だけでは、DRS の移行の名前は分からない。
+    state = (
+        _DIFFERENT if others else _UNKNOWN if hidden or unclassified or (candidates and not by_other) or not complete
+        else _YES if candidates else _NONE)
     lines.append(_verdict("8-4c", state, "失敗した移行の操作の名前は、候補の 2 つだけである",
-                          f"candidates={candidates} others={others} hidden_names={hidden}"))
+                          f"candidates={candidates} by_user={reasons['user']} by_other={by_other} others={others}"
+                          f" hidden_names={hidden} unclassified={unclassified}"))
     migrations = [task for task in tasks if task.migration]
     with_vm = sum(task.vm is not None for task in migrations)
     lines.append(_verdict(

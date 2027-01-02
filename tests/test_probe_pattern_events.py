@@ -12,6 +12,7 @@ from unittest.mock import Mock
 
 import pytest
 from pyVmomi import vim, vmodl
+from pyVmomi.VmomiSupport import UnknownManagedMethod
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from scripts import _probe_vcenter, probe_pattern_events as probe
@@ -239,15 +240,86 @@ def test_an_unread_state_does_not_prove_a_missing_reconnect(run):
     assert _verdicts(lines)["8-1"] == "判断できない"
 
 
-@pytest.mark.parametrize(("first", "second", "repeated"), [
-    (LOST, LOST, 1), (DISCONNECTED, DISCONNECTED, 1), (DISCONNECTED, LOST, 1),
+_NORMAL = [_event(LOST, 900, "host-3"), _event(CONNECTED, 899, "host-3")]
+_MANUAL = [_event(DISCONNECTED, 800, "host-3"), _event(CONNECTED, 799, "host-3")]
+_RESTART = [_event(SHUTDOWN, 701, "host-3"), _event(LOST, 700, "host-3"), _event(CONNECTED, 690, "host-3")]
+
+
+@pytest.mark.parametrize(("first", "second", "repeated", "automatic", "manual"), [
+    (LOST, LOST, 1, "判断できない", "確かめられた"), (DISCONNECTED, DISCONNECTED, 1, "確かめられた", "判断できない"),
+    (DISCONNECTED, LOST, 1, "判断できない", "判断できない"),
     # 切れたままのホストを、手動で切り離しただけ。
-    (LOST, DISCONNECTED, 0),
+    (LOST, DISCONNECTED, 0, "判断できない", "確かめられた"),
 ], ids=["lost-lost", "manual-manual", "manual-lost", "lost-manual"])
-def test_only_a_manual_disconnect_follows_without_a_recovery(run, first, second, repeated):
-    _, lines = run(_VCenter([_event(first, 300), _event(second, 200), _event(CONNECTED, 199)]), "--reconnect")
-    assert _line(lines, f"[8-1] episodes start={first} total=1 ").endswith(f" repeated_starts={repeated}")
-    assert "確かめられた" not in {_verdicts(lines)["8-1"]} | ({_verdicts(lines)["8-2a"]} if repeated else set())
+def test_only_a_manual_disconnect_follows_without_a_recovery(run, first, second, repeated, automatic, manual):
+    _, lines = run(_VCenter([*_NORMAL, *_MANUAL, _event(first, 220), _event(second, 200), _event(CONNECTED, 199)]), "--reconnect")
+    assert _line(lines, f"[8-1] episodes start={first} ").endswith(f" repeated_starts={repeated}")
+    assert (_verdicts(lines)["8-1"], _verdicts(lines)["8-2a"]) == (automatic, manual)
+
+
+@pytest.mark.parametrize("normal", [[], _NORMAL + _MANUAL + _RESTART], ids=["alone", "with-normal-ones"])
+@pytest.mark.parametrize("kind", [LOST, DISCONNECTED])
+def test_a_start_without_a_moid_leaves_the_reconnects_undecided(run, kind, normal):
+    _, lines = run(_VCenter([*normal, _event(kind, 300, None)]), "--reconnect")
+    for item in ("8-1", "8-2a", "8-2b"):
+        assert _verdicts(lines)[item] == "判断できない"
+        assert " without_moid=1 " in _line(lines, f"[{item}] verdict=")
+
+
+@pytest.mark.parametrize(("doubtful", "shown"), [
+    ([_event(LOST, 600), _event(DISCONNECTED, 300), _event(CONNECTED, 299)], " detached=1 "),
+    ([_event(DISCONNECTED, 600), _event(LOST, 300), _event(CONNECTED, 299)], " detached=1 "),
+    ([_event(LOST, 600), _event(REMOVED, 300)], " removed=1 "),
+], ids=["manual-disconnect-later", "lost-after-manual", "removed-later"])
+def test_an_episode_that_may_have_recovered_silently_blocks_the_automatic_one(run, doubtful, shown):
+    """間に再接続のイベントなしで復旧していたかもしれない回は、正常な回が別にあっても黙って外さない。"""
+    _, lines = run(_VCenter(_NORMAL + doubtful), "--reconnect")
+    assert _verdicts(lines)["8-1"] == "判断できない"
+    assert shown in _line(lines, "[8-1] verdict=")
+
+
+def test_a_detached_episode_without_a_reconnect_is_not_an_automatic_failure(run):
+    _, lines = run(_VCenter([_event(LOST, 600), _event(DISCONNECTED, 300)]), "--reconnect")
+    assert (_verdicts(lines)["8-1"], _verdicts(lines)["8-2a"]) == ("判断できない", "違った")
+
+
+@pytest.mark.parametrize(("item", "starts"), [
+    ("8-1", [LOST]), ("8-2a", [DISCONNECTED]), ("8-2b", [SHUTDOWN, LOST]),
+], ids=["automatic", "manual", "restart"])
+@pytest.mark.parametrize(("seconds", "normal", "verdict", "late"), [
+    (1800, [], "確かめられた", 0), (1801, [], "判断できない", 1), (1801, _NORMAL + _MANUAL + _RESTART, "確かめられた", 1),
+], ids=["30-minutes", "just-over", "with-normal-ones"])
+def test_a_late_reconnect_is_shown_but_not_counted(run, item, starts, seconds, normal, verdict, late):
+    events = [_event(kind, 600) for kind in starts] + [_event(CONNECTED, 600 - seconds / 60)]
+    _, lines = run(_VCenter(normal + events), "--reconnect")
+    assert _verdicts(lines)[item] == verdict
+    assert f" over_30min={late} " in _line(lines, f"[{item}] verdict=")
+
+
+@pytest.mark.parametrize("events", [
+    [_event(SHUTDOWN, 300), _event(CONNECTED, 290)],
+    [_event(SHUTDOWN, 300), _event(LOST, 260), _event(CONNECTED, 250)],
+    [_event(SHUTDOWN, 300)], [_event(SHUTDOWN, 300, None)],
+], ids=["no-disconnect", "forty-minutes-before", "nothing-after", "without-moid"])
+@pytest.mark.parametrize("normal", [[], _RESTART], ids=["alone", "with-a-normal-one"])
+def test_a_shutdown_without_an_episode_is_undecided(run, events, normal):
+    _, lines = run(_VCenter(normal + events), "--reconnect")
+    assert _verdicts(lines)["8-2b"] == "判断できない"
+    assert " unlinked_shutdowns=1 " in _line(lines, "[8-2b] verdict=")
+
+
+def test_an_unknown_episode_blocks_the_confirmation(run):
+    _, lines = run(_VCenter([*_NORMAL, _event(LOST, 300, "host-9")]), "--reconnect")
+    assert _verdicts(lines)["8-1"] == "判断できない"
+    assert " unknown=1 " in _line(lines, "[8-1] verdict=")
+
+
+@pytest.mark.parametrize(("events", "noted"), [([], True), ([_event(CONNECTED, 9)], True), (_NORMAL, False)],
+                         ids=["nothing", "no-start", "with-a-start"])
+def test_no_starts_come_with_a_note_about_the_filter(run, events, noted):
+    _, lines = run(_VCenter(events), "--reconnect")
+    notes = [line for line in lines if line.startswith("[8-1] note ")]
+    assert (["絞り込み" in line for line in notes]) == [True] * noted
 
 
 def test_a_disconnect_that_no_user_asked_for_is_not_manual(run):
@@ -318,6 +390,50 @@ def test_episodes_read_around_are_limited_to_the_newest(run, monkeypatch):
     assert [line.split()[3] for line in lines if line.startswith("[8-2] episode n=")] == [
         "minutes_ago=300", "minutes_ago=600"]
     assert _line(lines, "[8-2] around ").startswith("[8-2] around episodes=3 read=2 limit=2 failed=0 stopped_by=-")
+
+
+def test_an_episode_without_a_reconnect_is_read_around_first(run, monkeypatch):
+    monkeypatch.setattr(probe, "_MAX_EPISODES", 2)
+    events = [event for start in (300, 200, 100) for event in (
+        _event(LOST, start, "host-2"), _event(CONNECTED, start - 1, "host-2"))]
+    _, lines = run(_VCenter([_event(LOST, 900), *events]), "--reconnect")
+    assert [line.split()[3] for line in lines if line.startswith("[8-2] episode n=")] == [
+        "minutes_ago=900", "minutes_ago=100"]
+
+
+@pytest.mark.parametrize(("seconds", "read", "stopped"), [(0, 0, "time_limit"), (60, 1, "TimeoutError")],
+                         ids=["no-time-left", "fatal-error"])
+def test_reading_around_stops_without_changing_the_verdict(run, monkeypatch, seconds, read, stopped):
+    monkeypatch.setattr(probe, "_AROUND_SECONDS", seconds)
+    vcenter = _VCenter(_NORMAL + _MANUAL)
+    # 最初の読み取りは、行と空のページの 2 回。
+    vcenter.on_read = lambda number: number > 2 and _reject(TimeoutError("secret"))()
+    code, lines = run(vcenter, "--reconnect")
+    assert code == 0
+    assert f" read={read} " in _line(lines, "[8-2] around ") and f" stopped_by={stopped} " in _line(lines, "[8-2] around ")
+    assert _verdicts(lines)["8-1"] == "確かめられた"
+
+
+def test_nothing_is_read_around_after_a_fatal_error(run):
+    vcenter = _VCenter(_NORMAL)
+    vcenter.on_read = lambda number: number > 1 and _reject(TimeoutError("secret"))()
+    _, lines = run(vcenter, "--reconnect")
+    assert _line(lines, "[8-2] around ") == "[8-2] around skipped stopped_by=TimeoutError"
+    assert len(vcenter.filters) == 1
+
+
+@pytest.mark.parametrize("option", ["--reconnect", "--task-failures"])
+def test_a_collector_that_cannot_be_removed_fails(run, option):
+    vcenter = _VCenter()
+
+    def remove(mo, args):
+        vcenter.open.clear()
+        raise vmodl.fault.SystemError(msg="secret")
+
+    vcenter._Remove = remove
+    code, lines = run(vcenter, option)
+    assert code == 1
+    assert sum(line.endswith(" destroy=vmodl.fault.SystemError") for line in lines) == 1
 
 
 def test_a_removed_managed_object_does_not_stop_the_other_episodes(run):
@@ -464,6 +580,45 @@ def test_a_method_known_to_pyvmomi_is_shown_without_a_description(run):
     assert _verdicts(lines)["8-4c"] == "違った"
 
 
+def test_a_method_unknown_to_pyvmomi_is_never_shown(run):
+    task = _task(9, None)
+    task.name = UnknownManagedMethod("SecretVm-migrate_01")
+    _, lines = run(_VCenter(tasks=[task]), "--task-failures")
+    assert "[8-4] operation=shape:xxxxxxxx-xxxxxxx_xx(19) result=error count=1" in lines
+    assert _verdicts(lines)["8-4c"] == "判断できない"
+
+
+_BY_DRS = _task(300, reason=vim.TaskReasonSystem(), key=90)
+
+
+@pytest.mark.parametrize(("tasks", "shown", "verdict"), [
+    ([_task(9)], "by_user=1 by_other=0", "判断できない"),
+    ([_task(9, reason=vim.TaskReason())], "by_user=0 by_other=0", "判断できない"),
+    ([_task(9), _BY_DRS], "by_user=1 by_other=1", "確かめられた"),
+    ([_BY_DRS, _task(9, "Drm.ExecuteSomethingLRO")], "unclassified=1", "判断できない"),
+    ([_BY_DRS, _task(9, "StorageResourceManager.applyRecommendation")], "unclassified=1", "判断できない"),
+    ([_BY_DRS, _task(9, "ClusterComputeResource.applyRecommendation")], "unclassified=1", "判断できない"),
+    ([_task(9, "Drm.ExecuteSomethingLRO")], "unclassified=1", "判断できない"),
+    ([_BY_DRS, _task(9, "Drm.ExecuteSomethingLRO", canceled=True)], "unclassified=0", "確かめられた"),
+], ids=["user-only", "unknown-reason", "user-and-system", "drs", "storage-drs", "cluster-recommendation", "drs-only",
+        "canceled-drs"])
+def test_only_the_candidates_needs_failures_not_started_by_a_user(run, tasks, shown, verdict):
+    _, lines = run(_VCenter(tasks=tasks), "--task-failures")
+    assert _verdicts(lines)["8-4c"] == verdict
+    assert f" {shown} " in _line(lines, "[8-4c] verdict=") + " "
+
+
+@pytest.mark.parametrize("tasks", [[], [_BY_DRS]], ids=["alone", "with-a-normal-one"])
+def test_a_row_the_app_refuses_is_neither_logged_nor_ignored(run, tasks):
+    """本体は、キーが不正なタスクをログに書いて捨てる。その警告にはキーが入る。"""
+    broken = _task(9)
+    broken.key = "secret-key"
+    code, lines = run(_VCenter(tasks=[*tasks, broken]), "--task-failures")
+    assert code == 1
+    assert " dropped=1 complete=no " in _line(lines, "[read] what=tasks ")
+    assert (_verdicts(lines)["8-4a"], _verdicts(lines)["8-4c"]) == ("判断できない", "判断できない")
+
+
 def test_missing_targets_differ_from_the_plan(run):
     _, lines = run(_VCenter(tasks=[_task(9, locked=(), entity=False)]), "--task-failures")
     assert (_verdicts(lines)["1.4"], _verdicts(lines)["8-5"]) == ("違った", "違った")
@@ -497,7 +652,12 @@ def test_the_database_is_opened_read_only(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(_probe_vcenter, "create_async_engine", lambda url: opened.append(url) or create_async_engine(url))
     connect = Mock(return_value=vim.ServiceInstance("ServiceInstance", _VCenter()))
     monkeypatch.setattr(_probe_vcenter, "connect_vcenter", connect)
+    bound, closed = (Mock(wraps=getattr(probe, name)) for name in ("bind_settings", "_disconnect_within"))
+    monkeypatch.setattr(probe, "bind_settings", bound)
+    monkeypatch.setattr(probe, "_disconnect_within", closed)
     assert probe.main(["lab", "--reconnect"]) == 0
+    bound.assert_called_once_with(settings)
+    closed.assert_called_once_with(connect.return_value, probe._DISCONNECT_SECONDS, "")
     assert probe.main(["secret-absent", "--reconnect"]) == 1
     assert len(opened) == 2 and all("mode=ro" in url for url in opened)
     connect.assert_called_once()
