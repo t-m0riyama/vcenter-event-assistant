@@ -10,6 +10,9 @@ import pytest
 from scripts import ci_local, ci_postgres_local
 
 
+PYTEST_JOBS = ("python-tests", "auth-postgres", "data-postgres")
+
+
 @pytest.fixture(autouse=True)
 def isolated_lock(monkeypatch, tmp_path):
     """ci_local の中で流れるこのテストが、外側の ci_local の排他に当たらないようにする。"""
@@ -65,7 +68,29 @@ def test_workflow_commands_and_exclusions(xdist):
         ("e2e", "Install OS dependencies for Chromium"),
         ("e2e", "Download Playwright Chromium"),
         ("plugin-compose", "Verify plugin service isolation"),
+        *((job, f"Disk space {when} tests") for job in PYTEST_JOBS for when in ("before", "after")),
     } <= excluded
+
+
+@pytest.mark.parametrize("job", PYTEST_JOBS)
+def test_disk_space_is_recorded_around_every_pytest_step_without_deciding_the_result(job):
+    steps = ci_postgres_local.load_workflow()["jobs"][job]["steps"]
+    before, after = ([step for step in steps if step.get("name") == f"Disk space {when} tests"] for when in ("before", "after"))
+    assert len(before) == len(after) == 1
+    assert before[0]["run"] == after[0]["run"] and before[0]["run"].startswith("df -h ")
+    assert before[0]["continue-on-error"] is after[0]["continue-on-error"] is True
+    assert after[0]["if"] == "always()" and "if" not in before[0]
+    tests = [index for index, step in enumerate(steps) if "pytest" in step.get("run", "") and step not in (before[0], after[0])]
+    assert tests and steps.index(before[0]) < tests[0] and tests[-1] < steps.index(after[0])
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_command_added_to_a_disk_space_step_is_unclassified(when):
+    workflow = ci_postgres_local.load_workflow()
+    step = next(step for step in workflow["jobs"]["python-tests"]["steps"] if step.get("name") == f"Disk space {when} tests")
+    step["run"] = step["run"].rstrip() + "\nuv run new-check\n"
+    steps = ci_local.workflow_steps(workflow, xdist=True)
+    assert [step.name for step in steps if step.unclassified] == [f"Disk space {when} tests"]
 
 
 def test_only_and_skip_list_selected_jobs_without_running(monkeypatch, capsys):
