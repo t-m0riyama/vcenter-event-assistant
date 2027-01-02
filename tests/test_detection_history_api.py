@@ -21,6 +21,7 @@ from vcenter_event_assistant.db.models import (
     EventEntity,
     EventPatternDetectionRecord,
     EventPatternRecordCursor,
+    EventPatternStart,
     EventRecord,
     InventoryObject,
     InventoryRelation,
@@ -35,6 +36,7 @@ from vcenter_event_assistant.api.schemas.incident_timeline_view import (
 )
 from vcenter_event_assistant.db.session import session_scope
 from vcenter_event_assistant.services.event_patterns import history
+from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 from vcenter_event_assistant.services.incident_timeline_export import _highlights
 from vcenter_event_assistant.settings import get_settings
 from vcenter_event_assistant.settings_binding import bind_settings
@@ -85,6 +87,11 @@ async def _start_recording(vid: uuid.UUID, minute: float = -600) -> None:
         session.add(EventPatternRecordCursor(
             vcenter_id=vid, last_event_id=0, recorded_since=_at(minute), updated_at=datetime.now(timezone.utc),
         ))
+        # 移行で入る形（ハッシュは空）。
+        session.add_all(
+            EventPatternStart(vcenter_id=vid, pattern_id=p.id, effective_from=_at(minute), started_at=_at(minute))
+            for p in BUILTIN_PATTERNS
+        )
 
 
 def _row(vid: uuid.UUID, subject: str, first: float, last: float, **extra) -> EventPatternDetectionRecord:
@@ -245,7 +252,34 @@ async def test_history_list_rejects_bad_input_and_says_not_recorded(client):
     })).status_code == 422
     body = (await client.get(URL, params={"vcenter_id": str(vid)})).json()
     assert body == {"status": "not_recorded", "reason": "no_cursor", "recorded_since": None, "window_days": 90,
-                    "items": [], "next_cursor": None}
+                    "later_starts": [], "items": [], "next_cursor": None}
+
+
+@pytest.mark.asyncio
+async def test_history_list_tells_the_patterns_whose_recording_started_later(client):
+    """vCenter の始まりより遅いパターンだけを挙げる。パターンで絞ると、そのパターンの始まりを返す。"""
+    vid = await _vc()
+    await _start_recording(vid)
+    async with session_scope() as session:
+        (await session.get(EventPatternStart, (vid, "pdl"))).started_at = _at(-100)
+        (await session.get(EventPatternStart, (vid, "ha-failover"))).started_at = _at(-700)
+        (await session.get(EventPatternStart, (vid, "apd-timeout"))).started_at = None
+        (await session.get(EventPatternStart, (vid, FLAPPING))).definition_hash = "changed"
+    utc = lambda minute: _at(minute).isoformat().replace("+00:00", "Z")  # noqa: E731
+    body = (await client.get(URL, params={"vcenter_id": str(vid)})).json()
+    assert (body["status"], body["recorded_since"]) == ("recorded", utc(-600))
+    assert body["later_starts"] == [
+        {"pattern_id": "apd-timeout", "title": "APD のタイムアウト", "recorded_since": None},
+        {"pattern_id": FLAPPING, "title": "ホストの切断の繰り返し", "recorded_since": None},
+        {"pattern_id": "pdl", "title": "デバイスの恒久的な喪失（PDL）", "recorded_since": utc(-100)},
+    ]
+    for pattern, expected in (
+        ("pdl", ("recorded", None, utc(-100))), ("ha-failover", ("recorded", None, utc(-600))),
+        ("apd-timeout", ("not_recorded", "no_cursor", None)),
+    ):
+        body = (await client.get(URL, params={"vcenter_id": str(vid), "pattern": pattern})).json()
+        assert (body["status"], body["reason"], body["recorded_since"]) == expected, pattern
+        assert body["later_starts"] == []
 
 
 @pytest.mark.asyncio

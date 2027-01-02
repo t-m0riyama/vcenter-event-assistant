@@ -48,19 +48,33 @@ class DetectionRecordRead(BaseModel):
     host_overflow: bool = Field(default=False, description="まとまりのホストが 500 台の上限に達した")
 
 
+class LaterStartRead(BaseModel):
+    """記録の始まりが vCenter より遅いパターン（Issue #575 の PR B2）。"""
+
+    pattern_id: str
+    title: str
+    recorded_since: datetime | None = Field(description="このパターンの記録の始まり。まだ記録していなければ None")
+
+
 class DetectionHistoryPage(BaseModel):
     status: Literal["recorded", "not_recorded"] = Field(
         description="not_recorded は、記録のジョブを止めている・この vCenter の記録がまだ無い・ジョブが動いていない",
     )
     reason: Literal["disabled", "no_cursor", "stale"] | None = Field(
-        default=None, description="not_recorded の理由（タイムラインの history の reason と同じ）。recorded なら None",
+        default=None, description="not_recorded の理由（タイムラインの history の reason と同じ）。recorded なら None。"
+        "pattern で絞ったときの no_cursor は、そのパターンを今の条件でまだ記録していないときも含む",
     )
     recorded_since: datetime | None = Field(
         default=None,
         description="回数を数えられる範囲の始まり（これより後に終わった検知はすべて記録した確かな下限と、"
-        "保持期間の始まりの遅いほう）。"
+        "保持期間の始まりの遅いほう）。pattern で絞ったときは、そのパターンの始まりとの遅いほう。"
         "これより前の行も返すが、間に読めなかった範囲がありうる",
     )
     window_days: int | None = Field(default=None, description="記録の保持期間（日）。0（消さない）なら None")
+    later_starts: list[LaterStartRead] = Field(
+        default_factory=list,
+        description="記録の始まりが recorded_since より遅いパターン（後から足した・条件を変えた・行数の上限で省いた）。"
+        "パターンの ID の順。pattern で絞ったときと recorded_since が None のときは空",
+    )
     items: list[DetectionRecordRead]
     next_cursor: str | None = None

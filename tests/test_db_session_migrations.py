@@ -2646,6 +2646,118 @@ async def test_detection_records_migration_round_trip(tmp_path, backend) -> None
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_event_pattern_starts_migration_keeps_the_counts(tmp_path, backend) -> None:
+    """記録のカーソルのある vCenter に、今の 8 種類の行が入り、過去の回数が変わらない（Issue #575 の PR B2）。"""
+    import os
+    from datetime import datetime, timedelta, timezone
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+    from vcenter_event_assistant.db.models import EventPatternDetectionRecord, EventPatternRecordCursor, VCenter
+    from vcenter_event_assistant.services.event_patterns import history
+    from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
+    from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
+    from vcenter_event_assistant.services.event_patterns.starts import definition_hash, read_starts
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'pattern_starts.db'}"
+    settings = get_settings().model_copy(update={"database_url": url})
+    cfg = alembic_config(settings=settings)
+    engine = create_async_engine(url)
+    # 親を付け替えたら、ここも付け替える（マイグレーションの down_revision と同じ値）。
+    before, revision = "b567d1b2c3d4", "a575b1c2d3e4"
+    since = datetime(2026, 12, 10, 1, 2, 3, 456789, tzinfo=timezone.utc)
+    now = since + timedelta(days=20)
+    recorded, empty = uuid4(), uuid4()
+    flapping = next(p for p in BUILTIN_PATTERNS if p.id == "host-conn-flapping")
+    migrated = {
+        "host-conn-flapping", "host-reconnect-failed", "apd-timeout", "apd-repeated", "nic-link-flapping",
+        "ha-failover", "vmotion-failures", "pdl",
+    }
+
+    def migrate(conn, action, target):
+        _run_with_connection(conn, cfg, lambda cc: action(cc, target))
+
+    async def count(conn):
+        current = PatternDetection(
+            flapping, recorded, "host-1", "esx-1", "HostSystem", now - timedelta(minutes=5), now, (9,),
+        )
+        async with AsyncSession(bind=conn, join_transaction_mode="create_savepoint") as session:
+            [found] = await history.read_detection_history(session, [current], settings=settings, now=now)
+        return found.status, found.count, found.recorded_since
+
+    async def starts(conn):
+        async with AsyncSession(bind=conn, join_transaction_mode="create_savepoint") as session:
+            rows = await read_starts(session, [recorded, empty])
+        return {key: (row.definition_hash, row.effective_from, row.started_at) for key, row in rows.items()}
+
+    try:
+        async with engine.connect() as conn:
+            if backend == "sqlite":
+                await conn.execute(text("PRAGMA foreign_keys=ON"))
+                await conn.commit()
+            async with conn.begin() as tx:
+                if backend == "postgres":
+                    schema_name = f"pattern_starts_{uuid4().hex}"
+                    await conn.execute(text(f"CREATE SCHEMA {schema_name}"))
+                    await conn.execute(text(f"SET LOCAL search_path TO {schema_name}"))
+                await conn.run_sync(migrate, command.upgrade, before)
+                for vc in (recorded, empty):
+                    await conn.execute(VCenter.__table__.insert().values(
+                        id=vc, name=f"vc-{vc.hex}", host="h", port=443, username="u", password="p", is_enabled=True,
+                    ))
+                await conn.execute(EventPatternRecordCursor.__table__.insert().values(
+                    vcenter_id=recorded, last_event_id=5, recorded_since=since, updated_at=now,
+                ))
+                for day in (1, 2):
+                    at = since + timedelta(days=day)
+                    await conn.execute(EventPatternDetectionRecord.__table__.insert().values(
+                        vcenter_id=recorded, pattern_id=flapping.id, unit_kind="entity", subject_key="host-1",
+                        first_utc=at, last_utc=at, event_count=3, max_event_id=day, samples=[], created_at=at,
+                        updated_at=at,
+                    ))
+                for _ in range(2):
+                    await conn.run_sync(migrate, command.upgrade, revision)
+                    assert await starts(conn) == {(recorded, pid): ("", since, since) for pid in migrated}
+                    # 表ができた後で止まった移行をやり直しても、行がそろう。
+                    await conn.execute(text("DELETE FROM event_pattern_starts WHERE pattern_id = 'pdl'"))
+                    await conn.run_sync(migrate, command.stamp, before)
+                    await conn.run_sync(migrate, command.upgrade, "head")
+                    assert await get_applied_alembic_revision(conn) == get_alembic_head(settings=settings)
+                    assert await starts(conn) == {(recorded, pid): ("", since, since) for pid in migrated}
+                    assert await count(conn) == ("recorded", 2, since)
+                    await conn.run_sync(migrate, command.downgrade, before)
+                await conn.run_sync(migrate, command.upgrade, "head")
+                # 最初の回は、時刻を変えずにハッシュを埋める。カーソルの無かった vCenter は、窓の始まりから数える。
+                async with AsyncSession(bind=conn, join_transaction_mode="create_savepoint") as session:
+                    for vc in (recorded, empty):
+                        assert await history.record_detections_for_vcenter(
+                            session, vc, settings=settings.model_copy(update={"event_retention_days": 30}), now=now,
+                        )
+                    await session.commit()
+                assert await count(conn) == ("recorded", 2, since)
+                after = await starts(conn)
+                window_from = now - timedelta(minutes=settings.detection_record_window_minutes)
+                for pattern in BUILTIN_PATTERNS:
+                    if pattern.id in migrated:
+                        assert after[recorded, pattern.id] == (definition_hash(pattern), since, since)
+                    assert after[empty, pattern.id] == (definition_hash(pattern), now, window_from)
+                await conn.execute(VCenter.__table__.delete())
+                assert await conn.scalar(text("SELECT count(*) FROM event_pattern_starts")) == 0
+                await tx.rollback()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
 async def test_incident_llm_tables_migration_round_trip(tmp_path, backend) -> None:
     """LLM の文とプレビューの一時保存の表を足す（Issue #555 の PR C1）。形はモデルから作って比べる。"""
     import os
