@@ -1044,9 +1044,10 @@ async def test_pdl_pattern_reads_saved_arguments_on_each_dialect(session: AsyncS
         session.add(row)
         rows.append(row)
     await session.flush()
-    detections, omitted = await query_event_patterns(
+    result = await query_event_patterns(
         session, FROM, TO, vcenter_id=vid, entity_moid=None, patterns=[pdl],
     )
+    detections, omitted = result.detections, result.omitted
     assert omitted == []
     ids = [row.id for row in rows]
     assert sorted(((d.device_id or ""), d.event_ids) for d in detections) == [
@@ -1077,9 +1078,10 @@ async def test_apd_pattern_reads_the_message_device_on_each_dialect(session: Asy
             )],
         ))
     await session.flush()
-    [detection], omitted = await query_event_patterns(
+    result = await query_event_patterns(
         session, FROM, TO, vcenter_id=vid, entity_moid=None, patterns=[apd],
     )
+    [detection], omitted = result.detections, result.omitted
     assert omitted == []
     assert (detection.device_id, detection.group_device_id) == (None, "naa.600A0001")
 async def test_timeline_related_entity_on_each_dialect(session: AsyncSession) -> None:

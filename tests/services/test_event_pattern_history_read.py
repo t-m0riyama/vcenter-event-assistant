@@ -45,10 +45,11 @@ async def _current(vid, from_minute: float, to_minute: float, now=None, **overri
         if now is None:
             cursor = await session.get(EventPatternRecordCursor, vid)
             now = _NOW if cursor is None else as_utc(cursor.updated_at) + timedelta(minutes=1)
-        detections, _ = await query_event_patterns(
+        result = await query_event_patterns(
             session, _at(from_minute), _at(to_minute), vcenter_id=vid, entity_moid=None,
             patterns=BUILTIN_PATTERNS,
         )
+        detections = result.detections
         relations = await read_group_relations_safely(session, detections, context="test")
         groups = [g for g in group_detections(detections, relations.clusters, relations.local_devices)
                   if isinstance(g, DetectionGroup)]

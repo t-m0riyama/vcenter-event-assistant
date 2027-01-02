@@ -32,8 +32,8 @@ class PatternCatalog:
 
     @property
     def event_types(self) -> frozenset[str]:
-        """判定に使う定義の、段のイベント種別のすべて。"""
-        return frozenset(name for pattern in self.active for step in pattern.steps for name in step.event_types)
+        """判定に使う定義の、段と待つイベント種別のすべて。"""
+        return frozenset(name for pattern in self.active for name in pattern.event_types)
 
 
 async def read_pattern_catalog(session: AsyncSession) -> PatternCatalog:

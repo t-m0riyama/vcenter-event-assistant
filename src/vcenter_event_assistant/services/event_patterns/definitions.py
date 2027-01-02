@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 PatternLevel = Literal["critical", "error", "warning"]
-PatternKind = Literal["repeat", "sequence", "occurrence"]
+PatternKind = Literal["repeat", "sequence", "occurrence", "absence"]
 PatternSubject = Literal["device"]
 # 複数のホストの検知をまとめる層（Issue #573）。cluster はクラスタ、device_or_cluster は共有のデバイス ID で、
 # 取れなければクラスタ。None はまとめない（ha-failover はすでにクラスタ単位）。
@@ -38,6 +38,18 @@ class EventPattern:
     collapse_seconds: int = 0
     subject: PatternSubject | None = None
     group_by: PatternGroupBy | None = None
+    # ``absence`` だけが使う、起きるはずのイベントの種別。``steps``（起点の種別）に入れないのは、手順の候補が
+    # ``steps`` の全種別を見るため（Issue #575 の計画書 2.2）。
+    awaits: frozenset[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        if self.kind == "absence" and not self.awaits:
+            raise ValueError(f"{self.id}: absence には awaits が要る")
+
+    @property
+    def event_types(self) -> frozenset[str]:
+        """判定に読むイベントの種別のすべて（待つ種別を含む）。"""
+        return self.awaits.union(*(step.event_types for step in self.steps))
 
 
 def _step(*event_types: str) -> PatternStep:

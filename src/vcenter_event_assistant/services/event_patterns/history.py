@@ -176,11 +176,11 @@ async def _query_ranges(
     detections: list[PatternDetection] = []
     omitted: list[str] = []
     for (start, end), same in by_range.items():
-        found, over = await query_event_patterns(
+        found = await query_event_patterns(
             session, start, end, vcenter_id=vcenter_id, entity_moid=None, patterns=same,
         )
-        detections.extend(found)
-        omitted.extend(over)
+        detections.extend(found.detections)
+        omitted.extend(found.omitted)
     return detections, omitted
 
 
@@ -454,6 +454,13 @@ async def record_detections_for_vcenter(
     # 定義の始まりは、定義より先に読む（理由は write_recorded_starts）。
     starts = await read_starts(session, [vcenter_id])
     catalog = await read_pattern_catalog(session)
+    # 「起きていない」は、まだ記録しない（Issue #575 の PR D2 で足す）。種別も、遅れて届いたかの判定から外す。始まりの行は
+    # アラートの評価が使うので、読めない定義と同じ扱いにして、消さず、記録したとも書かない。
+    unrecorded = {p.id for p in catalog.active if p.kind == "absence"}
+    catalog = replace(
+        catalog, active=tuple(p for p in catalog.active if p.id not in unrecorded),
+        unreadable=catalog.unreadable | unrecorded,
+    )
     patterns = catalog.active
     # 読む前の最大の ID をカーソルにする。読んでいる間に入ったイベントは次の回に拾う。
     max_id = await session.scalar(select(func.max(EventRecord.id)).where(EventRecord.vcenter_id == vcenter_id)) or 0
@@ -473,9 +480,10 @@ async def record_detections_for_vcenter(
         event_types=catalog.event_types, settings=settings, now=now,
     )
 
-    detections, omitted = await query_event_patterns(
+    found = await query_event_patterns(
         session, window_from, now, vcenter_id=vcenter_id, entity_moid=None, patterns=patterns,
     )
+    detections, omitted = found.detections, found.omitted
     if omitted:
         logger.warning(
             "検知の記録: vCenter %s で行数の上限を超えたため、この回は記録せず、"

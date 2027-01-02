@@ -1862,10 +1862,11 @@ def _detected_pattern_row(row: PatternDetection | DetectionGroup, ctx: _GroupCon
 
 
 async def _collect_detected_patterns(session: AsyncSession, scope: _Scope) -> _DetectedPatterns:
-    detections, omitted = await query_event_patterns(
+    result = await query_event_patterns(
         session, scope.from_utc, scope.to_utc, vcenter_id=scope.vcenter_id, entity_moid=scope.entity_moid,
-        patterns=scope.pattern_catalog.active,
+        patterns=scope.pattern_catalog.active, now=utcnow(),
     )
+    detections = result.detections
     if scope.entity_moid is None and scope.entity:
         detections = [d for d in detections if entity_matches(d.entity_name, scope.entity)]
     sort_detections_for_display(detections)
@@ -1895,7 +1896,7 @@ async def _collect_detected_patterns(session: AsyncSession, scope: _Scope) -> _D
         total=len(detections),
         rows=[_detected_pattern_row(r, ctx) for r in kept_rows],
         rows_total=len(rows),
-        omitted=omitted,
+        omitted=result.omitted,
     )
 
 

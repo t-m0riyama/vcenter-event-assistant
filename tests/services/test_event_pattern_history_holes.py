@@ -33,10 +33,11 @@ async def _answer(vid, end_minute: float, monkeypatch):
     """全部の時間を、上限を戻して一度に読んだ検知（答え）。"""
     monkeypatch.setattr(query, "PATTERN_ROW_LIMIT", _LIMIT)
     async with session_scope() as session:
-        detections, omitted = await query_event_patterns(
+        result = await query_event_patterns(
             session, _at(-30 * DAY), _at(end_minute), vcenter_id=vid, entity_moid=None,
             patterns=BUILTIN_PATTERNS,
         )
+        detections, omitted = result.detections, result.omitted
     assert omitted == []
     return [d for d in detections if d.pattern.id == FLAPPING]
 

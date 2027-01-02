@@ -472,10 +472,11 @@ async def test_pattern_material_skips_at_moids_with_a_warning(
         caplog.clear()
         async with session_scope() as session:
             with caplog.at_level(logging.WARNING):
-                detections, _ = await query_event_patterns(
+                result = await query_event_patterns(
                     session, T0 - timedelta(hours=1), T0 + timedelta(hours=1), vcenter_id=VID, entity_moid=None,
                     patterns=[FLAPPING],
                 )
+                detections = result.detections
         assert {d.entity_moid for d in detections} == {"host-9"}
         return [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
 

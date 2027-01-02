@@ -26,7 +26,7 @@ from vcenter_event_assistant.db.models import (
     EventRecord,
     VCenter,
 )
-from vcenter_event_assistant.services.event_patterns import history
+from vcenter_event_assistant.services.event_patterns import catalog, history
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
 from vcenter_event_assistant.services.event_patterns.starts import claim_start, definition_hash, read_starts
 from vcenter_event_assistant.settings import Settings
@@ -176,6 +176,39 @@ async def test_a_row_put_back_while_the_run_drops_a_definition_is_kept(sessions,
         rows = await read_starts(session, [vid])
     assert rows[vid, "added"].effective_from == _at(20)
     assert (vid, "untouched") not in rows
+
+
+async def test_recording_keeps_the_start_of_an_absence_pattern(sessions, monkeypatch) -> None:
+    """「起きていない」の始まりの行は、消さず、記録したとも書かない（記録は Issue #575 の PR D2 で足す）。
+
+    行はアラートの評価が書く。消すと、次の評価が新しい ``effective_from`` で足し直し、いつまでも通知されない。
+    """
+    absence = replace(
+        BUILTIN_PATTERNS[0], id="not-back", kind="absence", min_count=None, group_by=None,
+        awaits=frozenset({"vim.event.HostConnectedEvent"}),
+    )
+    monkeypatch.setattr(catalog, "BUILTIN_PATTERNS", (*BUILTIN_PATTERNS, absence))
+    vid = await _vcenter(sessions)
+    async with sessions.begin() as session:
+        await claim_start(session, vid, absence, None, now=_at(0))
+        # 定義から消えたパターンの行は、今までどおり消す。
+        await claim_start(session, vid, replace(BUILTIN_PATTERNS[0], id="removed"), None, now=_at(0))
+    for minute in (30, 35):
+        async with sessions.begin() as session:
+            assert await history.record_detections_for_vcenter(session, vid, settings=SETTINGS, now=_at(minute))
+    async with sessions() as session:
+        rows = {pattern_id: row for (_, pattern_id), row in (await read_starts(session, [vid])).items()}
+        states = await history.pattern_recording_states(
+            session, [vid], {absence.id: absence}, settings=SETTINGS, now=_at(36),
+        )
+        assert await session.get(EventPatternStart, (vid, "removed")) is None
+    found = rows.pop("not-back")
+    assert (found.definition_hash, found.effective_from, found.started_at) == (definition_hash(absence), _at(0), None)
+    assert {p: (r.effective_from, r.started_at) for p, r in rows.items()} == {
+        p.id: (_at(30), _at(30 - 120)) for p in BUILTIN_PATTERNS
+    }
+    # 記録していないので、過去の回数を「0 回」と言わない。
+    assert (states[vid, "not-back"].recording, states[vid, "not-back"].reason) == (False, "no_cursor")
 
 
 async def test_postgres_skips_the_run_while_another_holds_the_lock() -> None:

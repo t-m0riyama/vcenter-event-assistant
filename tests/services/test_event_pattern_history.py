@@ -777,10 +777,11 @@ async def test_detections_that_group_together_are_recorded_together(seed, interv
         await _record(vid, now, detection_record_window_minutes=window)
 
     async with session_scope() as session:
-        detections, omitted = await query.query_event_patterns(
+        result = await query.query_event_patterns(
             session, _at(-1000), _at(end), vcenter_id=vid, entity_moid=None,
             patterns=BUILTIN_PATTERNS,
         )
+        detections, omitted = result.detections, result.omitted
         relations = await read_group_relations_safely(session, detections, context="test", now=_at(end))
     assert omitted == []
     groups = [

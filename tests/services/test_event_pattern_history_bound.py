@@ -56,10 +56,11 @@ class _World:
         monkeypatch.setattr(query, "PATTERN_ROW_LIMIT", _LIMIT)
         try:
             async with session_scope() as session:
-                answer, omitted = await query_event_patterns(
+                result = await query_event_patterns(
                     session, _at(-30 * DAY), _at(end_minute), vcenter_id=twin, entity_moid=None,
                     patterns=BUILTIN_PATTERNS,
                 )
+                answer, omitted = result.detections, result.omitted
         finally:
             monkeypatch.setattr(query, "PATTERN_ROW_LIMIT", limit)
         assert omitted == []
