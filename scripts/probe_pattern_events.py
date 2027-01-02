@@ -17,6 +17,7 @@ import asyncio
 import logging
 import re
 import sys
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -200,9 +201,11 @@ class _Episode:
     kind: str
     start: datetime
     last_start: str
-    manual: bool
+    # 途中に HostDisconnectedEvent があるか。そのうち、利用者の操作によるものがあるか。
+    detached: bool = False
+    manual: bool = False
     shutdown: bool = False
-    # 間に再接続の無いまま、切断が続いた数。
+    # 間に再接続の無いまま切断が続いた数。切れたままのホストを切り離した分（切断 → 手動の切断）は、自然なので除く。
     repeated: int = 0
     end: datetime | None = None
     outcome: str = "unknown"
@@ -214,30 +217,53 @@ class _Episode:
         return round((self.end - self.start).total_seconds())
 
 
+def _disconnect_reason(event: Any) -> str:
+    codes: Any = vim.event.HostDisconnectedEvent.ReasonCode
+    reason = getattr(event, "reason", None)
+    return str(reason) if reason in codes.values else "other"
+
+
+def _most_hosts_in_a_minute(connected: list[tuple[datetime, str]]) -> int:
+    connected = sorted(connected)
+    inside: Counter[str] = Counter()
+    most = first = 0
+    for when, host in connected:
+        inside[host] += 1
+        while when - connected[first][0] > timedelta(seconds=60):
+            left = connected[first][1]
+            inside[left] -= 1
+            if not inside[left]:
+                del inside[left]
+            first += 1
+        most = max(most, len(inside))
+    return most
+
+
 class _Reconnects:
     def __init__(self, history: _History, states: dict[str, str], now: datetime) -> None:
         self.kinds: Counter[str] = Counter()
         self.with_moid: Counter[str] = Counter()
         self.roles: Counter[tuple[str, str, str]] = Counter()
         self.next: Counter[tuple[str, str]] = Counter()
+        self.reasons: Counter[str] = Counter()
         self.episodes: list[_Episode] = []
         self.without_start = 0
         self.complete = history.complete
-        by_host: dict[str, list[tuple[datetime, str, bool]]] = defaultdict(list)
-        for _, row in history.rows:
+        by_host: dict[str, list[tuple[datetime, str, bool, str]]] = defaultdict(list)
+        for event, row in history.rows:
             kind, host = _kind(row["event_type"]), _host_of(row)
+            reason = _disconnect_reason(event) if kind == DISCONNECTED else ""
             self.kinds[kind] += 1
+            self.reasons.update([reason] if reason else [])
             self.roles.update((kind, item.role, item.entity_type or "-") for item in row["entities"])
             if host is not None:
                 self.with_moid[kind] += 1
-                by_host[host].append((row["occurred_at"], kind, bool((row["user_name"] or "").strip())))
-        connected = []
+                by_host[host].append((row["occurred_at"], kind, bool((row["user_name"] or "").strip()), reason))
+        connected: list[tuple[datetime, str]] = []
         for host, events in by_host.items():
             self._pair(host, events)
-            connected += [(when, host) for when, kind, _ in events if kind == CONNECTED]
-        self.burst = max(
-            (len({host for when, host in connected if timedelta() <= when - first <= timedelta(seconds=60)})
-             for first, _ in connected), default=0)
+            connected += [(when, host) for when, kind, *_ in events if kind == CONNECTED]
+        self.burst = _most_hosts_in_a_minute(connected)
         # 参照の無い再接続があると、どのホストにも「再接続が無い」と言えない。
         provable = self.complete and self.with_moid[CONNECTED] == self.kinds[CONNECTED]
         for episode in self.episodes:
@@ -249,21 +275,22 @@ class _Reconnects:
                     else "waiting" if episode.start + _WAIT > now
                     else "no_event")
 
-    def _pair(self, host: str, events: list[tuple[datetime, str, bool]]) -> None:
+    def _pair(self, host: str, events: list[tuple[datetime, str, bool, str]]) -> None:
         current: _Episode | None = None
         shutdown: datetime | None = None
-        for index, (when, kind, user) in enumerate(events):
+        for index, (when, kind, user, reason) in enumerate(events):
             if kind == SHUTDOWN:
                 shutdown = when
             if kind in _STARTS:
                 self.next[kind, events[index + 1][1] if index + 1 < len(events) else "none"] += 1
                 if current is None:
-                    current = _Episode(host, kind, when, kind, False)
+                    current = _Episode(host, kind, when, kind)
                     self.episodes.append(current)
                 else:
-                    current.repeated += kind == current.last_start == LOST
+                    current.repeated += (current.last_start, kind) != (LOST, DISCONNECTED)
                     current.last_start = kind
-                current.manual |= kind == DISCONNECTED
+                current.detached |= kind == DISCONNECTED
+                current.manual |= reason == "userRequest"
             if current is not None and shutdown is not None and current.start - shutdown <= _WAIT:
                 current.shutdown = True
             if kind in (CONNECTED, REMOVED):
@@ -298,6 +325,7 @@ class _Reconnects:
                 lines += [
                     f"[8-1] reconnected_by start={start} user={user} count={n}"
                     for user, n in sorted(Counter(_yes(episode.user) for episode in done).items())]
+        lines += [f"[8-2] disconnected reason={reason} count={n}" for reason, n in sorted(self.reasons.items())]
         lines.append(f"[8-2] connected_without_start={self.without_start} max_hosts_in_60s={self.burst}")
         return lines
 
@@ -310,7 +338,7 @@ class _Reconnects:
             state = _DIFFERENT
         elif not episodes:
             state = _NONE if self.complete else _UNKNOWN
-        elif done and not repeated and not outcomes["unknown"]:
+        elif done and self.complete and not repeated and not outcomes["unknown"]:
             state = _YES
         else:
             state = _UNKNOWN
@@ -324,7 +352,7 @@ class _Reconnects:
         empty = _NONE if self.complete else _UNKNOWN
         return [
             self._judge("8-1", "切断から自動で復旧すると HostConnectedEvent が出る",
-                        [item for item in self.episodes if item.kind == LOST and not item.manual], automatic=True),
+                        [item for item in self.episodes if item.kind == LOST and not item.detached], automatic=True),
             self._judge("8-2a", "手動の切断から再接続すると HostConnectedEvent が出る",
                         [item for item in self.episodes if item.manual]),
             self._judge("8-2b", "ホストの停止か再起動の後に HostConnectedEvent が出る",
@@ -332,7 +360,7 @@ class _Reconnects:
             # vCenter の再起動そのものを表すイベントは読めないので、材料だけを出す。
             _verdict("8-2c", _UNKNOWN if self.kinds[CONNECTED] else empty, "vCenter の再起動の後に出るイベント",
                      f"connected_without_start={self.without_start} max_hosts_in_60s={self.burst}"),
-            _verdict("8-3", empty if not removed else _YES if with_moid == removed else _DIFFERENT,
+            _verdict("8-3", empty if not removed else _DIFFERENT if with_moid < removed else _YES if self.complete else _UNKNOWN,
                      "HostRemovedEvent にホストの moid が入る", f"events={removed} host_moid={with_moid}"),
         ]
 
@@ -453,8 +481,9 @@ def _most_in_an_hour(tasks: Iterable[_Task]) -> list[int]:
     for task in tasks:
         if task.failed and task.vm:
             times[task.vm].append(task.row["occurred_at"])
+    # 行は時刻の順に並んでいる。
     return [
-        max(sum(timedelta() <= when - first <= timedelta(minutes=60) for when in found) for first in found)
+        max(bisect_right(found, first + timedelta(minutes=60)) - index for index, first in enumerate(found))
         for found in times.values()]
 
 
@@ -507,7 +536,7 @@ def _task_verdicts(tasks: list[_Task], complete: bool) -> list[str]:
     migrations = [task for task in tasks if task.migration]
     with_vm = sum(task.vm is not None for task in migrations)
     lines.append(_verdict(
-        "1.4", empty if not migrations else _YES if with_vm == len(migrations) else _DIFFERENT,
+        "1.4", empty if not migrations else _DIFFERENT if with_vm < len(migrations) else _YES if complete else _UNKNOWN,
         "移行のタスクの entity に VM の moid が入る", f"tasks={len(migrations)} entity_vm={with_vm}"))
     locked = sum(bool(task.targets("locked")) for task in tasks)
     lines.append(_verdict(

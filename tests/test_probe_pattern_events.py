@@ -36,7 +36,7 @@ def _ago(minutes):
     return NOW - timedelta(minutes=minutes)
 
 
-def _event(kind, minutes, host="host-1", *, user="", key=1):
+def _event(kind, minutes, host="host-1", *, user="", key=1, reason="userRequest"):
     """``host`` が None なら、名前だけで参照の無いホスト。種別が pyVmomi の型でなければ EventEx にする。"""
     argument = vim.event.HostEventArgument(name="secret-esx")
     if host:
@@ -46,6 +46,8 @@ def _event(kind, minutes, host="host-1", *, user="", key=1):
         fullFormattedMessage="secret message 倉庫", datacenter=vim.event.DatacenterEventArgument(
             name="secret-dc", datacenter=vim.Datacenter("datacenter-9")),
     )
+    if kind in (DISCONNECTED, SHUTDOWN):
+        common["reason"] = reason if kind == DISCONNECTED else "secret reason"
     typed = getattr(vim.event, kind.removeprefix("vim.event."), None)
     return typed(**common) if typed else vim.event.EventEx(
         eventTypeId=kind, objectId=host, objectType=vim.HostSystem, objectName="secret-esx", **common)
@@ -237,6 +239,26 @@ def test_an_unread_state_does_not_prove_a_missing_reconnect(run):
     assert _verdicts(lines)["8-1"] == "判断できない"
 
 
+@pytest.mark.parametrize(("first", "second", "repeated"), [
+    (LOST, LOST, 1), (DISCONNECTED, DISCONNECTED, 1), (DISCONNECTED, LOST, 1),
+    # 切れたままのホストを、手動で切り離しただけ。
+    (LOST, DISCONNECTED, 0),
+], ids=["lost-lost", "manual-manual", "manual-lost", "lost-manual"])
+def test_only_a_manual_disconnect_follows_without_a_recovery(run, first, second, repeated):
+    _, lines = run(_VCenter([_event(first, 300), _event(second, 200), _event(CONNECTED, 199)]), "--reconnect")
+    assert _line(lines, f"[8-1] episodes start={first} total=1 ").endswith(f" repeated_starts={repeated}")
+    assert "確かめられた" not in {_verdicts(lines)["8-1"]} | ({_verdicts(lines)["8-2a"]} if repeated else set())
+
+
+def test_a_disconnect_that_no_user_asked_for_is_not_manual(run):
+    _, lines = run(_VCenter([
+        _event(DISCONNECTED, 300, reason="agentUpgrade"), _event(CONNECTED, 299),
+        _event(DISCONNECTED, 200, reason="secret-reason"), _event(CONNECTED, 199)]), "--reconnect")
+    assert "[8-2] disconnected reason=agentUpgrade count=1" in lines
+    assert "[8-2] disconnected reason=other count=1" in lines
+    assert (_verdicts(lines)["8-1"], _verdicts(lines)["8-2a"]) == ("該当なし", "該当なし")
+
+
 def test_repeated_disconnects_are_one_episode_and_block_the_confirmation(run):
     """切断が、間に再接続の無いまま 2 回続くと、1 回目の復旧で再接続が出なかったのかもしれない。"""
     _, lines = run(_VCenter([_event(LOST, 300), _event(LOST, 200), _event(CONNECTED, 199)]), "--reconnect")
@@ -328,6 +350,26 @@ def test_the_row_limit_is_shown_and_the_unread_side_is_unknown(run, monkeypatch)
     assert " stopped_by=row_limit " in read and " read_until_minutes_ago=700 " in read and " max_rows=500 " in read
     assert " unknown=1 " in _line(lines, f"[8-1] episodes start={LOST} ")
     assert _verdicts(lines)["8-1"] == "判断できない"
+
+
+def test_a_partial_read_confirms_no_statement_about_every_case(run, monkeypatch):
+    """読めた分がすべて合っていても、読んでいない側に外れがあるかもしれない。"""
+    monkeypatch.setattr(probe, "_MAX_PAGES", 1)
+    events = [_event(LOST, 900), _event(CONNECTED, 899), _event(REMOVED, 800, "host-2")]
+    tasks = [_task(900, key=key) for key in range(1, 502)]
+    _, lines = run(_VCenter(events + [_event(FAILED, 700, "host-3", key=key) for key in range(1, 499)]), "--reconnect")
+    assert (_verdicts(lines)["8-1"], _verdicts(lines)["8-3"]) == ("判断できない", "判断できない")
+    _, lines = run(_VCenter(tasks=tasks), "--task-failures")
+    found = _verdicts(lines)
+    # 「ある」ことは、読めた分だけで言える。
+    assert (found["8-4b"], found["8-4c"], found["1.4"]) == ("確かめられた", "判断できない", "判断できない")
+
+
+def test_hosts_reconnecting_together_are_counted_within_a_minute(run):
+    _, lines = run(_VCenter([
+        _event(CONNECTED, 103, "host-3"), _event(CONNECTED, 101), _event(CONNECTED, 101), _event(CONNECTED, 100, "host-2"),
+    ]), "--reconnect")
+    assert "[8-2] connected_without_start=4 max_hosts_in_60s=2" in lines
 
 
 @pytest.mark.parametrize(("option", "counted"), [
