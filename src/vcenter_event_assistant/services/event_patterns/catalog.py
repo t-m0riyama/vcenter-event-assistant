@@ -5,6 +5,9 @@
 
 組み込みだけの機能（対応手順、``storage_paths.py``、LLM の題と説明、対象ごとのアラートの鍵）は、ここではなく
 ``definitions.BUILTIN_PATTERNS`` を使う。
+
+ルールの ``pattern_ids`` の検証（``api/schemas/alerts.py``）も、今は組み込みの定数を使う。こちらは組み込みだけの
+機能ではなく、管理者の定義を通す PR E2 で置き換える。
 """
 
 from __future__ import annotations

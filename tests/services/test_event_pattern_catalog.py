@@ -160,6 +160,18 @@ async def test_the_recording_start_stays_with_a_one_day_pattern_and_one_day_rete
     assert starts == [_at(5000 - 120)] * 4
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("extra", "margin"), [((), 60), ((LONG,), DAY)], ids=["builtins only", "with a one-day pattern"])
+async def test_first_run_starts_after_the_widest_pattern_from_the_kept_events(extra, margin, monkeypatch):
+    """窓がイベントの保持期間（7 日）と同じ長さなら、最初の回の記録の始まりは、残っている始まり + 最大の幅。"""
+    _add(monkeypatch, *extra)
+    vid = await _vc()
+    await _record(vid, 20 * DAY, event_retention_days=7, detection_record_window_minutes=10_080)
+    async with session_scope() as session:
+        cursor = await session.get(EventPatternRecordCursor, vid)
+        assert cursor is not None and as_utc(cursor.recorded_since) == _at(13 * DAY + margin)
+
+
 @pytest.mark.parametrize(("days", "patterns", "expected"), [
     (7, BUILTIN_PATTERNS, timedelta(minutes=60)),
     (1, BUILTIN_PATTERNS, timedelta(minutes=60)),
