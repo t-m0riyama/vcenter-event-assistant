@@ -35,7 +35,8 @@ from vcenter_event_assistant.settings import get_settings
 
 CONDITIONS = ["time_skew", "ntp_no_servers", "ntp_not_running", "mount_inaccessible"]
 VALUES = {
-    ("host.time", ""): {"skew_seconds": 45.5, "threshold_seconds": 30, "exceeds": True},
+    # 送る材料の全文に無いことを見るので、時刻の秒（0〜59）に現れない値にする。
+    ("host.time", ""): {"skew_seconds": 75.5, "threshold_seconds": 30, "exceeds": True},
     ("host.ntp", ""): {"protocol": "ntp", "servers": ["CANARY-ntp"], "server_count": 1, "running": False, "ptp_running": None},
     ("storage.mount", "CANARY-datastore"): {"mounted": True, "accessible": False, "datastore_type": "NFS"},
 }
@@ -154,7 +155,7 @@ async def test_evaluated_rows_reach_every_reader_without_the_key(client: AsyncCl
         (str(vid), "host-1"),
     }
     details = [s.trigger_evidence["details"] for s in snapshots]
-    assert any("45.50 秒進んでいます" in text for text in details) and any("1 件あります" in text for text in details)
+    assert any("75.50 秒進んでいます" in text for text in details) and any("1 件あります" in text for text in details)
     shown += [s.operator_note for s in snapshots] + details
 
     # インシデントの写しと、調査資料の報告書
@@ -179,7 +180,7 @@ async def test_evaluated_rows_reach_every_reader_without_the_key(client: AsyncCl
     payload = preview.json()["payload"]
     sent = json.dumps(payload, ensure_ascii=False)
     assert not [text for text in (
-        str(vid), "vc01", "esx01", "host-1", "（", "CANARY", "stage", "ホストの状態", "45.5", "NTP", "条件", *CONDITIONS,
+        str(vid), "vc01", "esx01", "host-1", "（", "CANARY", "stage", "ホストの状態", "75.5", "NTP", "条件", *CONDITIONS,
         *(row["context_key"] for row in history),
     ) if text in sent]
     assert len(payload["alerts"]) == 3

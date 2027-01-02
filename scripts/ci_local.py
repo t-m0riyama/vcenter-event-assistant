@@ -42,6 +42,9 @@ Acquire::https::Timeout "20";
 Acquire::Retries "3";
 EOF""",
 }
+# これも全文で比べる。
+DISK_SPACE_RUN = """df -h || true
+du -sh "${TMPDIR:-/tmp}"/pytest-of-* 2>/dev/null || echo "pytest の一時フォルダは無い\""""
 E2E_SHARDED_RUN = 'npm run e2e -- --shard="${E2E_SHARD}/${E2E_SHARD_TOTAL}"'
 
 
@@ -99,6 +102,8 @@ def workflow_steps(workflow: dict[str, Any], *, xdist: bool) -> list[Step]:
                     unknown = True
             elif command in SETUP_RUNS:
                 excluded = "依存関係と Playwright は手元で準備済みとする"
+            elif command == DISK_SPACE_RUN:
+                excluded = "CI のランナーの空き容量の記録"
             elif job == "e2e" and command in E2E_SETUP_RUNS:
                 excluded = "CI のランナーでの、ブラウザのキャッシュと apt の準備"
             elif job == "e2e" and command == E2E_SHARDED_RUN:

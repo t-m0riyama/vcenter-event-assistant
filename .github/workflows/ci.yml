@@ -133,6 +133,12 @@ jobs:
           version: "0.8.15"
       - name: Sync Python dependencies
         run: uv sync --all-groups
+      # ディスクの使い切りで落ちたかを後から見分けるための記録。合否には関わらせない（pytest が落ちても、後の分を出す）。
+      - name: Disk space before tests
+        continue-on-error: true
+        run: |
+          df -h || true
+          du -sh "${TMPDIR:-/tmp}"/pytest-of-* 2>/dev/null || echo "pytest の一時フォルダは無い"
       - name: Python tests
         env:
           PYTEST_SHARD: ${{ matrix.shard }}
@@ -140,6 +146,12 @@ jobs:
           uv run python -m pytest -p scripts.pytest_ci_shard
           --ci-shard "${PYTEST_SHARD}/3" -n 4 --dist loadfile --durations=30
           --junitxml="${RUNNER_TEMP}/pytest-${PYTEST_SHARD}.xml"
+      - name: Disk space after tests
+        if: always()
+        continue-on-error: true
+        run: |
+          df -h || true
+          du -sh "${TMPDIR:-/tmp}"/pytest-of-* 2>/dev/null || echo "pytest の一時フォルダは無い"
       - name: Upload Python test results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -265,6 +277,11 @@ jobs:
         with:
           version: "0.10.4"
       - run: uv sync --locked --all-groups
+      - name: Disk space before tests
+        continue-on-error: true
+        run: |
+          df -h || true
+          du -sh "${TMPDIR:-/tmp}"/pytest-of-* 2>/dev/null || echo "pytest の一時フォルダは無い"
       - run: uv run --no-sync pytest -q tests/test_auth_postgres.py
         env:
           VEA_TEST_AUTH_POSTGRES_URL: postgresql+asyncpg://vea_ci:vea_ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/vea_ci
@@ -298,6 +315,13 @@ jobs:
         env:
           VEA_TEST_POSTGRES_URL: postgresql+asyncpg://vea_ci:vea_ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/vea_ci
 
+      - name: Disk space after tests
+        if: always()
+        continue-on-error: true
+        run: |
+          df -h || true
+          du -sh "${TMPDIR:-/tmp}"/pytest-of-* 2>/dev/null || echo "pytest の一時フォルダは無い"
+
   # auth-postgres と並べて動かす。ジョブの中は、作業プロセスごとに DB を分けて並列で流す（tests/postgres_worker_db.py）。
   data-postgres:
     needs: changes
@@ -329,6 +353,11 @@ jobs:
         with:
           version: "0.10.4"
       - run: uv sync --locked --all-groups
+      - name: Disk space before tests
+        continue-on-error: true
+        run: |
+          df -h || true
+          du -sh "${TMPDIR:-/tmp}"/pytest-of-* 2>/dev/null || echo "pytest の一時フォルダは無い"
       - name: Verify timeline filtering, patterns, config changes, inventory, incidents, alarms, and collector runs
         run: >-
           uv run --no-sync python -m pytest -p scripts.pytest_ci_shard
@@ -369,6 +398,12 @@ jobs:
         env:
           PYTEST_SHARD: ${{ matrix.shard }}
           VEA_TEST_POSTGRES_URL: postgresql+asyncpg://vea_ci:vea_ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/vea_ci
+      - name: Disk space after tests
+        if: always()
+        continue-on-error: true
+        run: |
+          df -h || true
+          du -sh "${TMPDIR:-/tmp}"/pytest-of-* 2>/dev/null || echo "pytest の一時フォルダは無い"
 
   plugin-compose:
     needs: changes

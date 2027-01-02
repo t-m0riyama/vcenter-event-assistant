@@ -1346,7 +1346,7 @@ class _Overlap:
     """履歴の行を最初に書いたトランザクションを、ほかの処理（``other()`` で包む）が書き込みを待つか、終わるまで止める。
 
     錠を外すと、ほかの処理が待たずに終わることがある。PostgreSQL では、錠を待つ接続の数を見る。SQLite では錠の待ちが外から見えないので、ほかの接続が書き込みの文を
-    出したことを見る（書き手は 1 つなので、その文は、止めた側が確定するまで進まない）。
+    出したことを見る（書き手は 1 つなので、その文は、止めた側が確定するまで進まない）。ほかの接続の文は、最初の文の完了より先に出ることもあるので、最初の接続が決まる前の分も数える。
     """
 
     def __init__(self, settings, waiting: int = 1) -> None:
@@ -1356,16 +1356,21 @@ class _Overlap:
         self._engine = get_engine(settings=settings).sync_engine
 
     def _before(self, conn, _cursor, statement, *_args) -> None:
-        if self._first not in (None, conn) and statement.startswith(("UPDATE", "DELETE", "INSERT")):
+        if self.armed and conn is not self._first and statement.startswith(("UPDATE", "DELETE", "INSERT")):
             self._others.add(conn)
-            if len(self._others) >= self._waiting:
-                self._enough.set()
+            self._check()
 
     def _after(self, conn, _cursor, statement, *_args) -> None:
         if self.armed and self._first is None and statement.startswith("UPDATE alert_history"):
             self._first = conn
+            self._others.discard(conn)
+            self._check()
             self.paused.set()
             await_only(self._wait())
+
+    def _check(self) -> None:
+        if self._first is not None and len(self._others) >= self._waiting:
+            self._enough.set()
 
     async def _wait(self) -> None:
         async with asyncio.timeout(10):
