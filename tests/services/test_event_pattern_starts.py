@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields, replace
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -49,10 +49,10 @@ async def _count(vid, pattern: EventPattern, from_minute: float, to_minute: floa
     async with session_scope() as session:
         cursor = await session.get(EventPatternRecordCursor, vid)
         now = _at(now_minute) if now_minute is not None else as_utc(cursor.updated_at) + timedelta(minutes=1)
-        detections, _ = await query_event_patterns(
+        result = await query_event_patterns(
             session, _at(from_minute), _at(to_minute), vcenter_id=vid, entity_moid=None, patterns=(pattern,),
         )
-        [found] = await history.read_detection_history(session, detections, settings=get_settings(), now=now)
+        [found] = await history.read_detection_history(session, result.detections, settings=get_settings(), now=now)
     return found.status, found.reason, found.count, found.recorded_since
 
 
@@ -87,19 +87,12 @@ def test_builtin_hashes_are_fixed():
     assert {p.id: definition_hash(p) for p in BUILTIN_PATTERNS} == _HASHES
 
 
-@dataclass(frozen=True, slots=True)
-class _WithAwaits(EventPattern):
-    """後の PR（C1）で ``awaits`` を足した形。"""
-
-    awaits: PatternStep | None = None
-
-
 @pytest.mark.parametrize("pattern", BUILTIN_PATTERNS, ids=lambda p: p.id)
-def test_a_new_field_left_at_its_default_keeps_the_hash(pattern):
-    values = {f.name: getattr(pattern, f.name) for f in fields(pattern)}
-    assert definition_hash(_WithAwaits(**values)) == _HASHES[pattern.id]
-    awaits = PatternStep(frozenset({"vim.event.HostConnectedEvent"}))
-    assert definition_hash(_WithAwaits(**values, awaits=awaits)) != _HASHES[pattern.id]
+def test_awaits_changes_the_hash_only_when_it_is_set(pattern):
+    """後から足した欄（``awaits``）は、既定値のままならハッシュを変えない。"""
+    assert pattern.awaits == frozenset()
+    assert definition_hash(replace(pattern, awaits=frozenset())) == _HASHES[pattern.id]
+    assert definition_hash(replace(pattern, awaits=frozenset({"vim.event.HostConnectedEvent"}))) != _HASHES[pattern.id]
 
 
 @pytest.mark.parametrize("change", [
@@ -267,9 +260,10 @@ async def test_patterns_read_together_count_only_from_their_own_start(monkeypatc
     await _shutdowns(vid, 400, 401)
     await _record(vid, 410)
     async with session_scope() as session:
-        detections, _ = await query_event_patterns(
+        result = await query_event_patterns(
             session, _at(390), _at(410), vcenter_id=vid, entity_moid=None, patterns=(_FLAPPING, ADDED),
         )
+        detections = result.detections
         found = await history.read_detection_history(session, detections, settings=get_settings(), now=_at(411))
     assert {d.pattern.id: (f.count, f.recorded_since) for d, f in zip(detections, found, strict=True)} == {
         FLAPPING: (2, _at(-90)), "added": (1, _at(100)),
