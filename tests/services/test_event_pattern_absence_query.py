@@ -151,6 +151,20 @@ async def test_the_event_just_before_the_period_decides(sessions) -> None:
         assert undecided == []
 
 
+async def test_an_origin_days_before_the_period_still_continues(sessions) -> None:
+    """窓の合計（21 時間）より前の起点も、最後の全期間の段で見つける。"""
+    vid = await _vc(sessions, (-60, 60 * HOUR))
+    await _seed(sessions, vid, (0, LOST), (30 * HOUR, LOST))
+    assert await _find(sessions, 29 * HOUR, 40 * HOUR, now=50 * HOUR) == ([], [])
+
+
+async def test_a_span_that_ends_before_the_period_still_joins_two_origins(sessions) -> None:
+    """2 つの起点をつなぐ収集の範囲は、期間の始まりより前に終わっていても読む（イベントを読む始まりから見る）。"""
+    vid = await _vc(sessions, (-60, 15))
+    await _seed(sessions, vid, (0, LOST), (10, LOST))
+    assert await _find(sessions, 35, 100, now=100) == ([], [])
+
+
 async def test_a_past_period_sees_the_answer_after_its_end(sessions) -> None:
     vid = await _vc(sessions, (-60, 10 * HOUR))
     await _seed(sessions, vid, (55, LOST, "answered"), (70, BACK, "answered"), (55, LOST, "late"), (88, BACK, "late"),
@@ -252,7 +266,7 @@ async def test_extra_statements_only_when_needed(sessions) -> None:
     await _seed(sessions, vid, (50 * HOUR, LOST, "near"), (50 * HOUR + 40, LOST, "near"))
     assert await count((ABSENCE,), 50 * HOUR + 35) == (1, 1, 1)
     await _seed(sessions, vid, (70 * HOUR, LOST, "new"))
-    assert await count((ABSENCE,), 70 * HOUR) == (1, 1, len(query.PREVIOUS_WINDOWS))
+    assert await count((ABSENCE,), 70 * HOUR) == (1, 1, 4)
 
 
 async def test_absence_needs_the_current_time(sessions) -> None:

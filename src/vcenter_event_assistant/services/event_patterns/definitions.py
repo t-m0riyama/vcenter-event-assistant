@@ -40,6 +40,10 @@ class EventPattern:
     # ``steps`` の全種別を見るため（Issue #575 の計画書 2.2）。
     awaits: frozenset[str] = frozenset()
 
+    def __post_init__(self) -> None:
+        if self.kind == "absence" and not self.awaits:
+            raise ValueError(f"{self.id}: absence には awaits が要る")
+
     @property
     def event_types(self) -> frozenset[str]:
         """判定に読むイベントの種別のすべて（待つ種別を含む）。"""

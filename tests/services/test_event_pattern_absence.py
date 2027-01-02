@@ -168,6 +168,11 @@ def test_the_catalog_reads_the_awaited_types_too():
     assert PatternCatalog(active=(ABSENCE,), known={}).event_types == {LOST, BACK}
 
 
+def test_absence_needs_an_awaited_type():
+    with pytest.raises(ValueError, match="awaits"):
+        replace(ABSENCE, awaits=frozenset())
+
+
 def test_detect_pattern_refuses_absence():
     with pytest.raises(ValueError, match="absence"):
         detect_pattern(ABSENCE, _events((0, LOST)))
