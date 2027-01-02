@@ -22,12 +22,13 @@ from vcenter_event_assistant.api.schemas.event_patterns import (
     DetectionRecordRead,
     EventPatternRead,
     EventPatternStepRead,
+    LaterStartRead,
 )
 from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
 from vcenter_event_assistant.db.models import EventPatternDetectionRecord, InventoryObject, VCenter
 from vcenter_event_assistant.services.event_patterns.catalog import read_pattern_catalog
 from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS, EventPattern
-from vcenter_event_assistant.services.event_patterns.history import recording_states
+from vcenter_event_assistant.services.event_patterns.history import pattern_recording_states, recording_states
 from vcenter_event_assistant.settings import Settings
 
 router = APIRouter(prefix="/event-patterns", tags=["event-patterns"])
@@ -76,7 +77,8 @@ async def list_detection_history(
     ``entity_moid`` を渡したときは、そのホストの検知の単位の行だけ（まとまりは見本が 20 台までで漏れるため）。
     期間は 1 回分との重なりで絞る。
     """
-    known = (await read_pattern_catalog(session)).known
+    catalog = await read_pattern_catalog(session)
+    known = catalog.known
     if pattern is not None and pattern not in known:
         raise HTTPException(status_code=422, detail="unknown pattern")
     if from_time is not None and to_time is not None and from_time > to_time:
@@ -84,7 +86,23 @@ async def list_detection_history(
     position = _decode_cursor(cursor) if cursor is not None else None
     if await session.get(VCenter, vcenter_id) is None:
         raise HTTPException(status_code=404, detail="vCenter not found")
-    state = (await recording_states(session, [vcenter_id], settings=settings, now=utcnow()))[vcenter_id]
+    now = utcnow()
+    later: list[LaterStartRead] = []
+    if pattern is not None:
+        state = (await pattern_recording_states(
+            session, [vcenter_id], {pattern: known[pattern]}, settings=settings, now=now,
+        ))[vcenter_id, pattern]
+    else:
+        state = (await recording_states(session, [vcenter_id], settings=settings, now=now))[vcenter_id]
+        if state.recorded_since is not None:
+            by_pattern = await pattern_recording_states(
+                session, [vcenter_id], {p.id: p for p in catalog.active}, settings=settings, now=now,
+            )
+            later = [
+                LaterStartRead(pattern_id=pid, title=known[pid].title, recorded_since=found.recorded_since)
+                for (_, pid), found in sorted(by_pattern.items(), key=lambda item: item[0][1])
+                if found.recorded_since is None or found.recorded_since > state.recorded_since
+            ]
 
     record = EventPatternDetectionRecord
     stmt = select(record).where(record.vcenter_id == vcenter_id)
@@ -115,6 +133,7 @@ async def list_detection_history(
         reason=state.reason,
         recorded_since=state.recorded_since,
         window_days=state.window_days,
+        later_starts=later,
         items=[_record_read(r, names, known) for r in page],
         next_cursor=_encode_cursor(as_utc(last.last_utc), last.id) if last is not None else None,
     )

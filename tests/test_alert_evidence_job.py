@@ -22,6 +22,8 @@ from vcenter_event_assistant.db.models import (
     AlertEvidenceCapture,
     AlertRule,
     EventPatternDetectionRecord,
+    EventPatternRecordCursor,
+    EventPatternStart,
     InventoryObject,
     IncidentTimelineManualSnapshot,
     VCenter,
@@ -794,6 +796,29 @@ def test_fit_keeps_running_tasks_to_the_last() -> None:
     assert fit_evidence(payload, 500) is None
 
 
+async def test_detection_records_carry_the_recording_start_of_that_pattern() -> None:
+    """記録の始まりは、vCenter ではなくそのパターンのもの（後から足した・上限で省いたパターンは遅い）。"""
+    now = _now()
+    vcenter_id = await _vcenter()
+    async with session_scope() as session:
+        session.add(EventPatternRecordCursor(
+            vcenter_id=vcenter_id, last_event_id=0, recorded_since=now - timedelta(days=3), updated_at=now,
+        ))
+        session.add(EventPatternStart(
+            vcenter_id=vcenter_id, pattern_id="pdl", effective_from=now, started_at=now - timedelta(days=1),
+        ))
+    found = {}
+    for pattern in ("pdl", "apd-timeout"):
+        capture_id, _ = await _capture(
+            now=now, rule_type="event_pattern", context_key=f"{vcenter_id}:host-9:{pattern}", vcenter_id=vcenter_id,
+        )
+        await capture_alert_evidence(_settings(), now=now)
+        found[pattern] = (await _row(capture_id)).evidence_payload["detection_records"]["data"]["recording"]
+    since = (now - timedelta(days=1)).isoformat()
+    assert found["pdl"] == {"recording": True, "recorded_since": since, "reason": None}
+    assert found["apd-timeout"] == {"recording": False, "recorded_since": None, "reason": "no_cursor"}
+
+
 async def test_detection_records_without_recording_state_say_why() -> None:
     now = _now()
     vcenter_id = await _vcenter()
@@ -804,7 +829,7 @@ async def test_detection_records_without_recording_state_say_why() -> None:
     async def none(*args, **kwargs):
         return {}
 
-    with patch.object(alert_evidence, "recording_states", side_effect=none):
+    with patch.object(alert_evidence, "pattern_recording_states", side_effect=none):
         await capture_alert_evidence(_settings(), now=now)
     data = (await _row(capture_id)).evidence_payload["detection_records"]["data"]
     assert data["recording"] == {"recording": None, "reason": alert_evidence.NO_RECORDING_STATE}

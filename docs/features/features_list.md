@@ -223,6 +223,7 @@ vCenter Event Assistant のフロントエンドは、以下のタブなどで�
 | **collector_runs** | 収集の実行 1 回ごとの履歴（Issue #571） | id, vcenter_id, collector_id, collector_version, started_at, finished_at, status (ok/failed), events/metrics/logs_inserted, truncated（読み残し。上限で対象を絞った回・予算で打ち切った回も含む）, error_type, error_message | 開始から `COLLECTOR_RUN_RETENTION_DAYS`（既定 30 日、0 で削除しない）で自動削除。vCenter 削除時に削除 |
 | **event_pattern_detection_records** | 障害パターンの検知の 1 回分（Issue #574） | id, vcenter_id, pattern_id, unit_kind (entity/cluster/device), subject_key, device_key, entity_type, name_snapshot, first_utc, last_utc, event_count（目安）, max_event_id, samples（見本。本文は入れない）, member_moids, member_overflow, members | 終わりの時刻から `DETECTION_RECORD_RETENTION_DAYS`（既定 90 日、0 で削除しない）で自動削除。vCenter 削除時に削除 |
 | **event_pattern_record_cursors** | 検知の記録の処理し終えたイベントの ID（vCenter ごと） | vcenter_id, last_event_id, recorded_since, updated_at | vCenter 削除時に削除 |
+| **event_pattern_starts** | 障害パターンの定義を使い始めた時刻と、記録の始まり（vCenter とパターンごと。Issue #575） | vcenter_id, pattern_id, definition_hash, effective_from, started_at | vCenter 削除時に削除 |
 | **ingestion_state** | 取得進捗カーソル | id, vcenter_id, kind (event/metric), cursor_value | イベント・メトリクス再ポーリング時に更新 |
 
 ---

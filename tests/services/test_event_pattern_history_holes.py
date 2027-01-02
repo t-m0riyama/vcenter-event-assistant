@@ -1,8 +1,8 @@
 """読めない範囲（穴）と、記録の始まり（確かな下限）（Issue #574 の PR B、PR #668 の Codex の指摘）。
 
 カーソルの ``recorded_since`` は、それより後に終わった検知をすべて記録した、という確かな下限そのもの。
-最初の回と、遅れた範囲・保持期間の穴の回は、窓を読めたので ``今 − 窓``。窓を行数の上限で省いた回は ``今``
-（読む側は窓を引かない）。
+最初の回と、保持期間の穴の回は、窓を読めたので ``今 − 窓``（読む側は窓を引かない）。行数の上限で省いたときは、
+省いたパターンの始まりだけを進める。窓を省いた回は ``今``、遅れた範囲を省いた回は ``今 − 窓``（Issue #575 の PR B2）。
 どの穴でも、告げた下限より後に終わった検知（全部を一度に読んだ答え）に、記録の行が無いことはない。
 """
 
@@ -42,14 +42,17 @@ async def _answer(vid, end_minute: float, monkeypatch):
 
 
 async def _since(vid, **overrides) -> datetime | None:
-    """読む側が告げる記録の始まり（最後の回の 1 分後に読む）。"""
+    """読む側が ``FLAPPING`` について告げる記録の始まり（最後の回の 1 分後に読む）。"""
     settings = get_settings().model_copy(update=overrides)
     async with session_scope() as session:
         cursor = await session.get(EventPatternRecordCursor, vid)
         assert cursor is not None
         now = as_utc(cursor.updated_at) + timedelta(minutes=1)
-        states = await history.recording_states(session, [vid], settings=settings, now=now)
-    return states[vid].recorded_since
+        pattern = next(p for p in BUILTIN_PATTERNS if p.id == FLAPPING)
+        states = await history.pattern_recording_states(
+            session, [vid], {FLAPPING: pattern}, settings=settings, now=now,
+        )
+    return states[vid, FLAPPING].recorded_since
 
 
 async def _unrecorded_after(vid, since: datetime, end_minute: float, monkeypatch) -> list[tuple]:

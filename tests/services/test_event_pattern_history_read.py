@@ -22,7 +22,7 @@ from tests.services.test_event_pattern_history import (
     _vc,
 )
 from vcenter_event_assistant.auth.timeutil import as_utc
-from vcenter_event_assistant.db.models import EventPatternDetectionRecord, EventPatternRecordCursor
+from vcenter_event_assistant.db.models import EventPatternDetectionRecord, EventPatternRecordCursor, EventPatternStart
 from vcenter_event_assistant.db.session import get_engine, session_scope
 from vcenter_event_assistant.services.event_patterns import history, query
 from vcenter_event_assistant.services.event_patterns.group_relations import read_group_relations_safely
@@ -241,23 +241,23 @@ async def test_gap_within_the_event_retention_keeps_the_recording_start():
 
 @pytest.mark.asyncio
 async def test_rows_over_the_limit_move_the_recording_start(monkeypatch):
-    """窓か遅れて届いた範囲を行数の上限で省いた回は、そのパターンを記録できないので、記録の始まりを進める。"""
+    """窓か遅れて届いた範囲を行数の上限で省いた回は、そのパターンを記録できないので、そのパターンの始まりを進める。"""
     monkeypatch.setattr(query, "PATTERN_ROW_LIMIT", 3)
     vid = await _vc()
     await _record(vid, 30)
     await _flap(vid, "host-1", 40, 41, 42, 43)
     await _record(vid, 60)
     async with session_scope() as session:
-        cursor = await session.get(EventPatternRecordCursor, vid)
-        assert cursor is not None and as_utc(cursor.recorded_since) == _at(60)
+        start = await session.get(EventPatternStart, (vid, FLAPPING))
+        assert start is not None and start.started_at is not None and as_utc(start.started_at) == _at(60)
     late = await _vc("late")
     await _record(late, 30)
     await _flap(late, "host-1", 100, 101, 102, 103)
     result = await _record(late, 400)
     assert result is not None and result.late_omitted
     async with session_scope() as session:
-        cursor = await session.get(EventPatternRecordCursor, late)
-        assert cursor is not None and as_utc(cursor.recorded_since) == _at(400 - 120)
+        start = await session.get(EventPatternStart, (late, FLAPPING))
+        assert start is not None and start.started_at is not None and as_utc(start.started_at) == _at(400 - 120)
 
 
 @pytest.mark.asyncio
