@@ -300,7 +300,8 @@ def test_a_late_reconnect_is_shown_but_not_counted(run, item, starts, seconds, n
     [_event(SHUTDOWN, 300), _event(CONNECTED, 290)],
     [_event(SHUTDOWN, 300), _event(LOST, 260), _event(CONNECTED, 250)],
     [_event(SHUTDOWN, 300)], [_event(SHUTDOWN, 300, None)],
-], ids=["no-disconnect", "forty-minutes-before", "nothing-after", "without-moid"])
+    [_event(LOST, 300), _event(SHUTDOWN, 200), _event(CONNECTED, 190)],
+], ids=["no-disconnect", "forty-minutes-before", "nothing-after", "without-moid", "long-after-the-disconnect"])
 @pytest.mark.parametrize("normal", [[], _RESTART], ids=["alone", "with-a-normal-one"])
 def test_a_shutdown_without_an_episode_is_undecided(run, events, normal):
     _, lines = run(_VCenter(normal + events), "--reconnect")

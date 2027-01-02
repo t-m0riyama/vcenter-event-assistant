@@ -306,7 +306,8 @@ class _Reconnects:
                 current.detached |= kind == DISCONNECTED
                 current.manual |= reason == "userRequest"
             if current is not None:
-                linked = sum(current.start - shutdown <= _WAIT for shutdown in shutdowns)
+                # 切断の前後のどちらでも、待つ時間の中にある停止だけを結び付ける。
+                linked = sum(abs(current.start - shutdown) <= _WAIT for shutdown in shutdowns)
                 self.linked_shutdowns += linked
                 current.shutdown |= linked > 0
                 shutdowns.clear()
