@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Literal
@@ -28,7 +28,8 @@ from vcenter_event_assistant.db.models import (
     VCenter,
 )
 from vcenter_event_assistant.db.session import session_scope
-from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS, EventPattern
+from vcenter_event_assistant.services.event_patterns.catalog import read_pattern_catalog
+from vcenter_event_assistant.services.event_patterns.definitions import EventPattern
 from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
 from vcenter_event_assistant.services.event_patterns.group_relations import (
     GroupRelations,
@@ -59,15 +60,11 @@ _ENTITY_TYPE_LENGTH = 64
 _NAME_LENGTH = 512
 # 見本と members の名前は短く切る（1 行の JSON を小さく保つ）。name_snapshot は _NAME_LENGTH のまま。
 _SAMPLE_NAME_LENGTH = 256
-# 窓を広げるかを決めるときに見る種別。パターンの手順に無い種別のイベントでは広げない。
-_STEP_EVENT_TYPES = tuple(sorted({
-    event_type for pattern in BUILTIN_PATTERNS for step in pattern.steps for event_type in step.event_types
-}))
-# まとまりの入力を読むときに、窓（と遅れて届いた範囲）の前後に足す幅。まとまりで隣り合うメンバーの first_utc は
-# 幅の中にあり、検知は最初のイベントから幅の中でそろうので、隣のホストの検知は「幅の 2 倍＋間隔－窓」の中に
-# last_utc がある。離れたメンバーは、間のメンバーで重なった行が 1 つになる。余裕を見て、まとまりの開始の幅の
-# 上限（幅の 3 倍）に幅を足した 4 倍にする（組み込みのパターンでは 240 分）。
-_GROUP_PAD = max(timedelta(minutes=p.within_minutes) for p in BUILTIN_PATTERNS) * (1 + GROUP_SPAN_FACTOR)
+# 窓の前後に足す幅（``_pad``）の下限。この読みは、対象ごとの行が窓より前から続くときの件数にも効く。
+_MIN_PAD = timedelta(minutes=240)
+
+# 読む範囲（検知の last_utc の下限と、読む終わり）。
+type _Range = tuple[datetime, datetime]
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,6 +151,36 @@ def detection_width(pattern: EventPattern) -> timedelta:
     if pattern.kind == "occurrence":
         return timedelta(seconds=pattern.collapse_seconds)
     return timedelta(minutes=pattern.within_minutes)
+
+
+def _pad(pattern: EventPattern) -> timedelta:
+    """まとまりの入力を読むときに、窓（と遅れて届いた範囲）の前後に足す、パターンごとの幅。
+
+    まとまりで隣り合うメンバーの first_utc は幅の中にあり、検知は最初のイベントから幅の中でそろうので、隣の
+    ホストの検知は「幅の 2 倍＋間隔－窓」の中に last_utc がある。離れたメンバーは、間のメンバーで重なった行が
+    1 つになる。余裕を見て、まとまりの開始の幅の上限（幅の 3 倍）に幅を足した 4 倍にする。まとめる層の無い
+    パターンは 1 倍。どちらも ``_MIN_PAD`` を下限にする。
+    """
+    factor = 1 + GROUP_SPAN_FACTOR if pattern.group_by is not None else 1
+    return max(timedelta(minutes=pattern.within_minutes) * factor, _MIN_PAD)
+
+
+async def _query_ranges(
+    session: AsyncSession, vcenter_id: UUID, patterns: Sequence[EventPattern], ranges: Mapping[str, _Range],
+) -> tuple[list[PatternDetection], list[str]]:
+    """パターンごとの範囲（``ranges``。パターンの ID で引く）で検知を読む。範囲の同じパターンはまとめて読む。"""
+    by_range: dict[_Range, list[EventPattern]] = {}
+    for pattern in patterns:
+        by_range.setdefault(ranges[pattern.id], []).append(pattern)
+    detections: list[PatternDetection] = []
+    omitted: list[str] = []
+    for (start, end), same in by_range.items():
+        found, over = await query_event_patterns(
+            session, start, end, vcenter_id=vcenter_id, entity_moid=None, patterns=same,
+        )
+        detections.extend(found)
+        omitted.extend(over)
+    return detections, omitted
 
 
 def _clip(value: str | None, length: int) -> str | None:
@@ -368,9 +395,9 @@ async def _settle_counts(
 
 async def _late_from(
     session: AsyncSession, after_id: int | None, vcenter_id: UUID, max_id: int,
-    window_from: datetime, *, settings: Settings, now: datetime,
+    window_from: datetime, *, event_types: Collection[str], settings: Settings, now: datetime,
 ) -> tuple[datetime | None, datetime | None]:
-    """前の回より後に入った、パターンの手順の種別のイベントが窓より古ければ、読む範囲の始まり（保持期間を下限に）。
+    """前の回より後に入った、パターンの手順の種別（``event_types``）のイベントが窓より古ければ、読む範囲の始まり（保持期間を下限に）。
 
     2 つ目は、その一番古い時刻（切る前）。消えたイベントの期間に掛かるかは、読み終えてから
     ``safe_event_floor`` と比べる（削除のジョブが読んでいる間に進めることがある）。
@@ -382,7 +409,7 @@ async def _late_from(
             EventRecord.vcenter_id == vcenter_id,
             EventRecord.id > after_id,
             EventRecord.id <= max_id,
-            EventRecord.event_type.in_(_STEP_EVENT_TYPES),
+            EventRecord.event_type.in_(sorted(event_types)),
         )
     )
     if oldest is None or as_utc(oldest) >= window_from:
@@ -431,6 +458,8 @@ async def record_detections_for_vcenter(
         acquired = await session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": RECORD_LOCK_KEY})
         if not acquired:
             return None
+    catalog = await read_pattern_catalog(session)
+    patterns = catalog.active
     # 読む前の最大の ID をカーソルにする。読んでいる間に入ったイベントは次の回に拾う。
     max_id = await session.scalar(select(func.max(EventRecord.id)).where(EventRecord.vcenter_id == vcenter_id)) or 0
     cursor = await session.get(EventPatternRecordCursor, vcenter_id)
@@ -445,23 +474,24 @@ async def record_detections_for_vcenter(
     after_id = None if cursor is None else 0 if reset else cursor.last_event_id
     window_from = now - timedelta(minutes=settings.detection_record_window_minutes)
     late_from, late_oldest = await _late_from(
-        session, after_id, vcenter_id, max_id, window_from, settings=settings, now=now,
+        session, after_id, vcenter_id, max_id, window_from,
+        event_types=catalog.event_types, settings=settings, now=now,
     )
 
-    detections, omitted = await query_event_patterns(session, window_from, now, vcenter_id=vcenter_id, entity_moid=None)
+    detections, omitted = await query_event_patterns(
+        session, window_from, now, vcenter_id=vcenter_id, entity_moid=None, patterns=patterns,
+    )
     if omitted:
         logger.warning(
             "検知の記録: vCenter %s で行数の上限を超えたため、この回は記録しませんでした: %s",
             vcenter_id, ", ".join(omitted),
         )
     retention_floor = now - timedelta(days=settings.event_retention_days)
-    # まとまりの入力は、窓より前に _GROUP_PAD だけ広げて別に読む。前の回に窓を出たほかのホストの検知とも
+    # まとまりの入力は、窓より前にパターンごとの幅（_pad）だけ広げて別に読む。前の回に窓を出たほかのホストの検知とも
     # まとまりを作る（窓の端をまたぐまとまりを、どの回も記録しない穴を塞ぐ）。対象ごとの行も、
     # この読みの窓に掛かる検知から作る（下の units）。広げた読みで上限を超えたパターンは、窓の検知を使う。
-    padded_from = max(window_from - _GROUP_PAD, retention_floor)
-    padded, padded_omitted = await query_event_patterns(
-        session, padded_from, now, vcenter_id=vcenter_id, entity_moid=None,
-    )
+    padded_reads = {p.id: (max(window_from - _pad(p), retention_floor), now) for p in patterns}
+    padded, padded_omitted = await _query_ranges(session, vcenter_id, patterns, padded_reads)
     if padded_omitted:
         logger.warning(
             "検知の記録: vCenter %s でまとまりのために広げて読んだ範囲が行数の上限を超えたため、"
@@ -475,15 +505,15 @@ async def record_detections_for_vcenter(
     ]
     late_omitted: list[str] = []
     late: list[PatternDetection] = []
-    late_read: tuple[datetime, datetime] | None = None
+    late_reads: dict[str, _Range] = {}
     if late_from is not None and late_from < window_from:
-        # 遅れて届いた範囲は別に読む。上限を超えても、いつもの窓の検知は失わない。前後をまとまりの幅だけ広げ、
+        # 遅れて届いた範囲は別に読む。上限を超えても、いつもの窓の検知は失わない。前後をパターンごとの幅だけ広げ、
         # 前の回に記録したほかのホストの検知とも、まとまりを作る。いつもの窓と重なって同じ検知が 2 回出ても、
         # 行は重なりの規則で 1 つになり、件数は ID の集合で 1 回だけ数える。
-        late_read = (max(late_from - _GROUP_PAD, retention_floor), min(window_from + _GROUP_PAD, now))
-        late, late_omitted = await query_event_patterns(
-            session, *late_read, vcenter_id=vcenter_id, entity_moid=None,
-        )
+        late_reads = {
+            p.id: (max(late_from - _pad(p), retention_floor), min(window_from + _pad(p), now)) for p in patterns
+        }
+        late, late_omitted = await _query_ranges(session, vcenter_id, patterns, late_reads)
         if late_omitted:
             logger.warning(
                 "検知の記録: vCenter %s で遅れて届いたイベントの範囲 %s〜%s が行数の上限を超えたため、"
@@ -495,29 +525,29 @@ async def record_detections_for_vcenter(
     )
     # いつもの窓と遅れた範囲は別々にまとめる（同じ検知を 2 回入れると、同じホストが 2 回まとまりに入る）。
     # 広げた部分だけで閉じるまとまりは、前の回に記録してあるので書かない。
-    window_read, padded_read = (window_from, now), (padded_from, now)
+    window_read = (window_from, now)
     # 対象ごとの行は窓の検知から作る。広げた読みで出た同じ検知（窓に掛かるもの）を使い、行の範囲を覆う読みとして
     # 件数を合わせる。広げた読みで上限を超えたパターンは、窓だけの読みの検知を使う。
     units = [
         *(
-            replace(_entity_unit(d), read=padded_read)
+            replace(_entity_unit(d), read=padded_reads[d.pattern.id])
             for d in grouping_input if d.pattern.id not in fallback and d.last_utc >= window_from
         ),
         *(replace(_entity_unit(d), read=window_read) for d in detections if d.pattern.id in fallback),
-        *(replace(_entity_unit(d), read=late_read) for d in late),
+        *(replace(_entity_unit(d), read=late_reads[d.pattern.id]) for d in late),
     ]
     for row in group_detections(grouping_input, relations.clusters, relations.local_devices):
         if isinstance(row, DetectionGroup) and row.last_utc >= window_from:
-            read = window_read if row.pattern.id in fallback else padded_read
+            read = window_read if row.pattern.id in fallback else padded_reads[row.pattern.id]
             units.append(replace(_group_unit(row, relations), read=read))
     for row in group_detections(late, relations.clusters, relations.local_devices):
         if isinstance(row, DetectionGroup):
-            units.append(replace(_group_unit(row, relations), read=late_read))
+            units.append(replace(_group_unit(row, relations), read=late_reads[row.pattern.id]))
     facts = await _event_facts(session, units)
     # イベントが残っている始まりは、読み終えてから決める（読んでいる間に削除が確定しても、その締め切りが見える）。
     # 消えたイベントは、それより問い合わせの幅だけ後までに終わる検知を作れなくする。
     kept_from = await events_kept_from(session, vcenter_id, settings=settings, now=now)
-    safe_floor = safe_event_floor(kept_from)
+    safe_floor = safe_event_floor(kept_from, patterns, settings)
     late_clipped = late_oldest is not None and late_oldest < safe_floor
     holes = _holes(
         cursor, late_clipped=late_clipped, late_omitted=late_omitted, omitted=omitted,
@@ -542,7 +572,7 @@ async def record_detections_for_vcenter(
     # 穴が遅れた範囲・保持期間だけなら、穴より前が確かでないだけなので、窓の始まりに進める。
     # 下限の規則（記録の保持期間・イベントが残っている始まり）は record_bound.recording_lower_bound に集める。
     certain_from = recording_lower_bound(
-        now if omitted else window_from, now=now, settings=settings, events_kept_from=kept_from,
+        now if omitted else window_from, now=now, settings=settings, event_floor=safe_floor,
     )
     if cursor is None:
         cursor = EventPatternRecordCursor(

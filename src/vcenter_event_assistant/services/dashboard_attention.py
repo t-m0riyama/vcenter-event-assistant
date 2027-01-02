@@ -24,7 +24,7 @@ from vcenter_event_assistant.services.alert_history_read import (
     resolve_alert_history_targets,
     resolve_alert_targets,
 )
-from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
+from vcenter_event_assistant.services.event_patterns.catalog import read_pattern_catalog
 from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
 from vcenter_event_assistant.services.event_patterns.group_relations import GroupRelations, read_group_relations_safely
 from vcenter_event_assistant.services.event_patterns.grouping import DetectionRow, group_detections
@@ -167,9 +167,10 @@ async def detected_patterns_last_24h(session: AsyncSession) -> DetectedPatterns:
         cached = _fresh_cache()
         if cached is not None:
             return cached
+        catalog = await read_pattern_catalog(session)
         now = datetime.now(timezone.utc)
         detections, omitted = await query_event_patterns(
-            session, now - DETECTED_PATTERNS_WINDOW, now, vcenter_id=None, entity_moid=None
+            session, now - DETECTED_PATTERNS_WINDOW, now, vcenter_id=None, entity_moid=None, patterns=catalog.active,
         )
         sort_detections_for_display(detections)
         # タイムラインと同じく、検知ごとの first_utc の時点の関係でまとめる（クラスタでまとまりうる検知が無ければ読まない）。
@@ -177,7 +178,7 @@ async def detected_patterns_last_24h(session: AsyncSession) -> DetectedPatterns:
         # DETECTED_PATTERNS_CACHE_SECONDS の間は使い回す。
         relations = await read_group_relations_safely(session, detections, context="概要の障害パターン")
         result = DetectedPatterns(
-            evaluated_at=now, detections=detections, omitted=omitted, pattern_count=len(BUILTIN_PATTERNS),
+            evaluated_at=now, detections=detections, omitted=omitted, pattern_count=len(catalog.active),
             rows=group_detections(detections, relations.clusters, relations.local_devices), relations=relations,
         )
         _cache = (time.monotonic(), result)

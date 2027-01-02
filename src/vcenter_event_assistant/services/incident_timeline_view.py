@@ -123,7 +123,8 @@ from vcenter_event_assistant.services.entity_event_filter import (
     entity_match_column,
     primary_entity_match,
 )
-from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
+from vcenter_event_assistant.services.event_patterns.catalog import PatternCatalog, read_pattern_catalog
+from vcenter_event_assistant.services.event_patterns.definitions import EventPattern
 from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
 from vcenter_event_assistant.services.event_patterns.group_relations import (
     CandidateDatastores,
@@ -354,6 +355,8 @@ class _Scope:
     max_rows: int
     dialect_name: str
     metric_name_lookback: timedelta
+    # 障害パターンの定義。1 回の要求で 1 回だけ読む。
+    pattern_catalog: PatternCatalog
     entity_moid: str | None = None
     # (metric_key, 閾値 %) の組。超過区間の判定に使う。
     metric_thresholds: tuple[tuple[str, float], ...] = ()
@@ -1077,6 +1080,7 @@ async def _build_in_slot(
         max_rows=max_rows,
         dialect_name=bind.dialect.name if bind is not None else "sqlite",
         metric_name_lookback=metric_name_lookback,
+        pattern_catalog=await read_pattern_catalog(session),
         metric_thresholds=(
             (METRIC_CPU, body.metric_threshold_cpu_pct),
             (METRIC_MEM, body.metric_threshold_memory_pct),
@@ -1206,6 +1210,7 @@ async def build_alarm_clues(
         max_rows=settings.context_aggregation_max_rows,
         dialect_name=bind.dialect.name if bind is not None else "sqlite",
         metric_name_lookback=metric_name_lookback(settings.perf_sample_interval_seconds),
+        pattern_catalog=await read_pattern_catalog(session),
         metric_thresholds=(
             (METRIC_CPU, body.metric_threshold_cpu_pct),
             (METRIC_MEM, body.metric_threshold_memory_pct),
@@ -1858,7 +1863,8 @@ def _detected_pattern_row(row: PatternDetection | DetectionGroup, ctx: _GroupCon
 
 async def _collect_detected_patterns(session: AsyncSession, scope: _Scope) -> _DetectedPatterns:
     detections, omitted = await query_event_patterns(
-        session, scope.from_utc, scope.to_utc, vcenter_id=scope.vcenter_id, entity_moid=scope.entity_moid
+        session, scope.from_utc, scope.to_utc, vcenter_id=scope.vcenter_id, entity_moid=scope.entity_moid,
+        patterns=scope.pattern_catalog.active,
     )
     if scope.entity_moid is None and scope.entity:
         detections = [d for d in detections if entity_matches(d.entity_name, scope.entity)]
@@ -2192,7 +2198,7 @@ async def _collect_alerts(session: AsyncSession, scope: _Scope) -> _Collected:
     scope_labels = await resolve_event_pattern_scope_labels(session, pattern_keys)
     entries: list[TimelineEntry] = []
     for row in rows:
-        entry = _alert_entry(row, resolved, pattern_entities, scope_labels)
+        entry = _alert_entry(row, resolved, pattern_entities, scope_labels, scope.pattern_catalog.known)
         if (
             scope.vcenter_id is not None
             and row.rule_type in ("metric_threshold", "event_pattern")
@@ -2228,6 +2234,7 @@ def _alert_entry(
     resolved: Mapping[MetricProbe, ResolvedEntity],
     pattern_entities: Mapping[EventPatternEntityKey, ResolvedEntity],
     scope_labels: Mapping[EventPatternScopeKey, str],
+    known_patterns: Mapping[str, EventPattern],
 ) -> TimelineEntry:
     ref: dict[str, Any] = {
         "alert_history_id": int(row.id),
@@ -2276,7 +2283,7 @@ def _alert_entry(
         parsed = parse_event_pattern_context_key(row.context_key)
         if parsed is not None:
             vcenter_id, moid, pattern_id = parsed
-            pattern = next((pattern for pattern in BUILTIN_PATTERNS if pattern.id == pattern_id), None)
+            pattern = known_patterns.get(pattern_id)
             if is_reserved_moid(moid):
                 # 共通の対象の鍵（Issue #573 の PR F）。entity_moid に @… を入れず、対象名も持たない。
                 group_scope = parse_event_pattern_scope(moid)

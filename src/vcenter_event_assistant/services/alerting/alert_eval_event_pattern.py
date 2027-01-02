@@ -49,7 +49,7 @@ from vcenter_event_assistant.services.alerting.notify_rules import (
     write_assigned,
 )
 from vcenter_event_assistant.services.event_patterns import grouping as event_grouping
-from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
+from vcenter_event_assistant.services.event_patterns.catalog import PatternCatalog, read_pattern_catalog
 from vcenter_event_assistant.services.event_patterns.detection import PatternDetection
 from vcenter_event_assistant.services.event_patterns.group_relations import (
     GroupRelations,
@@ -473,6 +473,13 @@ def _map_rows(
     return assigned
 
 
+async def _shared_catalog(deps: AlertEvaluationDeps, session: AsyncSession) -> PatternCatalog:
+    """定義の一覧。1 回の評価の全ルールで同じものを使う。読めなければ例外のままにし、発火中のアラートを解消しない。"""
+    if "pattern_catalog" not in deps.shared:
+        deps.shared["pattern_catalog"] = await read_pattern_catalog(session)
+    return deps.shared["pattern_catalog"]
+
+
 async def evaluate_event_pattern_rule(
     deps: AlertEvaluationDeps, rule: AlertRule,
 ) -> tuple[int, int]:
@@ -492,15 +499,15 @@ async def evaluate_event_pattern_rule(
         return 0, 0
 
     requested = set(pattern_ids)
-    patterns = [p for p in BUILTIN_PATTERNS if not requested or p.id in requested]
-    selected = {p.id for p in patterns}
-    for pattern_id in sorted(requested - selected):
-        logger.warning("event_pattern rule=%s id=%s: unknown pattern %s", rule.name, rule.id, pattern_id)
-
     now = datetime.now(timezone.utc)
     lookback_hours = deps.settings.alert_event_eval_lookback_hours
     window_start = now - timedelta(hours=lookback_hours)
     async with session_scope(settings=deps.settings) as session:
+        catalog = await _shared_catalog(deps, session)
+        patterns = [p for p in catalog.active if not requested or p.id in requested]
+        selected = {p.id for p in patterns}
+        for pattern_id in sorted(requested - selected):
+            logger.warning("event_pattern rule=%s id=%s: unknown pattern %s", rule.name, rule.id, pattern_id)
         detections, omitted = await query_event_patterns(
             session, window_start, now, vcenter_id=None, entity_moid=None, patterns=patterns,
         )
@@ -650,6 +657,7 @@ async def _queue_changes(
     contexts: Mapping[str, Mapping[str, str]],
 ) -> None:
     """``changes`` を Webhook にだけ伝える。移った先の発火には、普通の通知と同じ本文（``contexts``）を付ける。"""
+    known = (await _shared_catalog(deps, session)).known
     others = [change.row.context_key for change in changes if change.row.context_key not in contexts]
     entities = await resolve_event_pattern_entities(session, others) if others else {}
     for change in changes:
@@ -661,7 +669,8 @@ async def _queue_changes(
             lines = []
             if (parsed := parse_event_pattern_context_key(key)) is not None:
                 vcenter_id, moid, pattern_id = parsed
-                title = next((pattern.title for pattern in BUILTIN_PATTERNS if pattern.id == pattern_id), pattern_id)
+                pattern = known.get(pattern_id)
+                title = pattern.title if pattern is not None else pattern_id
                 entity = entities.get((vcenter_id, moid))
                 name = f"{entity.name} ({moid})" if entity is not None and entity.name else moid
                 lines = [f"パターン: {title}", f"対象: {change.row.resource_label or name}"]

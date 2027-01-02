@@ -3,6 +3,7 @@
 import base64
 import binascii
 import json
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Annotated
 from uuid import UUID
@@ -24,7 +25,8 @@ from vcenter_event_assistant.api.schemas.event_patterns import (
 )
 from vcenter_event_assistant.auth.timeutil import as_utc, utcnow
 from vcenter_event_assistant.db.models import EventPatternDetectionRecord, InventoryObject, VCenter
-from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
+from vcenter_event_assistant.services.event_patterns.catalog import read_pattern_catalog
+from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS, EventPattern
 from vcenter_event_assistant.services.event_patterns.history import recording_states
 from vcenter_event_assistant.settings import Settings
 
@@ -32,7 +34,7 @@ router = APIRouter(prefix="/event-patterns", tags=["event-patterns"])
 
 
 @router.get("", dependencies=[RequireViewer], response_model=list[EventPatternRead])
-async def list_event_patterns() -> list[EventPatternRead]:
+async def list_event_patterns(session: AsyncSession = Depends(get_session)) -> list[EventPatternRead]:
     return [
         EventPatternRead(
             id=pattern.id,
@@ -45,17 +47,17 @@ async def list_event_patterns() -> list[EventPatternRead]:
             min_count=pattern.min_count,
             subject=pattern.subject,
         )
-        for pattern in BUILTIN_PATTERNS
+        for pattern in (await read_pattern_catalog(session)).active
     ]
 
 
 @router.get("/procedures", dependencies=[RequireViewer])
 async def list_event_pattern_procedures() -> list[ProcedureRead]:
+    # 手順は組み込みのパターンにだけある。
     return [ProcedureRead.from_pattern(pattern) for pattern in BUILTIN_PATTERNS]
 
 
 _HISTORY_PAGE_SIZE = 50
-_PATTERNS = {pattern.id: pattern for pattern in BUILTIN_PATTERNS}
 
 
 @router.get("/history", dependencies=[RequireViewer], response_model=DetectionHistoryPage)
@@ -74,7 +76,8 @@ async def list_detection_history(
     ``entity_moid`` を渡したときは、そのホストの検知の単位の行だけ（まとまりは見本が 20 台までで漏れるため）。
     期間は 1 回分との重なりで絞る。
     """
-    if pattern is not None and pattern not in _PATTERNS:
+    known = (await read_pattern_catalog(session)).known
+    if pattern is not None and pattern not in known:
         raise HTTPException(status_code=422, detail="unknown pattern")
     if from_time is not None and to_time is not None and from_time > to_time:
         raise HTTPException(status_code=422, detail="from must not be after to")
@@ -112,7 +115,7 @@ async def list_detection_history(
         reason=state.reason,
         recorded_since=state.recorded_since,
         window_days=state.window_days,
-        items=[_record_read(r, names) for r in page],
+        items=[_record_read(r, names, known) for r in page],
         next_cursor=_encode_cursor(as_utc(last.last_utc), last.id) if last is not None else None,
     )
 
@@ -139,8 +142,10 @@ def _decode_cursor(cursor: str) -> tuple[datetime, int]:
         raise HTTPException(status_code=422, detail="Invalid detection history cursor") from exc
 
 
-def _record_read(row: EventPatternDetectionRecord, names: dict[str, str]) -> DetectionRecordRead:
-    known = _PATTERNS.get(row.pattern_id)
+def _record_read(
+    row: EventPatternDetectionRecord, names: Mapping[str, str], patterns: Mapping[str, EventPattern],
+) -> DetectionRecordRead:
+    known = patterns.get(row.pattern_id)
     return DetectionRecordRead(
         id=row.id,
         pattern_id=row.pattern_id,

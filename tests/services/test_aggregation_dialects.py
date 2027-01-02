@@ -38,6 +38,7 @@ from vcenter_event_assistant.services.chat.chat_period_metrics import (
     METRIC_MEM,
     build_chat_period_metrics,
 )
+from vcenter_event_assistant.services.event_patterns.catalog import read_pattern_catalog
 from vcenter_event_assistant.services.incident_timeline_view import build_incident_timeline_view
 from vcenter_event_assistant.services.metric_ranking import query_top_event_type_buckets
 
@@ -555,6 +556,7 @@ async def test_sqlite_timeline_queries_use_the_timeline_indexes(session: AsyncSe
         scope = itv._Scope(
             from_utc=FROM, to_utc=TO, vcenter_id=vc, entity=None, min_score=1, bucket_sec=60,
             bucket_count=120, max_rows=10, dialect_name="sqlite", metric_name_lookback=timedelta(hours=6),
+            pattern_catalog=await read_pattern_catalog(session),
             metric_thresholds=((METRIC_CPU, 80.0), (METRIC_MEM, 85.0)),
         )
         captured: list = []
@@ -643,6 +645,7 @@ async def test_sqlite_timeline_metric_queries_pin_the_covering_index(
             max_rows=10,
             dialect_name="sqlite",
             metric_name_lookback=timedelta(hours=6),
+            pattern_catalog=await read_pattern_catalog(session),
             metric_thresholds=((METRIC_CPU, 80.0), (METRIC_MEM, 85.0)),
             metric_breach_sample_limit=1000,
         )
@@ -1140,6 +1143,7 @@ async def test_sqlite_related_entity_filter_uses_the_moid_indexes(session: Async
         from_utc=FROM, to_utc=TO, vcenter_id=vid, entity="esx-1", entity_moid="host-1", min_score=1,
         bucket_sec=60, bucket_count=120, max_rows=10, dialect_name="sqlite",
         metric_name_lookback=timedelta(hours=6),
+        pattern_catalog=await read_pattern_catalog(session),
     )
     bind = session.get_bind()
     stmt = select(EventRecord.id).where(*itv._event_filters(scope, FROM, TO))
@@ -1170,6 +1174,7 @@ async def test_postgres_related_entity_filter_does_not_scan_all_events(session: 
         from_utc=FROM, to_utc=TO, vcenter_id=vid, entity="esx-1", entity_moid="host-1", min_score=1,
         bucket_sec=60, bucket_count=120, max_rows=10, dialect_name="postgresql",
         metric_name_lookback=timedelta(hours=6),
+        pattern_catalog=await read_pattern_catalog(session),
     )
     stmt = (
         select(*itv._event_list_columns(scope))
@@ -1209,7 +1214,9 @@ async def test_sqlite_event_patterns_use_the_event_type_time_index(
     conn = await session.connection()
     for vc, moid in ((None, None), (vid, None), (vid, "host-1")):
         statements.clear()
-        await query_event_patterns(session, TO - timedelta(days=50), TO, vcenter_id=vc, entity_moid=moid)
+        await query_event_patterns(
+            session, TO - timedelta(days=50), TO, vcenter_id=vc, entity_moid=moid, patterns=BUILTIN_PATTERNS,
+        )
         assert len(statements) == len(BUILTIN_PATTERNS)
         for pattern, stmt in zip(BUILTIN_PATTERNS, statements, strict=True):
             sql = str(stmt.compile(dialect=bind.dialect, compile_kwargs={"literal_binds": True}))

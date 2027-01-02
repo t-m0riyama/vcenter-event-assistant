@@ -263,4 +263,15 @@ describe('incidentTimelineViewResponseSchema', () => {
     }])
     expect(pattern).toMatchObject({ kind: 'occurrence', subject: 'device' })
   })
+
+  it('知らない kind のパターンがあっても、一覧の全体を読める', () => {
+    const base = {
+      title: '', description: '', level: 'error', steps: [{ event_types: ['x'] }], within_minutes: 30, min_count: null,
+    }
+    const patterns = eventPatternsResponseSchema.parse([
+      { ...base, id: 'known', kind: 'sequence' },
+      { ...base, id: 'later', kind: 'absence' },
+    ])
+    expect(patterns.map((p) => [p.id, p.kind])).toEqual([['known', 'sequence'], ['later', 'absence']])
+  })
 })

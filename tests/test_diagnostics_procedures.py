@@ -1,10 +1,12 @@
 """対応手順の同梱内容と、インシデントに紐付いた写しの照合を検証する。"""
 
+from dataclasses import replace
 from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import delete
 
+from vcenter_event_assistant.api.routes import event_patterns as event_patterns_route
 from vcenter_event_assistant.auth.timeutil import utcnow
 from vcenter_event_assistant.db.models import (
     DiagnosticTarget,
@@ -226,3 +228,14 @@ async def test_diagnostic_candidates_from_copies_on_sqlite_and_postgres(incident
         assert response.status_code == 200
         candidates = {item["procedure"]["pattern_id"]: item for item in response.json()}
         assert candidates["host-conn-flapping"]["target"] is None
+
+
+@pytest.mark.asyncio
+async def test_pattern_without_a_procedure_is_listed_with_no_steps(monkeypatch, client):
+    """手順の無い定義があっても、一覧は落ちず、手順を空で返す（Issue #575 の PR B1）。"""
+    bare = replace(BUILTIN_PATTERNS[0], id="no-procedure", title="手順の無い定義")
+    monkeypatch.setattr(event_patterns_route, "BUILTIN_PATTERNS", (*BUILTIN_PATTERNS, bare))
+    response = await client.get(PROCEDURES)
+    assert response.status_code == 200
+    *_, last = response.json()
+    assert last == {"pattern_id": "no-procedure", "title": "手順の無い定義", "steps": []}
