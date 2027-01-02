@@ -252,11 +252,19 @@ def _first_moids(moids: Iterable[str], limit: int) -> list[str]:
 
 
 class _Targets(NamedTuple):
-    """常時の取得の対象。``eligible`` は絞る前の台数、``unknown`` は対象かが分からない台数。"""
+    """常時の取得の対象。``eligible`` は絞る前、``selected`` は絞った後の台数、``unknown`` は対象かが分からない台数。
+
+    ``by_host`` には、選んだ VM のうち、載るホストが分かるものだけが入る。
+    """
 
     by_host: dict[str, list[_Vm]]
     eligible: int
+    selected: int
     unknown: int
+
+    @property
+    def limited(self) -> bool:
+        return self.eligible > self.selected
 
 
 def _vm_targets(vm_properties: dict[vim.VirtualMachine, _Properties], limit: int) -> _Targets:
@@ -275,14 +283,15 @@ def _vm_targets(vm_properties: dict[vim.VirtualMachine, _Properties], limit: int
         else:
             eligible[vm._moId] = (vm, props)
     by_host: dict[str, list[_Vm]] = {}
-    for moid in _first_moids(eligible, limit):
+    selected = _first_moids(eligible, limit)
+    for moid in selected:
         vm, props = eligible[moid]
         host = props.get("runtime.host")
         if host is not None:
             # vCPU の数が 0 なら、CPU Ready だけを作らない。
             by_host.setdefault(host._moId, []).append(
                 _Vm(vm, props.get("name") or moid, props.get("config.hardware.numCPU") or 0))
-    return _Targets(by_host, len(eligible), unknown)
+    return _Targets(by_host, len(eligible), len(selected), unknown)
 
 
 def _is_readable_host(props: _Properties) -> bool:
@@ -299,6 +308,13 @@ def _host_counter_specs(counter_ids: Mapping[tuple[str, str, str], int]) -> _Cou
     return {
         counter_ids[counter]: (key, instance)
         for key, counter, instance in _HOST_COUNTERS if counter in counter_ids
+    }
+
+
+def _vm_counter_specs(counter_ids: Mapping[tuple[str, str, str], int]) -> _CounterSpecs:
+    return {
+        counter_ids[counter]: (key, instance)
+        for key, counter, instance in _VM_COUNTERS if counter in counter_ids
     }
 
 
@@ -439,9 +455,13 @@ class Reading(NamedTuple):
 
 
 def _vm_groups(
-    hosts: list[_HostVms], targets: dict[str, list[_Vm]], counters: _CounterSpecs
+    hosts: list[_HostVms], targets: dict[str, list[_Vm]], counters: _CounterSpecs, size: int | None = None
 ) -> list[_Group]:
-    """高負荷のホストを先に、moid の順で組に分ける。打ち切ったときに、上位の記録を失いにくくする。"""
+    """高負荷のホストを先に、moid の順で組に分ける。打ち切ったときに、上位の記録を失いにくくする。
+
+    ``size`` は組の大きさで、確かめの道具だけが渡す。
+    """
+    size = size or VMS_PER_QUERY
     always = {key: spec for key, spec in counters.items() if spec[0] != _VM_COSTOP}
     groups: list[_Group] = []
     for host in sorted(hosts, key=lambda host: (not host.busy, _moid_order(host.moid))):
@@ -451,8 +471,8 @@ def _vm_groups(
         wanted = counters if host.busy else always
         if wanted:
             groups.extend(
-                _Group(host, wanted, vms[start:start + VMS_PER_QUERY])
-                for start in range(0, len(vms), VMS_PER_QUERY))
+                _Group(host, wanted, vms[start:start + size])
+                for start in range(0, len(vms), size))
     return groups
 
 
@@ -545,7 +565,7 @@ def _log_targets(
 ) -> None:
     # 台数は電源の入切で揺れるので、数では比べず、始まったときと 24 時間ごとに出す。
     for problem, started, ended in (
-        (targets.eligible > limit, "limited", "no longer limited"),
+        (targets.limited, "limited", "no longer limited"),
         (targets.unknown > 0, "targets unknown", "targets known again"),
     ):
         if level := warnings.level((vcenter_id, started), problem or None):
@@ -566,11 +586,11 @@ def sample_host_top_vms(
     sampled_at = datetime.now(timezone.utc)
     content = si.RetrieveContent()
     hosts, vm_properties = _read_properties(content)
-    targets = _Targets({}, 0, 0)
+    targets = _Targets({}, 0, 0, 0)
     limited = False
     if options.vm_metrics:
         targets = _vm_targets(vm_properties, options.vm_metrics_limit)
-        limited = targets.eligible > options.vm_metrics_limit
+        limited = targets.limited
         _log_targets(targets, options.vm_metrics_limit, vcenter_id, warnings)
     if not hosts:
         return Reading((), limited)
@@ -578,10 +598,7 @@ def sample_host_top_vms(
     perf = content.perfManager
     counter_ids = _counter_ids(perf)
     host_counters = _host_counter_specs(counter_ids)
-    vm_counters = {
-        counter_ids[counter]: (key, instance)
-        for key, counter, instance in _VM_COUNTERS if counter in counter_ids
-    }
+    vm_counters = _vm_counter_specs(counter_ids)
     datastore_counters = {
         counter_ids[counter]: key
         for key, counter in datastore_latency.COUNTERS

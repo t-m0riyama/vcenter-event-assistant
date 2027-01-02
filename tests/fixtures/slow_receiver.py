@@ -19,6 +19,7 @@ class Receiver:
     """応答の仕方の悪い受け側。``silent`` は何も返さず、ほかは終わらない応答を少しずつ送り続ける。
 
     ``dribble-status`` は最初の行、``dribble-body`` は本文、``dribble-tls`` は TLS の握手の途中で遅くなる。
+    本文の長さの伝え方を変えたものが、``dribble-length``（Content-Length）と ``dribble-chunked``（chunked）。
     """
 
     def __init__(self, mode: str, context: ssl.SSLContext | None) -> None:
@@ -46,9 +47,13 @@ class Receiver:
                 conn.recv(65536)
             if self.mode == "dribble-body":
                 conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\n\r\n<")
+            if self.mode in ("dribble-length", "dribble-chunked"):
+                framing = b"Content-Length: 999999" if self.mode == "dribble-length" else b"Transfer-Encoding: chunked"
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\n" + framing + b"\r\n\r\n")
+                conn.sendall(b"1\r\n<\r\n" if self.mode == "dribble-chunked" else b"<")
             while not self.closed.wait(0.02):
                 if self.mode != "silent":
-                    conn.sendall(b"a")
+                    conn.sendall(b"1\r\na\r\n" if self.mode == "dribble-chunked" else b"a")
         conn.close()
 
     def close(self) -> None:
