@@ -508,12 +508,16 @@ async def evaluate_event_pattern_rule(
         selected = {p.id for p in patterns}
         for pattern_id in sorted(requested - selected):
             logger.warning("event_pattern rule=%s id=%s: unknown pattern %s", rule.name, rule.id, pattern_id)
-        detections, omitted = await query_event_patterns(
-            session, window_start, now, vcenter_id=None, entity_moid=None, patterns=patterns,
+        # 「起きていない」は、まだ評価しない（Issue #575 の PR D1 で足す）。判定していない鍵として、解消もしない。
+        unjudged = {p.id for p in patterns if p.kind == "absence"}
+        found = await query_event_patterns(
+            session, window_start, now, vcenter_id=None, entity_moid=None,
+            patterns=[p for p in patterns if p.id not in unjudged],
         )
-        for pattern_id in omitted:
+        detections = found.detections
+        for pattern_id in found.omitted:
             logger.warning("event_pattern rule=%s id=%s: row limit exceeded for %s", rule.name, rule.id, pattern_id)
-        evaluated = selected.difference(omitted)
+        evaluated = selected.difference(found.omitted, unjudged)
 
         def resolvable(key: str) -> bool:
             parsed = parse_event_pattern_context_key(key)

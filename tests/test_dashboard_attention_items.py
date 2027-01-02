@@ -31,6 +31,7 @@ from vcenter_event_assistant.services.alerting.alert_eval_common import (
     metric_context_key,
 )
 from vcenter_event_assistant.services.dashboard_attention import reset_detected_patterns_cache
+from vcenter_event_assistant.services.event_patterns.query import PatternQueryResult
 
 LOST = "vim.event.HostConnectionLostEvent"
 APD = "esx.problem.storage.apd.start"
@@ -226,11 +227,11 @@ async def test_detected_patterns_concurrent_misses_run_detection_once(monkeypatc
     calls = 0
     release = asyncio.Event()
 
-    async def slow_query(*_args: object, **_kwargs: object) -> tuple[list[object], list[str]]:
+    async def slow_query(*_args: object, **_kwargs: object) -> PatternQueryResult:
         nonlocal calls
         calls += 1
         await release.wait()
-        return [], []
+        return PatternQueryResult([], [], [])
 
     monkeypatch.setattr(dashboard_attention, "query_event_patterns", slow_query)
     tasks = [asyncio.create_task(dashboard_attention.detected_patterns_last_24h(None)) for _ in range(3)]  # type: ignore[arg-type]
@@ -248,12 +249,12 @@ async def test_detected_patterns_failure_is_not_cached(monkeypatch: pytest.Monke
 
     calls = 0
 
-    async def flaky_query(*_args: object, **_kwargs: object) -> tuple[list[object], list[str]]:
+    async def flaky_query(*_args: object, **_kwargs: object) -> PatternQueryResult:
         nonlocal calls
         calls += 1
         if calls == 1:
             raise RuntimeError("db down")
-        return [], []
+        return PatternQueryResult([], [], [])
 
     monkeypatch.setattr(dashboard_attention, "query_event_patterns", flaky_query)
     with pytest.raises(RuntimeError):

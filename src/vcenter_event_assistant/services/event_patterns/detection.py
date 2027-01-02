@@ -2,7 +2,7 @@
 
 from bisect import bisect_right
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import UUID
@@ -43,6 +43,40 @@ class PatternDetection:
     # ファイルシステムの UUID も名指ししない本文だけで、(a) の ID（小文字で比べる）が 1 種類のときだけ、最初に出た
     # 表記を入れる。ほかのデバイス・2 つ以上の ID・UUID を名指しする本文が 1 つでもあれば None（クラスタでまとめる）。
     group_device_id: str | None = None
+    # ``absence`` だけ。期限の後に待つ種別が最初に来た時刻。読んだ範囲に無ければ None。
+    answered_utc: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class UndecidedOrigin:
+    """``absence`` で、収集が欠けていて「判定できなかった」起点。"""
+
+    pattern: EventPattern
+    vcenter_id: UUID
+    entity_moid: str
+    entity_name: str | None
+    entity_type: str | None
+    origin_utc: datetime
+
+    @property
+    def deadline_utc(self) -> datetime:
+        return self.origin_utc + timedelta(minutes=self.pattern.within_minutes)
+
+
+@dataclass(frozen=True, slots=True)
+class CollectionCoverage:
+    """``absence`` の定義 1 つ分の、収集の範囲と収集の遅れ（``coverage.py`` が読む）。"""
+
+    # (vCenter, コレクタ) ごとの、取りこぼさずに取った範囲。
+    spans: Mapping[tuple[UUID, str], Sequence[tuple[datetime, datetime]]]
+    # 待つ種別を取るコレクタ。どれにも、求める時間を含む 1 つの範囲が要る。
+    collectors: frozenset[str]
+    delay: timedelta
+
+    def covers(self, vcenter_id: UUID, start: datetime, end: datetime) -> bool:
+        return all(
+            any(a <= start and end <= b for a, b in self.spans.get((vcenter_id, name), ())) for name in self.collectors
+        )
 
 
 def reads_device_id(pattern: EventPattern) -> bool:
@@ -84,8 +118,10 @@ def detect_pattern(pattern: EventPattern, rows: Iterable[PatternEvent]) -> list[
             matches = _repeat(pattern, events)
         elif pattern.kind == "sequence":
             matches = _sequence(pattern, events)
-        else:
+        elif pattern.kind == "occurrence":
             matches = _occurrence(pattern, events)
+        else:
+            raise ValueError(f"{pattern.kind} は judge_absence で判定する")
         for matched in matches:
             first, last = matched[0], matched[-1]
             detections.append(PatternDetection(
@@ -95,6 +131,65 @@ def detect_pattern(pattern: EventPattern, rows: Iterable[PatternEvent]) -> list[
                 _group_device_id(pattern, matched),
             ))
     return detections
+
+
+# vCenter の時計の遅れと、イベントが遅れて見えることに備え、期限の後もここまで収集の範囲に入っていることを求める。
+ABSENCE_MARGIN = timedelta(minutes=5)
+
+
+def judge_absence(
+    pattern: EventPattern, rows: Iterable[PatternEvent], *, coverage: CollectionCoverage, now: datetime,
+) -> tuple[list[PatternDetection], list[UndecidedOrigin]]:
+    """起点から期限（ちょうどを含む）までに待つ種別が来なかった検知と、収集が欠けて判定できなかった起点を返す。
+
+    ``rows`` は ``now`` より前のイベント。1 つ前のイベントも起点なら同じ 1 回の続きとし、期限を延ばさない。ただし
+    2 つの起点の間を 1 つの収集の範囲が含まなければ、抜けた間に待つ種別が来ていたかもしれないので、新しい 1 回とする。
+    収集が追い付くのを待っている起点は、どちらにも入れない。規則の正本は計画書の 2.2。
+    """
+    origins = pattern.steps[0].event_types
+    width = timedelta(minutes=pattern.within_minutes)
+    grouped: dict[tuple[UUID, str], dict[int, PatternEvent]] = defaultdict(dict)
+    for row in rows:
+        grouped[(row.vcenter_id, row.entity_moid)].setdefault(row.event_id, row)
+
+    detections: list[PatternDetection] = []
+    undecided: list[UndecidedOrigin] = []
+    for target in sorted(grouped):
+        events = sorted(grouped[target].values(), key=lambda e: (e.occurred_at, e.event_id))
+        # 位置ごとの、それより後で最初に待つ種別が来た時刻。次の 1 回の起点を越えて探す。
+        answers: list[datetime | None] = [None] * len(events)
+        answer: datetime | None = None
+        for index in range(len(events) - 1, -1, -1):
+            answers[index] = answer
+            if events[index].event_type in pattern.awaits:
+                answer = events[index].occurred_at
+        for index, event in enumerate(events):
+            if event.event_type not in origins:
+                continue
+            previous = events[index - 1] if index else None
+            if (
+                previous is not None and previous.event_type in origins
+                and coverage.covers(event.vcenter_id, previous.occurred_at, event.occurred_at)
+            ):
+                continue
+            deadline, answered = event.occurred_at + width, answers[index]
+            if answered is not None and answered <= deadline:
+                continue
+            settled = deadline + ABSENCE_MARGIN
+            # 範囲は ``now`` より先まで延びていることがある。イベントを読んだ ``now`` までしか覆われたとみなさない。
+            if settled <= now and coverage.covers(event.vcenter_id, event.occurred_at, settled):
+                end = bisect_right(events, deadline, key=lambda e: e.occurred_at)
+                matched = [e for e in events[index:end] if e.event_type in origins]
+                last = matched[-1]
+                detections.append(PatternDetection(
+                    pattern, last.vcenter_id, last.entity_moid, last.entity_name, last.entity_type,
+                    event.occurred_at, deadline, tuple(e.event_id for e in matched), answered_utc=answered,
+                ))
+            elif now >= settled + coverage.delay:
+                undecided.append(UndecidedOrigin(
+                    pattern, event.vcenter_id, event.entity_moid, event.entity_name, event.entity_type, event.occurred_at,
+                ))
+    return detections, undecided
 
 
 def _occurrence(pattern: EventPattern, events: list[PatternEvent]) -> Iterator[list[PatternEvent]]:

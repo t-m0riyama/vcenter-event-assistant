@@ -169,16 +169,18 @@ async def detected_patterns_last_24h(session: AsyncSession) -> DetectedPatterns:
             return cached
         catalog = await read_pattern_catalog(session)
         now = datetime.now(timezone.utc)
-        detections, omitted = await query_event_patterns(
+        found = await query_event_patterns(
             session, now - DETECTED_PATTERNS_WINDOW, now, vcenter_id=None, entity_moid=None, patterns=catalog.active,
+            now=now,
         )
+        detections = found.detections
         sort_detections_for_display(detections)
         # タイムラインと同じく、検知ごとの first_utc の時点の関係でまとめる（クラスタでまとまりうる検知が無ければ読まない）。
         # 読み取りが例外でも、概要の全体は失敗させない（読めた分でまとめる）。この結果も
         # DETECTED_PATTERNS_CACHE_SECONDS の間は使い回す。
         relations = await read_group_relations_safely(session, detections, context="概要の障害パターン")
         result = DetectedPatterns(
-            evaluated_at=now, detections=detections, omitted=omitted, pattern_count=len(catalog.active),
+            evaluated_at=now, detections=detections, omitted=found.omitted, pattern_count=len(catalog.active),
             rows=group_detections(detections, relations.clusters, relations.local_devices), relations=relations,
         )
         _cache = (time.monotonic(), result)

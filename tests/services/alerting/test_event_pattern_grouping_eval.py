@@ -1433,9 +1433,10 @@ class _Scenario:
         now = datetime.now(timezone.utc)
         patterns = [p for p in BUILTIN_PATTERNS if p.id in _PATTERNS]
         async with session_scope(settings=self.world.settings) as session:
-            found, _ = await query_event_patterns(
+            result = await query_event_patterns(
                 session, now - timedelta(hours=1), now, vcenter_id=None, entity_moid=None, patterns=patterns,
             )
+            found = result.detections
         return found
 
     async def evaluate(self) -> None:
