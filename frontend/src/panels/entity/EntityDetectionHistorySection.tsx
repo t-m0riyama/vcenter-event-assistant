@@ -22,8 +22,11 @@ const NOT_RECORDED_TEXT: Record<string, string> = {
   no_cursor: 'この vCenter の検知の記録はまだありません。',
   stale: '検知の記録のジョブが動いていないため、最近の検知が載っていないことがあります。',
 }
-/** パターンで絞ったときの ``no_cursor``。足した・条件を変えた直後で、前の条件の行は残ることがある。 */
-const PATTERN_NOT_STARTED = 'このパターンは、今の条件での検知の記録をまだ始めていません。'
+/**
+ * パターンで絞ったときの ``no_cursor``。vCenter の記録が無いのか、足した・条件を変えた直後のパターンなのかは、
+ * 応答では分からないので、両方を書く（後のほうでは、前の条件の行が残ることがある）。
+ */
+const PATTERN_NOT_STARTED = 'この vCenter の検知の記録がまだ無いか、このパターンを今の条件でまだ記録していません。'
 const NOT_RECORDED_FALLBACK = '記録していないため、一覧がすべてとは限りません。'
 export const PAGING_NOTE = 'ページを送る間に記録が延びると、行が抜けることがあります。抜けが気になるときは先頭から読み直してください。'
 export const HOLDING_NOTE = '続きを読んだ一覧を残すため、自動の読み直しを止めています。「先頭から読み直す」で再開します。'
@@ -226,11 +229,13 @@ export function EntityDetectionHistorySection({
   const laterStarts = laterStartsText(head, timeZone)
   const empty = data?.unknownPattern
     ? `このパターンは知らない ID です（${pattern}）。すべてのパターンを表示してください。`
-    : recorded
-      ? head?.recorded_since
-        ? `記録の始まり（${historyDate(head.recorded_since, timeZone)}）以降、この対象の障害パターンの検知は記録されていません。`
-        : 'この対象の障害パターンの検知は記録されていません。'
-      : '記録された検知はありません。'
+    : !recorded
+      ? '記録された検知はありません。'
+      : laterStarts
+        ? '記録した範囲では、この対象の障害パターンの検知はありません。記録の始まりはパターンによって違います。'
+        : head?.recorded_since
+          ? `記録の始まり（${historyDate(head.recorded_since, timeZone)}）以降、この対象の障害パターンの検知は記録されていません。`
+          : 'この対象の障害パターンの検知は記録されていません。'
   const retention = [
     eventRetentionDays != null && `イベントは ${eventRetentionDays} 日で消えます。`,
     head?.window_days != null && `記録は ${head.window_days} 日残ります。`,

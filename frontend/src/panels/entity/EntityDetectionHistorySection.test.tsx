@@ -252,11 +252,19 @@ it('遅いパターンが無いときと、項目の無い応答では、始ま�
   expect(screen.queryByText(/一部のパターンは/)).not.toBeInTheDocument()
 })
 
-it('パターンで絞ったときの「まだ無い」は、vCenter ではなくそのパターンのことと書く', async () => {
+it('始まりの遅いパターンがあるときの 0 件は、vCenter の始まり以降に無いと言い切らない', async () => {
+  respond(page({ items: [], later_starts: [{ pattern_id: 'pdl', title: 'PDL', recorded_since: null }] }))
+  renderSection()
+  expect(await screen.findByText(
+    '記録した範囲では、この対象の障害パターンの検知はありません。記録の始まりはパターンによって違います。',
+  )).toBeInTheDocument()
+  expect(screen.queryByText(/以降、この対象の障害パターンの検知は記録されていません/)).not.toBeInTheDocument()
+})
+
+it('パターンで絞ったときの「まだ無い」は、vCenter とパターンのどちらの場合にも当たる文にする', async () => {
   respond(page({ status: 'not_recorded', reason: 'no_cursor', recorded_since: null }))
   renderSection({ pattern: 'host-conn-flapping' })
-  expect(await screen.findByText('このパターンは、今の条件での検知の記録をまだ始めていません。')).toBeInTheDocument()
-  expect(screen.queryByText(/この vCenter の検知の記録はまだありません/)).not.toBeInTheDocument()
+  expect(await screen.findByText('この vCenter の検知の記録がまだ無いか、このパターンを今の条件でまだ記録していません。')).toBeInTheDocument()
 })
 
 it('パターンで絞って 0 件のときは、パターンの一覧から題を引いて出す（引けなければ ID）', async () => {

@@ -2758,6 +2758,85 @@ async def test_event_pattern_starts_migration_keeps_the_counts(tmp_path, backend
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_event_pattern_starts_downgrade_keeps_the_holes(tmp_path, backend) -> None:
+    """戻すときは、一番遅いパターンの始まりまで vCenter の始まりを進め、読めなかった範囲を記録したことにしない。
+
+    まだ記録していない行（空）がある vCenter は、戻した時刻まで進める。行が早い・無い vCenter は動かさない。
+    """
+    import os
+    from datetime import datetime, timedelta, timezone
+    from uuid import uuid4
+
+    from alembic import command
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vcenter_event_assistant.auth.timeutil import as_utc
+    from vcenter_event_assistant.db.alembic_runner import _run_with_connection, alembic_config
+    from vcenter_event_assistant.db.models import EventPatternRecordCursor, EventPatternStart, VCenter
+
+    if backend == "postgres":
+        url = os.environ.get("VEA_TEST_POSTGRES_URL")
+        if not url:
+            pytest.skip("VEA_TEST_POSTGRES_URL must point to a dedicated test DB")
+    else:
+        url = f"sqlite+aiosqlite:///{tmp_path / 'pattern_starts_down.db'}"
+    cfg = alembic_config(settings=get_settings().model_copy(update={"database_url": url}))
+    engine = create_async_engine(url)
+    since = datetime(2026, 12, 10, 1, 2, 3, 456789, tzinfo=timezone.utc)
+    later = since + timedelta(days=3)
+    # vCenter の名前ごとの、パターンの始まり。
+    cases = {
+        "hole": {"pdl": later, "apd-timeout": since}, "not started": {"pdl": None, "apd-timeout": later},
+        "earlier": {"pdl": since - timedelta(days=1)}, "no rows": {},
+    }
+    ids = {name: uuid4() for name in (*cases, "no cursor")}
+    cursors = EventPatternRecordCursor.__table__
+
+    def migrate(conn, action, target):
+        _run_with_connection(conn, cfg, lambda cc: action(cc, target))
+
+    async def found(conn):
+        rows = dict((await conn.execute(select(cursors.c.vcenter_id, cursors.c.recorded_since))).tuples().all())
+        return {name: as_utc(rows[vid]) for name, vid in ids.items() if vid in rows}
+
+    try:
+        async with engine.connect() as conn, conn.begin() as tx:
+            if backend == "postgres":
+                schema_name = f"pattern_starts_down_{uuid4().hex}"
+                await conn.execute(text(f"CREATE SCHEMA {schema_name}"))
+                await conn.execute(text(f"SET LOCAL search_path TO {schema_name}"))
+            await conn.run_sync(migrate, command.upgrade, "a575b1c2d3e4")
+            for name, vid in ids.items():
+                await conn.execute(VCenter.__table__.insert().values(
+                    id=vid, name=name, host="h", port=443, username="u", password="p", is_enabled=True,
+                ))
+                if name in cases:
+                    await conn.execute(cursors.insert().values(
+                        vcenter_id=vid, last_event_id=1, recorded_since=since, updated_at=later,
+                    ))
+                for pattern_id, started in cases.get(name, {"pdl": later}).items():
+                    await conn.execute(EventPatternStart.__table__.insert().values(
+                        vcenter_id=vid, pattern_id=pattern_id, definition_hash="x", effective_from=since,
+                        started_at=started,
+                    ))
+            before = datetime.now(timezone.utc)
+            await conn.run_sync(migrate, command.downgrade, "b567d1b2c3d4")
+            after = await found(conn)
+            assert before <= after.pop("not started") <= datetime.now(timezone.utc)
+            assert after == {"hole": later, "earlier": since, "no rows": since}
+            # 上げ直しても、穴は戻らない。
+            await conn.run_sync(migrate, command.upgrade, "a575b1c2d3e4")
+            starts = EventPatternStart.__table__
+            rows = (await conn.execute(select(starts.c.started_at).where(starts.c.vcenter_id == ids["hole"]))).scalars()
+            assert {as_utc(value) for value in rows} == {later}
+            await tx.rollback()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
 async def test_incident_llm_tables_migration_round_trip(tmp_path, backend) -> None:
     """LLM の文とプレビューの一時保存の表を足す（Issue #555 の PR C1）。形はモデルから作って比べる。"""
     import os

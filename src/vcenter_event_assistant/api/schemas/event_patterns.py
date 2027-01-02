@@ -58,7 +58,8 @@ class LaterStartRead(BaseModel):
 
 class DetectionHistoryPage(BaseModel):
     status: Literal["recorded", "not_recorded"] = Field(
-        description="not_recorded は、記録のジョブを止めている・この vCenter の記録がまだ無い・ジョブが動いていない",
+        description="not_recorded は、記録のジョブを止めている・この vCenter の記録がまだ無い・ジョブが動いていない。"
+        "pattern で絞ったときは、そのパターンを今の条件でまだ記録していないときも",
     )
     reason: Literal["disabled", "no_cursor", "stale"] | None = Field(
         default=None, description="not_recorded の理由（タイムラインの history の reason と同じ）。recorded なら None。"

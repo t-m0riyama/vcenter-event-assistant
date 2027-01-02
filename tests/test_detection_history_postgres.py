@@ -152,6 +152,32 @@ async def test_starts_written_by_another_connection_first_are_kept(sessions, mon
     assert found["apd-timeout"] == (definition_hash(by_id["apd-timeout"]), _at(0), _at(-120))
 
 
+async def test_a_row_put_back_while_the_run_drops_a_definition_is_kept(sessions, monkeypatch) -> None:
+    """記録の回が、有効でない定義の行を読んだ後に、別の接続がその行を消して足し直すと、足し直した行は消さない。"""
+    vid = await _vcenter(sessions)
+    added = replace(BUILTIN_PATTERNS[0], id="added")
+    untouched = replace(BUILTIN_PATTERNS[0], id="untouched")
+    async with sessions.begin() as session:
+        for pattern in (added, untouched):
+            await claim_start(session, vid, pattern, None, now=_at(0))
+    original = history.read_pattern_catalog
+
+    async def after_the_other_side(session):
+        async with sessions.begin() as other:
+            await other.delete(await other.get(EventPatternStart, (vid, "added")))
+            await other.flush()
+            await claim_start(other, vid, added, None, now=_at(20))
+        return await original(session)
+
+    monkeypatch.setattr(history, "read_pattern_catalog", after_the_other_side)
+    async with sessions.begin() as session:
+        assert await history.record_detections_for_vcenter(session, vid, settings=SETTINGS, now=_at(30))
+    async with sessions() as session:
+        rows = await read_starts(session, [vid])
+    assert rows[vid, "added"].effective_from == _at(20)
+    assert (vid, "untouched") not in rows
+
+
 async def test_postgres_skips_the_run_while_another_holds_the_lock() -> None:
     engine = create_async_engine(_postgres_url())
     async with engine.begin() as conn:

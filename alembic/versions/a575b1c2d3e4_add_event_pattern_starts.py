@@ -4,10 +4,16 @@ Revision ID: a575b1c2d3e4
 Revises: b567d1b2c3d4
 
 記録のカーソルのある vCenter に、この時点の組み込み 8 種類の行を入れる。時刻はその ``recorded_since``、ハッシュは
-空（「今の定義と同じ」と読む）なので、今ある環境の過去の回数は変わらない。戻すと表は消える。
+空（「今の定義と同じ」と読む）なので、今ある環境の過去の回数は変わらない。
+
+戻すときは、vCenter の ``recorded_since`` を一番遅いパターンの始まりまで進めてから、表を消す。前の版はパターンごとの
+始まりを知らないので、進めないと、行数の上限で省いた範囲を「記録した」と告げる。まだ記録していない（空の）行が
+あれば、戻した時刻まで進める。そのぶん、ほかのパターンの回数も数え直しになる。
 
 親を付け替えるときは ``down_revision`` の 1 行と、``tests/test_db_session_migrations.py`` の同じ値を変える。
 """
+
+from datetime import datetime, timezone
 
 import sqlalchemy as sa
 from alembic import op
@@ -48,4 +54,15 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    at = sa.DateTime(timezone=True)
+    starts = sa.table(_TABLE, sa.column("vcenter_id", sa.Uuid()), sa.column("started_at", at))
+    cursors = sa.table(
+        "event_pattern_record_cursors", sa.column("vcenter_id", sa.Uuid()), sa.column("recorded_since", at),
+    )
+    now = sa.literal(datetime.now(timezone.utc), at)
+    latest = (
+        sa.select(sa.func.max(sa.func.coalesce(starts.c.started_at, now)))
+        .where(starts.c.vcenter_id == cursors.c.vcenter_id).scalar_subquery()
+    )
+    op.execute(cursors.update().where(cursors.c.recorded_since < latest).values(recorded_since=latest))
     op.drop_table(_TABLE)

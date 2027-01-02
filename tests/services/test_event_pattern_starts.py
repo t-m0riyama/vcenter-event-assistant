@@ -16,7 +16,7 @@ from tests.services.test_event_pattern_history_read import _current
 from vcenter_event_assistant.auth.timeutil import as_utc
 from vcenter_event_assistant.db.models import EventPatternRecordCursor, EventPatternStart
 from vcenter_event_assistant.db.session import session_scope
-from vcenter_event_assistant.services.event_patterns import catalog, history, query
+from vcenter_event_assistant.services.event_patterns import catalog, history, query, starts
 from vcenter_event_assistant.services.event_patterns.catalog import read_pattern_catalog
 from vcenter_event_assistant.services.event_patterns.definitions import (
     BUILTIN_PATTERNS,
@@ -237,6 +237,54 @@ async def test_outdated_follows_the_pattern_then_the_vcenter_order():
     ]
 
 
+@pytest.mark.asyncio
+async def test_first_run_writes_the_rows_in_the_pattern_order(monkeypatch):
+    """ほかの書き手（評価・取り込み）と同じ順にロックを取る。組み込みの並びは ID の順ではない。"""
+    written = []
+    original = starts.claim_start
+
+    async def claim(session, vcenter_id, pattern, seen, *, now):
+        written.append(pattern.id)
+        await original(session, vcenter_id, pattern, seen, now=now)
+
+    monkeypatch.setattr(starts, "claim_start", claim)
+    await _record(await _vc(), 30)
+    assert written == sorted(p.id for p in BUILTIN_PATTERNS) != [p.id for p in BUILTIN_PATTERNS]
+
+
+@pytest.mark.asyncio
+async def test_patterns_read_together_count_only_from_their_own_start(monkeypatch):
+    """記録の行は全部の鍵をまとめて読む。始まりの遅いパターンは、読んだ中の、自分の始まりより前の回を数えない。"""
+    _use(monkeypatch, ADDED)
+    vid = await _vc()
+    for start in (0, 200):
+        await _flap(vid, "host-1", start, start + 1, start + 2)
+        await _shutdowns(vid, start, start + 1)
+        await _record(vid, start + 30)
+    async with session_scope() as session:
+        (await session.get(EventPatternStart, (vid, "added"))).started_at = _at(100)
+    await _flap(vid, "host-1", 400, 401, 402)
+    await _shutdowns(vid, 400, 401)
+    await _record(vid, 410)
+    async with session_scope() as session:
+        detections, _ = await query_event_patterns(
+            session, _at(390), _at(410), vcenter_id=vid, entity_moid=None, patterns=(_FLAPPING, ADDED),
+        )
+        found = await history.read_detection_history(session, detections, settings=get_settings(), now=_at(411))
+    assert {d.pattern.id: (f.count, f.recorded_since) for d, f in zip(detections, found, strict=True)} == {
+        FLAPPING: (2, _at(-90)), "added": (1, _at(100)),
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_job_is_the_reason_even_for_a_pattern_without_a_start(monkeypatch):
+    vid = await _vc()
+    await _record(vid, 30)
+    _use(monkeypatch, ADDED)
+    await _shutdowns(vid, 500, 501)
+    assert await _count(vid, ADDED, 490, 510, now_minute=505) == ("not_recorded", "stale", None, None)
+
+
 # --- 読めなかった範囲 ----------------------------------------------------------------------------
 
 
@@ -264,14 +312,40 @@ async def test_only_the_pattern_over_the_limit_moves_its_start(noisy_at, run_at,
 
 
 @pytest.mark.asyncio
+async def test_window_and_late_range_both_over_the_limit_start_at_that_run(monkeypatch):
+    """窓も省いた回は、窓の始まりではなく、その回の時刻からしか記録したと言えない。"""
+    _use(monkeypatch, ADDED)
+    vid = await _vc()
+    await _record(vid, 30)
+    monkeypatch.setattr(query, "PATTERN_ROW_LIMIT", 3)
+    await _shutdowns(vid, *range(300, 304), *range(580, 584))
+    result = await _record(vid, 600)
+    assert result is not None and (result.omitted, result.late_omitted) == (("added",), ("added",))
+    assert (await _starts(vid))["added"][2] == _at(600)
+
+
+@pytest.mark.asyncio
+async def test_a_definition_added_in_a_run_that_omits_its_late_range_starts_at_that_run(monkeypatch):
+    """まだ記録していないパターンは、遅れた範囲だけを省いた回でも、窓の始まりまで戻さない。"""
+    vid = await _vc()
+    await _record(vid, 30)
+    _use(monkeypatch, ADDED)
+    monkeypatch.setattr(query, "PATTERN_ROW_LIMIT", 3)
+    await _shutdowns(vid, *range(300, 304))
+    result = await _record(vid, 600)
+    assert result is not None and (result.omitted, result.late_omitted) == ((), ("added",))
+    assert (await _starts(vid))["added"][2] == _at(600)
+
+
+@pytest.mark.asyncio
 async def test_first_run_over_the_limit_moves_only_that_pattern(monkeypatch):
     _use(monkeypatch, ADDED)
     monkeypatch.setattr(query, "PATTERN_ROW_LIMIT", 3)
     vid = await _vc()
     await _shutdowns(vid, 0, 1, 2, 3)
     await _record(vid, 30)
-    starts = await _starts(vid)
-    assert (starts["added"][2], starts[FLAPPING][2], await _vcenter_since(vid)) == (_at(30), _at(-90), _at(-90))
+    found = await _starts(vid)
+    assert (found["added"][2], found[FLAPPING][2], await _vcenter_since(vid)) == (_at(30), _at(-90), _at(-90))
 
 
 @pytest.mark.asyncio
