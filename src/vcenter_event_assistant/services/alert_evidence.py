@@ -60,7 +60,8 @@ from vcenter_event_assistant.services.entity_state_views import (
     get_entity_states,
     get_storage_mounts,
 )
-from vcenter_event_assistant.services.event_patterns.history import recording_states
+from vcenter_event_assistant.services.event_patterns.catalog import read_pattern_catalog
+from vcenter_event_assistant.services.event_patterns.history import pattern_recording_states
 from vcenter_event_assistant.services.incident_timeline_storage import (
     MAX_SNAPSHOT_RESULT_BYTES,
     json_utf8_size,
@@ -415,7 +416,11 @@ async def _detection_records(
     key = work.subject.record_key
     if key is None:
         return not_collected(NO_RECORD_KEY)
-    state = (await recording_states(session, {key.vcenter_id}, settings=settings, now=now)).get(key.vcenter_id)
+    # 記録の始まりは、このパターンのもの（後から足した・条件を変えた・上限で省いたパターンは vCenter より遅い）。
+    known = (await read_pattern_catalog(session)).known
+    state = (await pattern_recording_states(
+        session, {key.vcenter_id}, {key.pattern_id: known.get(key.pattern_id)}, settings=settings, now=now,
+    )).get((key.vcenter_id, key.pattern_id))
     record = EventPatternDetectionRecord
     scope = [
         record.vcenter_id == key.vcenter_id, record.pattern_id == key.pattern_id,

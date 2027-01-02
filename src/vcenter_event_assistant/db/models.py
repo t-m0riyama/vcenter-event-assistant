@@ -1163,8 +1163,9 @@ class EventPatternDetectionRecord(Base):
 class EventPatternRecordCursor(Base):
     """vCenter ごとの、記録のジョブが処理し終えた ``events.id`` の最大と、記録の始まり（Issue #574）。
 
-    ``recorded_since`` は、それより後に終わった検知をすべて記録したと言える確かな下限（最初の回と、窓を読めた
-    穴の回は窓の始まり、窓を行数の上限で省いた回はその回の時刻）。読む側は窓を引かない（PR #668）。
+    ``recorded_since`` は、それより後に終わった検知をすべて記録したと言える確かな下限（最初の回と、イベントの
+    保持期間の穴の回の、窓の始まり）。読む側は窓を引かない（PR #668）。パターンごとの理由（後から足した・条件を
+    変えた・行数の上限で省いた）は ``EventPatternStart.started_at`` に持ち、読む側は遅いほうを使う。
     """
 
     __tablename__ = "event_pattern_record_cursors"
@@ -1173,6 +1174,25 @@ class EventPatternRecordCursor(Base):
     last_event_id: Mapped[int] = mapped_column(Integer)
     recorded_since: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class EventPatternStart(Base):
+    """障害パターンの定義の始まり。vCenter とパターンごと（Issue #575 の PR B2）。
+
+    読み書きは ``services/event_patterns/starts.py`` だけが行う。規則の正本は
+    ``docs/plans/2027-01-02-event-pattern-extension.md`` の 2.4。
+    """
+
+    __tablename__ = "event_pattern_starts"
+
+    vcenter_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("vcenters.id", ondelete="CASCADE"), primary_key=True)
+    pattern_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    # 判定に関わる欄のハッシュ。移行で入れた行は空で、「今の定義と同じ」と読む。
+    definition_hash: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    # この定義を、この条件で使い始めた時刻。
+    effective_from: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # これより後に終わった検知はすべて記録した、と言える時刻。空は「まだ記録していない」。
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class AlertEventPatternUnit(Base):

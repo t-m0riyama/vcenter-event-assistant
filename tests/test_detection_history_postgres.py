@@ -10,6 +10,7 @@ import itertools
 import os
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -21,10 +22,13 @@ from vcenter_event_assistant.db.models import (
     EventEntity,
     EventPatternDetectionRecord,
     EventPatternRecordCursor,
+    EventPatternStart,
     EventRecord,
     VCenter,
 )
 from vcenter_event_assistant.services.event_patterns import history
+from vcenter_event_assistant.services.event_patterns.definitions import BUILTIN_PATTERNS
+from vcenter_event_assistant.services.event_patterns.starts import claim_start, definition_hash, read_starts
 from vcenter_event_assistant.settings import Settings
 
 T0 = datetime(2026, 3, 22, tzinfo=timezone.utc)
@@ -108,6 +112,70 @@ async def test_unique_conflict_rolls_back_only_that_key(sessions, monkeypatch) -
         assert [(r.subject_key, r.event_count) for r in rows] == [("host-1", 3), ("host-2", 4)]
         cursor = await session.get(EventPatternRecordCursor, vid)
         assert cursor is not None and cursor.last_event_id == first_cursor < max(r.max_event_id for r in rows)
+
+
+async def test_starts_written_by_another_connection_first_are_kept(sessions, monkeypatch) -> None:
+    """記録の回が始まりを読んだ後に、別の接続（アラートの評価）が行を足す・条件を変えると、先に書いたほうを残す。
+
+    足された行は、この回の時刻から数え始める。条件が変わった行は、この回の古い定義で戻さず、始まりも入れない。
+    """
+    vid = await _vcenter(sessions)
+    async with sessions.begin() as session:
+        assert await history.record_detections_for_vcenter(session, vid, settings=SETTINGS, now=_at(0))
+        await session.delete(await session.get(EventPatternStart, (vid, "pdl")))
+        # この回が書こうとする行（移行で入った空のハッシュと、まだ記録していない行）でも、先に書いたほうを残す。
+        (await session.get(EventPatternStart, (vid, "apd-repeated"))).definition_hash = ""
+        (await session.get(EventPatternStart, (vid, "nic-link-flapping"))).started_at = None
+    by_id = {p.id: p for p in BUILTIN_PATTERNS}
+    changed = {pid: replace(by_id[pid], within_minutes=45) for pid in ("ha-failover", "apd-repeated", "nic-link-flapping")}
+    original = history.read_pattern_catalog
+
+    async def after_the_other_side(session):
+        async with sessions.begin() as other:
+            seen = await read_starts(other, [vid])
+            for pid, pattern in changed.items():
+                await claim_start(other, vid, pattern, seen[vid, pid], now=_at(20))
+            await claim_start(other, vid, by_id["pdl"], None, now=_at(20))
+        return await original(session)
+
+    monkeypatch.setattr(history, "read_pattern_catalog", after_the_other_side)
+    async with sessions.begin() as session:
+        assert await history.record_detections_for_vcenter(session, vid, settings=SETTINGS, now=_at(30))
+    async with sessions() as session:
+        rows = await read_starts(session, [vid])
+    found = {pid: (r.definition_hash, r.effective_from, r.started_at) for (_, pid), r in rows.items()}
+    assert found["pdl"] == (definition_hash(by_id["pdl"]), _at(20), _at(30))
+    for pid, pattern in changed.items():
+        # 空のハッシュは「今の定義と同じ」と読むので、先に書いた側は時刻を変えずに埋めている。
+        times = (_at(0), _at(-120)) if pid == "apd-repeated" else (_at(20), None)
+        assert found[pid] == (definition_hash(pattern), *times), pid
+    assert found["apd-timeout"] == (definition_hash(by_id["apd-timeout"]), _at(0), _at(-120))
+
+
+async def test_a_row_put_back_while_the_run_drops_a_definition_is_kept(sessions, monkeypatch) -> None:
+    """記録の回が、有効でない定義の行を読んだ後に、別の接続がその行を消して足し直すと、足し直した行は消さない。"""
+    vid = await _vcenter(sessions)
+    added = replace(BUILTIN_PATTERNS[0], id="added")
+    untouched = replace(BUILTIN_PATTERNS[0], id="untouched")
+    async with sessions.begin() as session:
+        for pattern in (added, untouched):
+            await claim_start(session, vid, pattern, None, now=_at(0))
+    original = history.read_pattern_catalog
+
+    async def after_the_other_side(session):
+        async with sessions.begin() as other:
+            await other.delete(await other.get(EventPatternStart, (vid, "added")))
+            await other.flush()
+            await claim_start(other, vid, added, None, now=_at(20))
+        return await original(session)
+
+    monkeypatch.setattr(history, "read_pattern_catalog", after_the_other_side)
+    async with sessions.begin() as session:
+        assert await history.record_detections_for_vcenter(session, vid, settings=SETTINGS, now=_at(30))
+    async with sessions() as session:
+        rows = await read_starts(session, [vid])
+    assert rows[vid, "added"].effective_from == _at(20)
+    assert (vid, "untouched") not in rows
 
 
 async def test_postgres_skips_the_run_while_another_holds_the_lock() -> None:

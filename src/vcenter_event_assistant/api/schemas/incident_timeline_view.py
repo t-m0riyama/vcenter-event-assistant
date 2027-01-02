@@ -259,7 +259,7 @@ class IncidentTimelineDetectionHistory(BaseModel):
     reason: Literal["disabled", "no_cursor", "stale", "before_recorded_since"] | None = Field(
         default=None,
         description="not_recorded の理由。disabled は記録のジョブを止めている（間隔 0）、no_cursor はこの vCenter の"
-        "記録がまだ無い、stale は記録の最後の回が間隔の 3 倍（15 分以上）より前、before_recorded_since は検知が"
+        "記録がまだ無いか、このパターンを今の条件でまだ記録していない、stale は記録の最後の回が間隔の 3 倍（15 分以上）より前、before_recorded_since は検知が"
         "記録の始まりより前に始まった。recorded のときは None",
     )
     count: int | None = Field(
@@ -271,8 +271,8 @@ class IncidentTimelineDetectionHistory(BaseModel):
     last_last_utc: datetime | None = Field(default=None, description="そのうち最も新しい 1 回分の終わり")
     recorded_since: datetime | None = Field(
         default=None,
-        description="回数を数えられる範囲の始まり。これより後に終わった検知はすべて記録した確かな下限（最初の回は"
-        "窓の始まり、読めない範囲があった回は窓の始まりかその回の時刻）と、保持期間の始まりの遅いほう",
+        description="回数を数えられる範囲の始まり。これより後に終わった検知はすべて記録した確かな下限（vCenter の"
+        "始まりと、このパターンの始まりの遅いほう）と、保持期間の始まりの遅いほう",
     )
     window_days: int | None = Field(default=None, description="記録の保持期間（日）。0（消さない）なら None")
 
