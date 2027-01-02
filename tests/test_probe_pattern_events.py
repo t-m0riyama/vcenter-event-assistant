@@ -620,6 +620,15 @@ def test_a_row_the_app_refuses_is_neither_logged_nor_ignored(run, tasks):
     assert (_verdicts(lines)["8-4a"], _verdicts(lines)["8-4c"]) == ("判断できない", "判断できない")
 
 
+@pytest.mark.parametrize(("known", "verdict"), [([], "判断できない"), ([_task(9)], "判断できない")], ids=["alone", "with-a-migration"])
+def test_a_task_that_may_be_a_migration_leaves_the_entity_undecided(run, known, verdict):
+    """移行かどうか分からない失敗が残る間は、移行のタスクの entity について言い切らない。"""
+    unsure = _task(8, "Drm.ExecuteSomethingLRO", key=2, entity=False, locked=())
+    _, lines = run(_VCenter(tasks=[*known, unsure]), "--task-failures")
+    assert _verdicts(lines)["1.4"] == verdict
+    assert " unsure=1" in _line(lines, "[1.4] verdict=")
+
+
 def test_missing_targets_differ_from_the_plan(run):
     _, lines = run(_VCenter(tasks=[_task(9, locked=(), entity=False)]), "--task-failures")
     assert (_verdicts(lines)["1.4"], _verdicts(lines)["8-5"]) == ("違った", "違った")

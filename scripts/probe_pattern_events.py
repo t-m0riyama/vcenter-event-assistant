@@ -585,9 +585,13 @@ def _task_verdicts(tasks: list[_Task], complete: bool) -> list[str]:
                           f" hidden_names={hidden} unclassified={unclassified}"))
     migrations = [task for task in tasks if task.migration]
     with_vm = sum(task.vm is not None for task in migrations)
+    # 移行かどうか分からないタスクが残る間は、反例が無くても言い切らない。
+    unsure = sum(not task.known or task.unclassified for task in tasks)
     lines.append(_verdict(
-        "1.4", empty if not migrations else _DIFFERENT if with_vm < len(migrations) else _YES if complete else _UNKNOWN,
-        "移行のタスクの entity に VM の moid が入る", f"tasks={len(migrations)} entity_vm={with_vm}"))
+        "1.4",
+        _DIFFERENT if with_vm < len(migrations) else _UNKNOWN if unsure or not complete
+        else _YES if migrations else _NONE,
+        "移行のタスクの entity に VM の moid が入る", f"tasks={len(migrations)} entity_vm={with_vm} unsure={unsure}"))
     locked = sum(bool(task.targets("locked")) for task in tasks)
     lines.append(_verdict(
         "8-5", _YES if locked else _DIFFERENT if tasks and complete else _UNKNOWN if tasks else empty,
